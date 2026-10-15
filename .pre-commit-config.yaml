@@ -1,0 +1,42 @@
+# Checks that run on every commit.
+# Set up once per clone:  python -m pip install -r requirements-dev.txt
+#                         pre-commit install
+# Run on every file:      pre-commit run --all-files
+# The first run downloads the tools (including a Go toolchain for gitleaks); later runs are fast.
+
+repos:
+  # Secret scanning. Also runs in CI over the full history.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # Project rules: key files, secrets, model weights, 5 MB limit.
+  - repo: local
+    hooks:
+      - id: check-repo
+        name: check-repo (key files, secrets, model weights, 5 MB limit)
+        entry: python .github/scripts/check_repo.py
+        language: python
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: ["--maxkb=5120"]
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: end-of-file-fixer
+        exclude: ^baseline/qtrust/
+      - id: trailing-whitespace
+        exclude: ^baseline/qtrust/
+
+  # Python lint and format. Settings are in pyproject.toml.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.9
+    hooks:
+      - id: ruff-check
+        args: ["--fix"]
+      - id: ruff-format

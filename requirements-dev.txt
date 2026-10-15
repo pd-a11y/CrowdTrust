@@ -1,0 +1,4 @@
+# Developer tools for the whole repository. Each module lists its own dependencies.
+pre-commit==4.6.2
+pytest==9.1.1
+ruff==0.16.9

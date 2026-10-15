@@ -1,0 +1,16 @@
+# Tool settings for the whole repository. This file does not define a Python package.
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["baseline/qtrust"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "backend", "ml", "factcheck", "crowd"]
+addopts = "-ra"
+markers = [
+    "slow: needs TensorFlow, network access or large data; skipped in CI",
+]

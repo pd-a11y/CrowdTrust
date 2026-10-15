@@ -1,0 +1,17 @@
+# Owners are asked to review pull requests that touch their paths.
+# Branch protection does not require code-owner review; this file only requests reviewers.
+# When a rule matches several lines, the last matching line wins, so general paths come first.
+# Replace the placeholders with GitHub usernames once each lead has joined, then uncomment.
+
+# /ml/          @machine-score-lead
+# /factcheck/   @fact-check-lead
+# /crowd/       @crowd-and-reputation-lead
+# /tests/       @coordinator-and-test-lead
+
+/extension/     @kong-pd
+/web/           @kong-pd
+/backend/       @kong-pd
+/baseline/      @kong-pd
+/docs/api/      @kong-pd
+/tests/perf/    @kong-pd
+/.github/       @kong-pd

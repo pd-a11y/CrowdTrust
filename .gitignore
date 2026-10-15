@@ -1,0 +1,98 @@
+# CrowdTrust .gitignore
+# Secrets, datasets and model weights must never be committed.
+# pre-commit and CI also check for them (see .github/scripts/check_repo.py).
+
+# --- Secrets and credentials -------------------------------------------------
+.env
+.env.*
+!.env.example
+*-firebase-adminsdk-*.json
+*service-account*.json
+*service_account*.json
+serviceAccount*.json
+credentials*.json
+client_secret*.json
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+.secrets/
+.runtimeconfig.json
+
+# --- Python ------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+tf-env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+.coverage
+htmlcov/
+
+# --- Node, front-end and extension builds ------------------------------------
+node_modules/
+dist/
+build/
+.output/
+.wxt/
+.vite/
+coverage/
+*.tsbuildinfo
+*.zip
+*.crx
+
+# --- Datasets and model artifacts (use the download scripts instead) ---------
+ml/data/
+ml/artifacts/
+*.h5
+*.keras
+*.pt
+*.pth
+*.onnx
+*.ckpt
+*.safetensors
+*.pkl
+*.joblib
+*.parquet
+
+# --- Raw benchmark output (summaries are committed) --------------------------
+tests/perf/results/**/raw/
+
+# --- QTrust snapshot -----------------------------------------------------------
+# baseline/qtrust/ stays local until the team decides whether this repository
+# becomes public. To import it, delete the next line (see baseline/README.md).
+baseline/qtrust/
+# Model files, tokenizer and dataset copied in for local baseline runs: never committed.
+baseline/qtrust/extension/tokenizer.json
+baseline/qtrust/extension/*.csv
+
+# --- Large media -------------------------------------------------------------
+*.mp4
+*.mov
+*.avi
+
+# --- Firebase local files ----------------------------------------------------
+.firebase/
+firebase-debug.log*
+database-debug.log*
+firestore-debug.log*
+ui-debug.log*
+
+# --- Logs --------------------------------------------------------------------
+*.log
+logs/
+
+# --- Editors and operating systems -------------------------------------------
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.cursor/mcp.json
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp

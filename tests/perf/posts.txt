@@ -1,0 +1,10 @@
+# Public X posts used to time QTrust and, later, CrowdTrust on the same machine.
+# One URL per line. Run run_timing.py --check-posts first: posts that X's oEmbed
+# endpoint cannot serve are skipped. Replace them with other public posts, ideally
+# news posts with a factual claim, and keep this list fixed once timing starts.
+https://x.com/Interior/status/463440424141459456
+https://x.com/WHO/status/1217043229427761152
+https://x.com/BarackObama/status/266031293945503744
+https://x.com/TheEllenShow/status/440322224407314432
+https://x.com/jack/status/20
+https://x.com/elonmusk/status/1585341984679469056

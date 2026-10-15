@@ -1,0 +1,134 @@
+# QTrust baseline - exact package versions copied from the previous team's working
+# .venv (Python 3.12.10, Windows x64). Capstone 1 milestone 002.
+# Source: .venv\Lib\site-packages\*.dist-info (109 dist-info entries = these 108 lines + pip 26.0.1)
+#
+# Install INTO A FRESH Python 3.12.10 venv with:
+#   python -m pip install pip==26.0.1
+#   python -m pip install --no-deps -r requirements-qtrust-baseline.txt
+#
+# --no-deps is intentional: the original env is not "pip check"-clean
+# (tensorflow-intel 2.16.2 declares protobuf<5, but the working env had protobuf 6.33.5,
+# pulled in later by firebase-admin 7.1.0 / grpcio-status 1.78.0). Installing every
+# package at its exact recorded version reproduces that env as-is.
+
+# --- Web backend --------------------------------------------------------------
+flask==3.1.2
+flask-cors==6.0.2
+werkzeug==3.1.5
+jinja2==3.1.6
+markupsafe==3.0.3
+itsdangerous==2.2.0
+blinker==1.9.0
+click==8.3.1
+colorama==0.4.6
+
+# --- Scraping / HTTP ------------------------------------------------------------
+requests==2.32.5
+urllib3==2.6.3
+idna==3.11
+charset-normalizer==3.4.4
+certifi==2026.1.4
+beautifulsoup4==4.14.3
+soupsieve==2.8.3
+
+# --- Deep learning: TensorFlow / Keras -----------------------------------------
+tensorflow==2.16.2
+tensorflow-intel==2.16.2
+keras==3.13.2
+tensorboard==2.16.2
+tensorboard-data-server==0.7.2
+ml-dtypes==0.3.2
+numpy==1.26.4
+h5py==3.15.1
+protobuf==6.33.5
+absl-py==2.4.0
+astunparse==1.6.3
+flatbuffers==25.12.19
+gast==0.7.0
+google-pasta==0.2.0
+libclang==18.1.1
+opt-einsum==3.4.0
+optree==0.18.0
+termcolor==3.3.0
+wrapt==2.1.1
+namex==0.1.0
+rich==14.3.2
+markdown-it-py==4.0.0
+mdurl==0.1.2
+pygments==2.19.2
+markdown==3.10.1
+grpcio==1.78.0
+six==1.17.0
+packaging==26.0
+typing-extensions==4.15.0
+setuptools==82.0.0
+wheel==0.46.3
+
+# --- Quantum ML: PennyLane ------------------------------------------------------
+pennylane==0.44.0
+pennylane-lightning==0.44.0
+scipy-openblas32==0.3.31.22.1
+autograd==1.8.0
+autoray==0.8.2
+appdirs==1.4.4
+diastatic-malt==2.15.2
+rustworkx==0.17.1
+tomlkit==0.14.0
+cachetools==7.0.0
+
+# --- PyTorch (imported by quantum_circuit_*.py) --------------------------------
+torch==2.10.0
+filelock==3.20.3
+fsspec==2026.2.0
+networkx==3.6.1
+sympy==1.14.0
+mpmath==1.3.0
+
+# --- Data / NLP / plotting ------------------------------------------------------
+pandas==3.0.0
+python-dateutil==2.9.0.post0
+tzdata==2025.3
+scipy==1.17.0
+scikit-learn==1.8.0
+joblib==1.5.3
+threadpoolctl==3.6.0
+nltk==3.9.2
+regex==2026.1.15
+tqdm==4.67.3
+matplotlib==3.10.8
+seaborn==0.13.2
+contourpy==1.3.3
+cycler==0.12.1
+fonttools==4.61.1
+kiwisolver==1.4.9
+pillow==12.1.0
+pyparsing==3.3.2
+
+# --- Firebase Admin SDK ---------------------------------------------------------
+firebase-admin==7.1.0
+google-api-core==2.29.0
+google-auth==2.48.0
+google-cloud-core==2.5.0
+google-cloud-firestore==2.23.0
+google-cloud-storage==3.9.0
+google-crc32c==1.8.0
+google-resumable-media==2.8.0
+googleapis-common-protos==1.72.0
+grpcio-status==1.78.0
+proto-plus==1.27.1
+pyasn1==0.6.2
+pyasn1-modules==0.4.2
+rsa==4.9.1
+cachecontrol==0.14.4
+msgpack==1.1.2
+PyJWT==2.11.0
+cryptography==46.0.4
+cffi==2.0.0
+pycparser==3.0
+httpx==0.28.1
+httpcore==1.0.9
+h11==0.16.0
+h2==4.3.0
+hpack==4.1.0
+hyperframe==6.1.0
+anyio==4.12.1

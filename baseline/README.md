@@ -4,18 +4,8 @@
 
 - Do not edit or refactor it. CrowdTrust code goes in the module folders; copy from here what you need.
 - QTrust's Git history is not imported. Every key that appeared in QTrust code counts as leaked.
+- QTrust is the previous team's unpublished work. The repository is private (supervisor's decision, 15 Oct 2026); do not copy this folder anywhere public.
 - Lint, formatting and tests skip this folder. The secret checks do not.
-
-## Status: local only for now
-
-QTrust is the previous team's unpublished work. Until the team decides whether this repository becomes public, `baseline/qtrust/` is listed in `.gitignore` and stays on the machine that has it.
-
-To import it once the repository is confirmed private (or the previous team agrees to publication):
-
-1. Create a branch: `git switch -c chore/import-qtrust-snapshot`
-2. Delete the line `baseline/qtrust/` from `.gitignore`. Keep the lines below it.
-3. `git add .gitignore baseline/qtrust`, then `git status`: the list must not contain any `.h5`, `.csv`, `tokenizer.json`, `.env` or key file.
-4. Commit, push the branch and open a pull request.
 
 ## Running QTrust from here
 

@@ -10,7 +10,7 @@ Five people build five modules in parallel against one API. QTrust shipped its F
 
 ## Decision
 
-- One repository, with a top-level folder per module: `extension/`, `web/`, `backend/`, `ml/`, `factcheck/`, `crowd/`, `docs/`, `tests/`, plus `baseline/` for a cleaned, read-only QTrust snapshot.
+- One private repository (the supervisor confirmed on 15 Oct 2026 that the code stays private), with a top-level folder per module: `extension/`, `web/`, `backend/`, `ml/`, `factcheck/`, `crowd/`, `docs/`, `tests/`, plus `baseline/` for a cleaned, read-only QTrust snapshot.
 - QTrust's Git history is not imported, only a cleaned snapshot. Every key that appeared in QTrust code counts as leaked and is replaced.
 - Secrets live only in environment variables or GitHub Actions secrets. pre-commit and CI enforce this.
 - Datasets and model weights stay out of Git. Download scripts, split ID lists and checksums go in.

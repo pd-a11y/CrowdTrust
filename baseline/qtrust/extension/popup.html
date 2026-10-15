@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>QTrust</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ══════════════════════════════════════════
+       LOGIN PAGE
+       Shown first. Hidden by JS after login.
+  ══════════════════════════════════════════ -->
+  <div id="loginPage" class="page page-login">
+
+    <!-- Ambient -->
+    <div class="ambient" aria-hidden="true">
+      <div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div>
+      <div class="grid-dots"></div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toastPortalLogin" class="toast-portal"></div>
+
+    <!-- Content -->
+    <div class="login-inner">
+      <div class="login-logo-wrap">
+        <img src="icon128.png" width="88" height="88" alt="QTrust" class="login-logo-img"/>
+      </div>
+
+      <div class="login-brand">
+        <div class="login-title">QTrust</div>
+        <div class="login-sub">Quantum Truth Engine</div>
+      </div>
+
+      <div class="login-sep"></div>
+
+      <div class="login-form">
+        <div class="fg">
+          <label class="fl">Username</label>
+          <input type="text" id="loginUsername" class="fi" placeholder="your_username" autocomplete="username"/>
+        </div>
+        <div class="fg">
+          <label class="fl">Password</label>
+          <div class="pw-wrap">
+            <input type="password" id="loginPassword" class="fi pw-input" placeholder="••••••••" autocomplete="current-password"/>
+            <button type="button" id="pwEye" class="pw-eye">
+              <!-- eye icon — filled by JS -->
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <button id="loginBtn" class="btn-login">
+          <span>Sign In</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
+          </svg>
+        </button>
+      </div>
+
+      <p class="login-foot">
+        No account? <a href="https://qml-qtrust.web.app" target="_blank" rel="noopener noreferrer">Register →</a>
+      </p>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════
+       MAIN PAGE
+       Hidden first. Shown by JS after login.
+  ══════════════════════════════════════════ -->
+  <div id="mainPage" class="page page-main" style="display:none">
+
+    <!-- Ambient -->
+    <div class="ambient" aria-hidden="true">
+      <div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div>
+      <div class="grid-dots"></div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toastPortalMain" class="toast-portal"></div>
+
+    <!-- Topbar -->
+    <header class="topbar">
+      <div class="tb-left">
+        <img src="icon48.png" width="28" height="28" alt="QTrust" class="tb-logo-img"/>
+        <span class="tb-name">QTrust</span>
+      </div>
+      <div id="tbRight"></div>
+    </header>
+
+    <!-- Scrollable body -->
+    <div class="main-body">
+
+      <!-- URL row -->
+      <div class="url-row">
+        <div class="url-field">
+          <svg class="url-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/>
+            <path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>
+            <line x1="7" y1="12" x2="17" y2="12"/>
+          </svg>
+          <input type="text" id="urlInput" class="url-input" placeholder="Paste X / Twitter URL to verify…"/>
+        </div>
+        <button id="zapBtn" class="btn-zap">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Skeleton -->
+      <div id="skeleton" class="skeleton" style="display:none">
+        <div class="sk sk-circle"></div>
+        <div class="sk-col">
+          <div class="sk sk-line" style="width:80%"></div>
+          <div class="sk sk-line" style="width:55%"></div>
+          <div class="sk sk-line" style="width:65%"></div>
+        </div>
+      </div>
+
+      <!-- Result card -->
+      <div id="resultCard" class="result-card" style="display:none">
+        <div id="meterWrap" class="meter"></div>
+
+        <details id="analysisDetails" class="analysis" open>
+          <summary class="a-toggle">
+            <span>Analysis Report</span>
+            <svg id="analysisCaret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transition:transform .25s;color:var(--indigo-lt)">
+              <polyline points="9 18 15 12 9 6"/>
+            </svg>
+          </summary>
+          <div class="a-body" id="analysisBody"></div>
+        </details>
+
+        <div class="vote-wrap">
+          <p class="vote-label" id="voteLabel">Agree with this result?</p>
+          <div class="vote-row">
+            <button id="trueVoteBtn" class="vbtn vt">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
+              </svg>
+              <span>Vote Real</span>
+            </button>
+            <button id="fakeVoteBtn" class="vbtn vf">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>
+              </svg>
+              <span>Vote Fake</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Empty state -->
+      <div id="emptyState" class="empty-state">
+        <p class="e-head">Ready to Verify</p>
+        <p class="e-sub">Paste any X or Twitter URL above and hit the bolt — our quantum AI analyses credibility in seconds</p>
+      </div>
+
+    </div><!-- /.main-body -->
+
+    <footer class="footer">
+      Powered by Quantum ML ·
+      <a href="https://qml-qtrust.web.app" target="_blank" rel="noopener noreferrer">qtrust.app</a>
+    </footer>
+
+  </div><!-- /#mainPage -->
+
+<script src="popup.js"></script>
+</body>
+</html>

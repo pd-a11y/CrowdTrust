@@ -60,13 +60,11 @@ ml/artifacts/
 *.joblib
 *.parquet
 
-# --- Raw benchmark output (summaries are committed) --------------------------
+# --- Raw benchmark and evaluation output (summaries are committed) -----------
 tests/perf/results/**/raw/
+ml/eval/results/**/raw/
 
 # --- QTrust snapshot -----------------------------------------------------------
-# baseline/qtrust/ stays local until the team decides whether this repository
-# becomes public. To import it, delete the next line (see baseline/README.md).
-baseline/qtrust/
 # Model files, tokenizer and dataset copied in for local baseline runs: never committed.
 baseline/qtrust/extension/tokenizer.json
 baseline/qtrust/extension/*.csv

@@ -1,0 +1,38 @@
+{
+  "started_at": "2026-10-15T12:24:31+08:00",
+  "os": "Windows-11-10.0.26200-SP0",
+  "cpu": "12th Gen Intel(R) Core(TM) i5-12500H",
+  "logical_cpus": 16,
+  "ram_gb": 15.6,
+  "python": "3.12.10",
+  "packages": {
+    "tensorflow": "2.16.2",
+    "keras": "3.13.2",
+    "pennylane": "0.44.0",
+    "numpy": "1.26.4",
+    "pandas": "3.0.0",
+    "scikit-learn": "1.8.0",
+    "nltk": "3.9.2",
+    "firebase-admin": "7.1.0",
+    "flask": "3.1.2",
+    "requests": "2.32.5",
+    "beautifulsoup4": "4.14.3"
+  },
+  "node": "v20.20.2",
+  "npm": "10.8.2",
+  "chrome": "155.0.8059.40",
+  "rtdb_region": "asia-southeast1",
+  "refused_localhost_connect_s": [
+    2.039,
+    2.033,
+    2.031
+  ],
+  "files_sha256": {
+    "quantum_4_input_1_output_model.h5": "18d0ac9f6b069dbcdf101247d2aaebbb9dc42644ee0e7a9ae7df92d8d0f6f430",
+    "quantum_4_input_4_output_model.h5": "1f5ff40253913e5e2ae6253f0d9e78a6eb800525a69f7dbbc060c5f67dcc21c0",
+    "quantum_8_input_1_output_model.h5": "e7bbe585543b93d7ebd25124927f4ca4b0d25b2e842468240bf72334cde9ac2b",
+    "quantum_8_input_8_output_model.h5": "27f6db04df420d80328f4dda51864909e5e395f9b6d2fbae0ae96dd1d2697833",
+    "tokenizer.json": "57e6e6db71503b9f6e44044ffdbf8ae8ddc1d301939e259193d8c12e25c9426e",
+    "Truth_Seeker_DS_With_TimeStamps.csv": "bace4d571eb22f3767b5db3f8f73e696b16182e9b94f7934e27d9fa855e3d7ed"
+  }
+}

@@ -1,0 +1,11 @@
+# gitleaks settings: the default rules plus narrow allowlists for known false positives.
+[extend]
+useDefault = true
+
+# Benchmark environment records list SHA-256 checksums of model and data files.
+# "tokenizer.json" next to a 64-character hex value looks like an API key to the generic rule.
+[[allowlists]]
+description = "SHA-256 file checksums in tests/perf environment records"
+condition = "AND"
+paths = ['''^tests/perf/results/[^/]+/environment\.json$''']
+regexes = ['''^[0-9a-f]{64}$''']

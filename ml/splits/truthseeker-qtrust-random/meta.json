@@ -1,0 +1,18 @@
+{
+  "source": "Truth_Seeker_DS_With_TimeStamps.csv",
+  "csv_sha256": "bace4d571eb22f3767b5db3f8f73e696b16182e9b94f7934e27d9fa855e3d7ed",
+  "rows_after_cleaning": 134194,
+  "n_train": 107355,
+  "n_test": 26839,
+  "test_size": 0.2,
+  "random_state": 42,
+  "row_numbering": "0-based data rows of the CSV, header excluded",
+  "versions": {
+    "tensorflow": "2.16.2",
+    "keras": "3.13.2",
+    "pennylane": "0.44.0",
+    "scikit-learn": "1.8.0",
+    "numpy": "1.26.4",
+    "pandas": "3.0.0"
+  }
+}

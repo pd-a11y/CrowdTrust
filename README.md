@@ -12,7 +12,7 @@ The system is a test deployment, not a production release. Anyone with the link 
 | Access | Sign-in before any check | Checking needs no account; voting needs a verified sign-in |
 | Crowd | Votes count only after 50 votes, each vote equal | Dynamic entropy algorithm with reputation-weighted votes |
 | Source | Not scored; only the tweet text | Author reputation (Beta, updated from fact-check verdicts) and website rating |
-| Audit | ProximaX blockchain | Score history in the database |
+| Audit | ProximaX blockchain | Ethereum Sepolia |
 | New | | Relevance gate, fact-check lookup, calibration, explanations |
 
 Kept from QTrust: the Chrome extension and website (both rebuilt), the hybrid quantum content model (TensorFlow and PennyLane, retrained), and Firebase Authentication and Realtime Database.

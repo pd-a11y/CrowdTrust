@@ -1,8 +1,8 @@
 # 0002 — Platform, inputs and audit trail
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-10-24
-- Decided by: all leads, by 1 Nov 2026
+- Decided by: all leads
 
 ## Context
 

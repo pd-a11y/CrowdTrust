@@ -1,14 +1,13 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.0.0-draft
+  version: 1.0.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: seven public paths for the Chrome extension and the web version, which both use this one
     API (FR-CL-4), and three internal routes that only Cloud Scheduler calls.
 
-    Status: draft for milestone 002. All leads agree by 1 Nov 2026. Every API change starts in this
-    file, then the code (NFR-MT-1).
+    Status: agreed in milestone 002. Every API change starts in this file, then the code (NFR-MT-1).
 
     Sources: the data contract in the UI handoff document (14 Oct 2026), the requirements in the
     Milestones 001–002 record, and decisions D1–D6 in decision record 0002.

@@ -1,0 +1,1070 @@
+openapi: 3.1.0
+info:
+  title: CrowdTrust API
+  version: 1.0.0-draft
+  summary: Check a post, read its Trust Index and history, and vote.
+  description: |
+    API v1: seven public paths for the Chrome extension and the web version, which both use this one
+    API (FR-CL-4), and three internal routes that only Cloud Scheduler calls.
+
+    Status: draft for milestone 002. All leads agree by 1 Nov 2026. Every API change starts in this
+    file, then the code (NFR-MT-1).
+
+    Sources: the data contract in the UI handoff document (14 Oct 2026), the requirements in the
+    Milestones 001–002 record, and decisions D1–D6 in decision record 0002.
+
+    Conventions
+    - The backend computes bands, thresholds and reasons. Clients only display them.
+    - A new check runs within its request and returns 200. A second request for the same post while
+      the first is still running gets 202 and polls `GET /checks/{check_id}`.
+    - Before a user votes on a post, `crowd` carries only `weight_level` (FR-VT-5). Vote counts,
+      shares, `n_eff` and the crowd's reason item come back after that user has voted or once voting
+      has closed.
+    - Post IDs are `x:<status id>` for X posts and `text:<SHA-256 of the normalised text>` for pasted
+      text. The `PostId` schema gives the exact rule.
+    - Scores are integers from 0 to 100. Times are UTC in ISO 8601.
+servers:
+  - url: http://localhost:8000
+    description: Local development. The Cloud Run URL is added in milestone 010.
+tags:
+  - name: checks
+    description: Check a post.
+  - name: posts
+    description: Read a post's latest result and score history. No sign-in needed.
+  - name: votes
+    description: Vote Real or Fake. Needs a verified Firebase account.
+  - name: account
+    description: The signed-in user's account, votes and deletion.
+  - name: internal
+    description: Called only by Cloud Scheduler, never by the clients. Skeletons for now; the Extension and Backend Lead fills in the details before milestone 009.
+
+paths:
+  /checks:
+    post:
+      tags: [checks]
+      operationId: createCheck
+      summary: Check a post from a link or pasted text
+      description: |
+        Send exactly one of `url` or `text`. A post checked before returns its stored result without
+        scoring again (FR-RG-3). If the gate finds no checkable English claim, the result has
+        `gate.status` other than `pass` and no score; sending the request again with
+        `override_gate: true` scores it anyway and marks the result (FR-RG-5, FR-RG-6).
+
+        If the server cannot read `url`, it scores `page_text` as pasted text when the extension sent
+        it (D3). Otherwise it answers 422 `post_unreadable`, and the web version asks the user to
+        paste the text (FR-CL-5).
+
+        Limit: 30 checks per minute per IP address (FR-VT-4).
+      x-requirements: [FR-CL-3, FR-CL-5, FR-RG-1, FR-RG-2, FR-RG-3, FR-RG-4, FR-RG-5, FR-RG-6, FR-VT-4, NFR-PF-1, NFR-PF-2]
+      security:
+        - {}
+        - firebaseIdToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckRequest'
+            examples:
+              link:
+                summary: An X post
+                value:
+                  url: https://x.com/sample_city_news/status/1845000000000000000
+              pasted:
+                summary: Pasted text
+                value:
+                  text: From next month all city buses will be free on weekends, the council confirmed today.
+      responses:
+        '200':
+          description: The check is done, or a stored result was returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Check'
+              examples:
+                done:
+                  $ref: '#/components/examples/CheckDone'
+        '202':
+          description: The same post is being checked by another request. Poll the `Location` URL.
+          headers:
+            Location:
+              description: URL of the running check, `/checks/{check_id}`.
+              schema:
+                type: string
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Check'
+              examples:
+                running:
+                  $ref: '#/components/examples/CheckRunning'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/PostUnreadable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /checks/{check_id}:
+    get:
+      tags: [checks]
+      operationId: getCheck
+      summary: Poll a running check
+      description: Returns the check with its progress while it runs, its result when done, or its error if it failed.
+      x-requirements: [FR-CL-6]
+      security:
+        - {}
+        - firebaseIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/CheckId'
+      responses:
+        '200':
+          description: The check.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Check'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /posts/{post_id}:
+    get:
+      tags: [posts]
+      operationId: getPost
+      summary: The latest result for a post
+      description: |
+        Used to reopen a result and to show that a score changed since the user last saw it. The
+        extension keeps the last score it showed in `chrome.storage`, so this needs no sign-in. With
+        an ID token, `crowd` also carries the user's own vote and, once they have voted, the
+        crowd's numbers (FR-VT-5).
+      x-requirements: [FR-CL-2, FR-RG-3, FR-VT-5]
+      security:
+        - {}
+        - firebaseIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: The post's latest result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Result'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /posts/{post_id}/history:
+    get:
+      tags: [posts]
+      operationId: getPostHistory
+      summary: A post's score history
+      description: |
+        Every change to the Trust Index, newest first, with its cause and its on-chain status
+        (FR-HS-1, FR-HS-8). Changes caused by votes appear as one entry per post per day, without
+        counts (FR-HS-2). No sign-in needed.
+      x-requirements: [FR-HS-1, FR-HS-2, FR-HS-8]
+      security:
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      responses:
+        '200':
+          description: The history.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/History'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /posts/{post_id}/vote:
+    post:
+      tags: [votes]
+      operationId: votePost
+      summary: Vote Real or Fake on a post
+      description: |
+        Needs a Firebase ID token from a verified account; the server checks it on every vote
+        (FR-VT-1, NFR-SC-1). One vote per account per post (FR-VT-2). Voting closes when a fact-check
+        verdict is published. A new account's vote weight is capped (FR-VT-3). The vote, the new
+        score and the day's history entry are saved in one transaction.
+
+        The response is the first point where this user sees the crowd's numbers and the crowd's
+        reason item (FR-VT-5).
+
+        Limits: 10 votes per minute and 100 per day per account (FR-VT-4).
+      x-requirements: [FR-VT-1, FR-VT-2, FR-VT-3, FR-VT-4, FR-VT-5, NFR-SC-1, NFR-PF-3]
+      security:
+        - firebaseIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VoteRequest'
+      responses:
+        '200':
+          description: The vote is saved. Returns the updated score and the crowd's numbers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoteResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The account's email is not verified (`email_not_verified`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The user already voted on this post (`already_voted`), or voting has closed because a verdict was published (`voting_closed`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /me:
+    get:
+      tags: [account]
+      operationId: getMe
+      summary: The signed-in user's account
+      x-requirements: [NFR-PR-1, NFR-SC-1]
+      security:
+        - firebaseIdToken: []
+      responses:
+        '200':
+          description: The account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags: [account]
+      operationId: deleteMe
+      summary: Delete the signed-in user's account
+      description: Deletes the account and its personal data. Its votes are kept only in anonymous form, so past scores still match the history (FR-HS-5).
+      x-requirements: [FR-VT-6, FR-HS-5, NFR-SC-1]
+      security:
+        - firebaseIdToken: []
+      responses:
+        '204':
+          description: The account is deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /me/votes:
+    get:
+      tags: [account]
+      operationId: listMyVotes
+      summary: The signed-in user's votes
+      x-requirements: [FR-VT-6, NFR-SC-1]
+      security:
+        - firebaseIdToken: []
+      responses:
+        '200':
+          description: The user's votes, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoteList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /internal/recheck:
+    post:
+      tags: [internal]
+      operationId: runDailyRecheck
+      summary: Daily fact-check recheck
+      description: |
+        Skeleton. Cloud Scheduler calls this once a day (UC-09). It searches again for fact-checks on
+        posts that had none, for 30 days after their first check (FR-FC-5). A new verdict that applies
+        sets the Trust Index and updates the author's and the voters' reputation; only votes cast
+        before the verdict was published count (FR-CR-4, FR-CR-5).
+      x-internal: true
+      x-requirements: [FR-FC-5, FR-CR-4, FR-CR-5, NFR-SC-5]
+      security:
+        - schedulerOidc: []
+      responses:
+        '200':
+          $ref: '#/components/responses/RunDone'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/AlreadyRunning'
+
+  /internal/chain/batch:
+    post:
+      tags: [internal]
+      operationId: runChainBatch
+      summary: Record first scores and fact-check changes on Sepolia
+      description: |
+        Skeleton. Cloud Scheduler calls this about every 15 minutes (UC-10). It writes the pending
+        first scores and fact-check changes to Sepolia in one transaction (FR-HS-6) and saves the
+        transaction hash on each history entry. Entries from a failed transaction stay pending for the
+        next run. Checks and votes never wait for it (NFR-PF-6).
+      x-internal: true
+      x-requirements: [FR-HS-6, FR-HS-8, NFR-PF-6, NFR-SC-5, NFR-SC-6, NFR-PR-6]
+      security:
+        - schedulerOidc: []
+      responses:
+        '200':
+          $ref: '#/components/responses/RunDone'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/AlreadyRunning'
+
+  /internal/chain/daily:
+    post:
+      tags: [internal]
+      operationId: runChainDaily
+      summary: Record the day's vote changes and the daily Merkle root on Sepolia
+      description: |
+        Skeleton. Cloud Scheduler calls this once a day (UC-10). It writes one record per post for
+        the day's vote changes, with the score and vote counts at that time (FR-HS-6), and a Merkle
+        root of the whole score history (FR-HS-7).
+      x-internal: true
+      x-requirements: [FR-HS-6, FR-HS-7, NFR-PF-6, NFR-SC-5, NFR-SC-6, NFR-PR-6]
+      security:
+        - schedulerOidc: []
+      responses:
+        '200':
+          $ref: '#/components/responses/RunDone'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/AlreadyRunning'
+
+components:
+  securitySchemes:
+    firebaseIdToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Firebase ID token from the client SDK. The server verifies it on every request that carries it.
+    schedulerOidc:
+      type: openIdConnect
+      openIdConnectUrl: https://accounts.google.com/.well-known/openid-configuration
+      description: Google-signed OIDC token that Cloud Scheduler attaches, with this service's URL as the audience. Only the scheduler's service account is accepted (NFR-SC-5).
+
+  parameters:
+    PostId:
+      name: post_id
+      in: path
+      required: true
+      description: The post ID, URL-encoded (`x:` becomes `x%3A`).
+      schema:
+        $ref: '#/components/schemas/PostId'
+    CheckId:
+      name: check_id
+      in: path
+      required: true
+      schema:
+        type: string
+
+  headers:
+    RetryAfter:
+      description: Seconds to wait before trying again.
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    BadRequest:
+      description: The request is malformed (`invalid_request`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PostUnreadable:
+      description: The link cannot be read (`post_unreadable`), for example a private or deleted post. The web version asks the user to paste the text.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: The ID token is missing or not valid (`unauthorized`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: No such post or check (`not_found`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Too many requests (`rate_limited`).
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: A service the check depends on is down (`service_unavailable`).
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RunDone:
+      description: The scheduled run finished.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RunSummary'
+    AlreadyRunning:
+      description: The previous run of this job has not finished (`already_running`). Nothing was started.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    PostId:
+      type: string
+      description: |
+        `x:<status id>` for an X post. `text:<hash>` for pasted text, where the hash is SHA-256 of the
+        normalised text in UTF-8, written as 64 lowercase hex characters. The same text always gets
+        the same ID, so pasting it again returns the stored result (FR-RG-3).
+
+        Normalising removes only differences a reader cannot see: Unicode NFC, then delete zero-width
+        characters, then turn every run of whitespace into one space and trim both ends.
+
+        ```python
+        import hashlib, re, unicodedata
+
+        def text_post_id(text: str) -> str:
+            t = unicodedata.normalize("NFC", text)
+            t = re.sub("[​‌‍﻿]", "", t)
+            t = " ".join(t.split())
+            return "text:" + hashlib.sha256(t.encode("utf-8")).hexdigest()
+        ```
+
+        This plain hash is used inside CrowdTrust only. On chain, post IDs are hashed again with a
+        secret key (HMAC-SHA256, D6).
+      pattern: '^(x:[0-9]+|text:[0-9a-f]{64})$'
+      examples: ['x:1845000000000000000']
+
+    Score100:
+      type: integer
+      minimum: 0
+      maximum: 100
+
+    CheckRequest:
+      type: object
+      description: Exactly one of `url` or `text`.
+      properties:
+        url:
+          type: string
+          format: uri
+          description: Link to a public X post (FR-RG-1). Posts from other platforms are pasted as text (C-3).
+        text:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          description: Pasted post text, up to 5,000 characters. It gets no source score (FR-RG-2).
+        page_text:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          description: Extension only. The text the page shows, used only when the server cannot read `url`; it is then scored as pasted text (FR-CL-5, D3).
+        override_gate:
+          type: boolean
+          default: false
+          description: True when the user chose "Check anyway" after "No checkable claim" (FR-RG-5).
+      oneOf:
+        - required: [url]
+        - required: [text]
+      dependentRequired:
+        page_text: [url]
+      additionalProperties: false
+
+    Check:
+      type: object
+      required: [check_id, post_id, status]
+      properties:
+        check_id:
+          type: string
+        post_id:
+          $ref: '#/components/schemas/PostId'
+        status:
+          type: string
+          enum: [running, done, failed]
+        from_cache:
+          type: boolean
+          description: True when a stored result was returned without scoring again (FR-RG-3).
+        progress:
+          $ref: '#/components/schemas/Progress'
+        result:
+          $ref: '#/components/schemas/Result'
+        error:
+          $ref: '#/components/schemas/Error'
+      allOf:
+        - if:
+            properties:
+              status:
+                const: running
+          then:
+            required: [progress]
+        - if:
+            properties:
+              status:
+                const: done
+          then:
+            required: [result]
+        - if:
+            properties:
+              status:
+                const: failed
+          then:
+            required: [error]
+
+    Progress:
+      type: object
+      description: Where a running check is. The client shows progress while a new check runs (FR-CL-6).
+      required: [stage]
+      properties:
+        stage:
+          type: string
+          enum: [reading, checking_claim, finding_fact_checks, scoring]
+        typical_seconds:
+          type: [number, 'null']
+          description: Median time of recent new checks; null until there is enough data.
+
+    Result:
+      type: object
+      description: |
+        Everything the panel shows for one post. When the gate stops a check, `score`, `reasons`,
+        `machine`, `fact_check` and `crowd` are null.
+      required: [post, gate, score, reasons, machine, fact_check, crowd]
+      properties:
+        post:
+          $ref: '#/components/schemas/Post'
+        gate:
+          $ref: '#/components/schemas/Gate'
+        score:
+          oneOf:
+            - $ref: '#/components/schemas/Score'
+            - type: 'null'
+        reasons:
+          oneOf:
+            - $ref: '#/components/schemas/Reasons'
+            - type: 'null'
+        machine:
+          oneOf:
+            - $ref: '#/components/schemas/Machine'
+            - type: 'null'
+        fact_check:
+          oneOf:
+            - $ref: '#/components/schemas/FactCheck'
+            - type: 'null'
+        crowd:
+          oneOf:
+            - $ref: '#/components/schemas/Crowd'
+            - type: 'null'
+
+    Post:
+      type: object
+      required: [post_id, source, read_via, url, author_handle, posted_at, text]
+      properties:
+        post_id:
+          $ref: '#/components/schemas/PostId'
+        source:
+          type: string
+          enum: [x, text]
+        read_via:
+          type: string
+          enum: [oembed, page_text, pasted]
+          description: How the text was obtained. `page_text` and `pasted` are scored as pasted text, with no source score.
+        url:
+          type: [string, 'null']
+          format: uri
+        author_handle:
+          type: [string, 'null']
+          description: Null for pasted text and for page text.
+        posted_at:
+          type: [string, 'null']
+          format: date-time
+        text:
+          type: string
+
+    Gate:
+      type: object
+      description: The relevance gate. Only English posts that make a checkable factual claim are scored (FR-RG-4).
+      required: [status, reason, overridden]
+      properties:
+        status:
+          type: string
+          enum: [pass, no_claim, not_english]
+        reason:
+          type: [string, 'null']
+          description: One English sentence, shown with "No checkable claim". Null when the status is `pass`.
+        overridden:
+          type: boolean
+          description: True when the post was scored through "Check anyway"; the panel marks it (FR-RG-6).
+
+    Score:
+      type: object
+      required: [trust_index, band, basis, blended_index, updated_at, model_version]
+      properties:
+        trust_index:
+          $ref: '#/components/schemas/Score100'
+        band:
+          type: string
+          enum: [fake, uncertain, real]
+          description: fake below 30, uncertain 30–69, real 70 and above.
+        basis:
+          type: string
+          enum: [fact_check, blended]
+          description: "`fact_check` when an applied verdict sets the Trust Index through the rating table (FR-CR-3, FR-FC-3); `blended` when it is the machine score blended with the crowd (FR-CR-1)."
+        blended_index:
+          allOf:
+            - $ref: '#/components/schemas/Score100'
+          description: The machine score blended with the crowd. It is computed even when a fact-check applies, and equals `trust_index` when the basis is `blended`.
+        updated_at:
+          type: string
+          format: date-time
+        model_version:
+          type: string
+
+    Reasons:
+      type: object
+      required: [baseline, items]
+      properties:
+        baseline:
+          type: integer
+          description: The starting score the effects are measured from.
+        items:
+          type: array
+          maxItems: 5
+          description: |
+            Up to five main reasons (FR-MS-5). The crowd item appears only after the user has voted or
+            once voting has closed (FR-VT-5). With every item present, the effects add up to
+            `blended_index` minus `baseline`; the backend rounds them so they do.
+          items:
+            $ref: '#/components/schemas/ReasonItem'
+
+    ReasonItem:
+      type: object
+      required: [factor, effect, label]
+      properties:
+        factor:
+          type: string
+          enum: [source, content, crowd]
+        effect:
+          type: integer
+          description: Signed points this factor adds.
+        label:
+          type: string
+          description: One English sentence.
+
+    Machine:
+      type: object
+      description: The machine score and its parts (FR-MS-1, FR-MS-2).
+      required: [m, c, s, author, website_rating]
+      properties:
+        m:
+          allOf:
+            - $ref: '#/components/schemas/Score100'
+          description: Calibrated machine score M (FR-MS-3).
+        c:
+          allOf:
+            - $ref: '#/components/schemas/Score100'
+          description: Content score C from the hybrid quantum model.
+        s:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 100
+          description: Source score S. Null for pasted text (FR-RG-2).
+        author:
+          description: Null for pasted text. Shown only inside a post's explanation, never as a ranking (FR-MS-6).
+          oneOf:
+            - $ref: '#/components/schemas/AuthorRecord'
+            - type: 'null'
+        website_rating:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+          description: Rating of the website the post links to. Null when the post has no link.
+
+    AuthorRecord:
+      type: object
+      required: [handle, reputation, true_count, false_count]
+      properties:
+        handle:
+          type: string
+        reputation:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: Null when the author asked for it to be removed (NFR-PR-4).
+        true_count:
+          type: integer
+          minimum: 0
+        false_count:
+          type: integer
+          minimum: 0
+
+    FactCheck:
+      type: object
+      description: Published fact-checks from the Google Fact Check Tools API (FR-FC-1).
+      required: [found, applies, stance, claim_text, claimant, rating_text, mapped_score, publisher_name, publisher_site, review_url, review_date, next_recheck_at, recheck_until]
+      properties:
+        found:
+          type: boolean
+        applies:
+          type: boolean
+          description: True when the verdict sets the Trust Index; the post supports the checked claim (FR-FC-2) and the rating is in the decision 0002 table (FR-FC-3).
+        stance:
+          type: [string, 'null']
+          enum: [supports, refutes, unclear, null]
+          description: How the post relates to the checked claim.
+        claim_text:
+          type: [string, 'null']
+        claimant:
+          type: [string, 'null']
+        rating_text:
+          type: [string, 'null']
+          description: The fact-checker's rating, word for word.
+        mapped_score:
+          type: [integer, 'null']
+          enum: [10, 25, 50, 75, 90, null]
+          description: The rating mapped through the decision 0002 table (D4). Null when the rating is not in the table.
+        publisher_name:
+          type: [string, 'null']
+        publisher_site:
+          type: [string, 'null']
+        review_url:
+          type: [string, 'null']
+          format: uri
+          description: Link to the original fact-check. The panel links to it and does not copy the article (FR-FC-6).
+        review_date:
+          type: [string, 'null']
+          format: date
+        next_recheck_at:
+          type: [string, 'null']
+          format: date-time
+          description: When no verdict was found, the next daily recheck (FR-FC-5).
+        recheck_until:
+          type: [string, 'null']
+          format: date
+          description: The last day of the 30-day recheck period.
+
+    Crowd:
+      type: object
+      description: |
+        Before the user votes, only `weight_level`, `low_weight_reason`, `user_vote`, `can_vote` and
+        `cannot_vote_reason` are filled; the rest are null (FR-VT-5). They are filled after the user
+        has voted or once voting has closed.
+      required: [weight_level, low_weight_reason, weight, real_share, n_eff, real_votes, fake_votes, user_vote, can_vote, cannot_vote_reason]
+      properties:
+        weight_level:
+          type: string
+          enum: [low, medium, high]
+          description: How much of the Trust Index comes from votes. Starting thresholds are below 20%, 20–49% and 50% or more.
+        low_weight_reason:
+          type: [string, 'null']
+          enum: [few_votes, split_votes, null]
+          description: Only when `weight_level` is `low`.
+        weight:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: The crowd weight w.
+        real_share:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+          description: Reputation-weighted share of Real votes.
+        n_eff:
+          type: [number, 'null']
+          minimum: 0
+          description: Reputation-weighted effective number of votes.
+        real_votes:
+          type: [integer, 'null']
+          minimum: 0
+        fake_votes:
+          type: [integer, 'null']
+          minimum: 0
+        user_vote:
+          type: [string, 'null']
+          enum: [real, fake, null]
+          description: The signed-in user's vote. Null when signed out or not voted.
+        can_vote:
+          type: boolean
+        cannot_vote_reason:
+          type: [string, 'null']
+          enum: [signed_out, email_not_verified, rate_limited, already_voted, verdict_published, null]
+
+    History:
+      type: object
+      required: [post_id, entries]
+      properties:
+        post_id:
+          $ref: '#/components/schemas/PostId'
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/HistoryEntry'
+
+    HistoryEntry:
+      type: object
+      description: One change to the Trust Index (FR-HS-1).
+      required: [at, before, after, cause, chain_status, tx_hash, explorer_url]
+      properties:
+        at:
+          type: string
+          format: date-time
+        before:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 100
+          description: Null for a post's first score.
+        after:
+          $ref: '#/components/schemas/Score100'
+        cause:
+          type: string
+          enum: [first_check, fact_check, votes]
+        chain_status:
+          type: string
+          enum: [pending, on_chain]
+          description: Whether the entry is recorded on Sepolia yet (FR-HS-8). First scores and fact-check changes go in about every 15 minutes; vote changes once a day (D6).
+        tx_hash:
+          type: [string, 'null']
+        explorer_url:
+          type: [string, 'null']
+          format: uri
+          description: Link to the record on a block explorer. Null while pending.
+
+    VoteRequest:
+      type: object
+      required: [vote]
+      properties:
+        vote:
+          type: string
+          enum: [real, fake]
+      additionalProperties: false
+
+    VoteResult:
+      type: object
+      required: [post_id, vote, score, reasons, crowd]
+      properties:
+        post_id:
+          $ref: '#/components/schemas/PostId'
+        vote:
+          type: string
+          enum: [real, fake]
+        score:
+          $ref: '#/components/schemas/Score'
+        reasons:
+          $ref: '#/components/schemas/Reasons'
+        crowd:
+          $ref: '#/components/schemas/Crowd'
+
+    User:
+      type: object
+      description: The account fields the system stores (NFR-PR-1).
+      required: [uid, email, email_verified, display_name, photo_url, reputation, is_new_account, created_at]
+      properties:
+        uid:
+          type: string
+        email:
+          type: string
+          format: email
+        email_verified:
+          type: boolean
+        display_name:
+          type: [string, 'null']
+          description: From Google sign-in only.
+        photo_url:
+          type: [string, 'null']
+          format: uri
+          description: From Google sign-in only.
+        reputation:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: The user's voter reputation. A new account starts at 0.5 (FR-CR-6).
+        is_new_account:
+          type: boolean
+          description: True while the new-account vote weight cap applies (FR-VT-3).
+        created_at:
+          type: string
+          format: date-time
+
+    VoteList:
+      type: object
+      required: [votes]
+      properties:
+        votes:
+          type: array
+          items:
+            $ref: '#/components/schemas/VoteRecord'
+
+    VoteRecord:
+      type: object
+      required: [post_id, vote, cast_at]
+      properties:
+        post_id:
+          $ref: '#/components/schemas/PostId'
+        vote:
+          type: string
+          enum: [real, fake]
+        cast_at:
+          type: string
+          format: date-time
+
+    RunSummary:
+      type: object
+      description: Skeleton. What one scheduled run did.
+      required: [job, started_at, finished_at, processed, failed]
+      properties:
+        job:
+          type: string
+          enum: [recheck, chain_batch, chain_daily]
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        processed:
+          type: integer
+          minimum: 0
+          description: Posts rechecked, or history entries recorded on chain.
+        failed:
+          type: integer
+          minimum: 0
+          description: Posts or entries left for the next run.
+        tx_hashes:
+          type: array
+          items:
+            type: string
+          description: Sepolia transactions sent in this run. Chain jobs only.
+        merkle_root:
+          type: [string, 'null']
+          description: The day's Merkle root. `chain_daily` only.
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [invalid_request, post_unreadable, not_found, unauthorized, email_not_verified, already_voted, voting_closed, rate_limited, service_unavailable, already_running]
+        message:
+          type: string
+          description: One English sentence for logs; clients show their own text for each code.
+        reason:
+          type: [string, 'null']
+          enum: [private, deleted, unsupported_link, null]
+          description: Only with `post_unreadable`.
+        retry_after:
+          type: [integer, 'null']
+          minimum: 1
+          description: Seconds, with `rate_limited` and `service_unavailable`.
+
+  examples:
+    CheckDone:
+      summary: A finished check on the sample post
+      value:
+        check_id: chk_01
+        post_id: 'x:1845000000000000000'
+        status: done
+        from_cache: false
+        result:
+          post:
+            post_id: 'x:1845000000000000000'
+            source: x
+            read_via: oembed
+            url: https://x.com/sample_city_news/status/1845000000000000000
+            author_handle: sample_city_news
+            posted_at: '2026-10-12T08:30:00Z'
+            text: From next month all city buses will be free on weekends, the council confirmed today.
+          gate:
+            status: pass
+            reason: null
+            overridden: false
+          score:
+            trust_index: 10
+            band: fake
+            basis: fact_check
+            blended_index: 51
+            updated_at: '2026-10-14T09:15:00Z'
+            model_version: 4i4o-2026-10
+          reasons:
+            baseline: 50
+            items:
+              - factor: content
+                effect: 4
+                label: The wording reads like a routine news update.
+              - factor: source
+                effect: -3
+                label: The account has a mixed record on past fact-checks.
+              - factor: crowd
+                effect: 0
+                label: Too few votes to move the score.
+          machine:
+            m: 51
+            c: 54
+            s: 47
+            author:
+              handle: sample_city_news
+              reputation: 0.43
+              true_count: 2
+              false_count: 3
+            website_rating: null
+          fact_check:
+            found: true
+            applies: true
+            stance: supports
+            claim_text: The council is making all city buses free on weekends from November.
+            claimant: sample_city_news
+            rating_text: 'False'
+            mapped_score: 10
+            publisher_name: Sample Fact Desk
+            publisher_site: factdesk.example
+            review_url: https://factdesk.example/checks/city-buses
+            review_date: '2026-10-14'
+            next_recheck_at: null
+            recheck_until: null
+          crowd:
+            weight_level: low
+            low_weight_reason: few_votes
+            weight: 0.01
+            real_share: 60
+            n_eff: 3.2
+            real_votes: 3
+            fake_votes: 2
+            user_vote: null
+            can_vote: false
+            cannot_vote_reason: verdict_published
+    CheckRunning:
+      summary: Another request is already checking the same post
+      value:
+        check_id: chk_01
+        post_id: 'x:1845000000000000000'
+        status: running
+        progress:
+          stage: finding_fact_checks
+          typical_seconds: 4.8

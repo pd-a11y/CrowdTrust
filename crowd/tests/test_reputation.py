@@ -5,6 +5,7 @@ import pytest
 from crowd.reputation import judge_votes, reputation, update_author, verdict_from_score
 
 
+# reputation
 def test_newcomer_starts_at_half():
     assert reputation(0, 0) == 0.5
 
@@ -34,7 +35,7 @@ BEFORE = datetime(2026, 11, 1, 9, 0)
 AFTER = datetime(2026, 11, 1, 15, 0)
 
 
-# v
+# verdict_from_score
 def test_high_scores_mean_real():
     assert verdict_from_score(90) == "real"
     assert verdict_from_score(75) == "real"
@@ -50,6 +51,7 @@ def test_mixed_or_unknown_score_gives_no_verdict():
     assert verdict_from_score(None) is None
 
 
+# judge_votes
 def test_voters_who_matched_the_verdict_were_right():
     votes = [("amy", "fake", BEFORE), ("ben", "real", BEFORE), ("cal", "fake", BEFORE)]
     right, wrong = judge_votes(votes, "fake", VERDICT_AT)
@@ -69,6 +71,7 @@ def test_no_verdict_judges_no_one():
     assert judge_votes(votes, None, VERDICT_AT) == ([], [])
 
 
+# update_author
 def test_author_of_a_true_post_gains_a_true_count():
     assert update_author(3, 1, "real") == (4, 1)
 

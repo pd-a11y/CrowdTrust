@@ -1,0 +1,22 @@
+{
+  "source": "Truth_Seeker_DS_With_TimeStamps.csv",
+  "csv_sha256": "bace4d571eb22f3767b5db3f8f73e696b16182e9b94f7934e27d9fa855e3d7ed",
+  "rows_after_cleaning": 134194,
+  "n_train": 107355,
+  "n_test": 26839,
+  "test_size_requested": 0.2,
+  "test_row_fraction": 0.2,
+  "grouping": "statement (claim), whitespace stripped",
+  "method": "sklearn StratifiedGroupKFold, first of 5 folds, stratified by claim label",
+  "claims_total": 1058,
+  "claims_train": 846,
+  "claims_test": 212,
+  "shared_claims": 0,
+  "random_state": 42,
+  "row_numbering": "0-based data rows of the CSV, header excluded",
+  "versions": {
+    "scikit-learn": "1.8.0",
+    "numpy": "1.26.4",
+    "pandas": "3.0.0"
+  }
+}

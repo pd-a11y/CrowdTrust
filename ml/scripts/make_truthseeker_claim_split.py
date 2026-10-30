@@ -66,15 +66,19 @@ def main() -> None:
     check(not kept["statement"].isna().any(), "some kept rows have no statement")
 
     groups = kept["statement"].astype(str).str.strip()
-    print(f"Claims (raw statement): {kept['statement'].nunique()}, "
-          f"after stripping spaces: {groups.nunique()} (QTrust report: {QTRUST_CLAIMS})")
+    print(
+        f"Claims (raw statement): {kept['statement'].nunique()}, "
+        f"after stripping spaces: {groups.nunique()} (QTrust report: {QTRUST_CLAIMS})"
+    )
 
     # Every claim has exactly one label, and claim sizes range from 1 to ~500 tweets.
     # StratifiedGroupKFold keeps each claim whole and balances labels and row counts,
     # so a plain 20% split of claims cannot end up far from 20% of the rows.
     n_splits = round(1 / args.test_size)
-    check(n_splits >= 2 and abs(1 / n_splits - args.test_size) < 0.01,
-          "--test-size must be about 1/N for a whole number N (0.2 means 5 folds)")
+    check(
+        n_splits >= 2 and abs(1 / n_splits - args.test_size) < 0.01,
+        "--test-size must be about 1/N for a whole number N (0.2 means 5 folds)",
+    )
     labels = kept["target"].astype(int)  # same label rule as QTrust: 1 if x else 0
     splitter = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=args.seed)
     train_pos, test_pos = next(splitter.split(kept, labels, groups=groups))
@@ -88,8 +92,10 @@ def main() -> None:
     check(set(train_rows).isdisjoint(set(test_rows)), "a row appears in both train and test")
     check(len(train_rows) + len(test_rows) == len(kept), "rows are missing from the split")
 
-    print(f"Train rows: {len(train_rows)}, test rows: {len(test_rows)} "
-          f"({len(test_rows) / len(kept):.1%} of rows)")
+    print(
+        f"Train rows: {len(train_rows)}, test rows: {len(test_rows)} "
+        f"({len(test_rows) / len(kept):.1%} of rows)"
+    )
     print(f"Train claims: {len(train_claims)}, test claims: {len(test_claims)}")
     print("Shared claims between train and test: 0")
     for name, rows in (("train", train_rows), ("test", test_rows)):
@@ -112,7 +118,7 @@ def main() -> None:
         "test_size_requested": args.test_size,
         "test_row_fraction": round(len(test_rows) / len(kept), 4),
         "grouping": "statement (claim), whitespace stripped",
-        "method": f"sklearn StratifiedGroupKFold, first of {n_splits} folds, stratified by claim label",
+        "method": f"sklearn StratifiedGroupKFold, first of {n_splits} folds, claim-stratified",
         "claims_total": int(groups.nunique()),
         "claims_train": len(train_claims),
         "claims_test": len(test_claims),

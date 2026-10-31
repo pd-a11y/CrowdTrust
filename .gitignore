@@ -42,6 +42,8 @@ build/
 .wxt/
 .vite/
 coverage/
+test-results/
+playwright-report/
 *.tsbuildinfo
 *.zip
 *.crx
@@ -94,3 +96,4 @@ logs/
 Thumbs.db
 desktop.ini
 *.swp
+reference-screens/

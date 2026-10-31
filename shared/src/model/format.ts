@@ -1,0 +1,71 @@
+// Copy rules from the UI package README (Sample data: Rules the samples follow).
+import type { Band, Crowd, HistoryEntry } from '../api/types';
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export interface DateParts {
+  iso: string;
+  text: string;
+}
+
+/** "12 Oct 2026" in the reader's time zone; date-only values are taken as written. */
+export function day(value: string): DateParts {
+  const only = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const d = only ? new Date(Number(only[1]), Number(only[2]) - 1, Number(only[3])) : new Date(value);
+  const y = d.getFullYear();
+  const m = d.getMonth();
+  const dd = d.getDate();
+  return { iso: `${y}-${String(m + 1).padStart(2, '0')}-${String(dd).padStart(2, '0')}`, text: `${dd} ${MONTHS[m]} ${y}` };
+}
+
+/** "−6", "+4", "0" (U+2212 minus). */
+export const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0');
+
+export const bandWord: Record<Band, string> = { fake: 'Fake', uncertain: 'Uncertain', real: 'Real' };
+
+export function leaning(score: number): string {
+  if (score <= 14) return 'Very likely false';
+  if (score <= 29) return 'Likely false';
+  if (score <= 44) return 'Leans false';
+  if (score <= 55) return 'Evenly balanced';
+  if (score <= 69) return 'Leans true';
+  if (score <= 84) return 'Likely true';
+  return 'Very likely true';
+}
+
+/** The line under the number for a blended score. */
+export function calibration(score: number): string {
+  const near = Math.round(score / 10) * 10;
+  const share =
+    near === 50 ? 'About half of posts' : near === 0 ? 'Almost no posts' : near === 100 ? 'Almost all posts' : `About ${near / 10} in 10 posts`;
+  return `${leaning(score)}. ${share} scored near ${near} turned out true.`;
+}
+
+/** Bar width in px: 4 px a point, scaled so the longest bar is at most 40 px. */
+export function barWidth(effect: number, largest: number): number {
+  const scale = largest > 10 ? 40 / largest : 4;
+  return Math.round(Math.abs(effect) * scale);
+}
+
+export const percent = (share: number) => `${Math.round(share * 100)}%`;
+
+/** "7% weight: 90% Real from about 3 weighted votes." */
+export function votersSentence(crowd: Crowd): string | null {
+  if (crowd.weight === null || crowd.real_share === null || crowd.n_eff === null) return null;
+  const real = crowd.real_share >= 50;
+  const side = `${Math.round(real ? crowd.real_share : 100 - crowd.real_share)}% ${real ? 'Real' : 'Fake'}`;
+  return `${percent(crowd.weight)} weight: ${side} from about ${Math.round(crowd.n_eff)} weighted votes.`;
+}
+
+export const causeLabel: Record<HistoryEntry['cause'], string> = {
+  first_check: 'First checked',
+  votes: 'Voters',
+  fact_check: 'Fact-check published',
+};
+
+/** Cause in the 13 change line. */
+export const changeCause: Record<HistoryEntry['cause'], string> = {
+  first_check: 'first checked',
+  votes: 'votes',
+  fact_check: 'fact-check published',
+};

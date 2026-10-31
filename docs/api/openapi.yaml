@@ -1,13 +1,15 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.0.0
+  version: 1.1.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
-    API v1: seven public paths for the Chrome extension and the web version, which both use this one
+    API v1: eight public paths for the Chrome extension and the web version, which both use this one
     API (FR-CL-4), and three internal routes that only Cloud Scheduler calls.
 
     Status: agreed in milestone 002. Every API change starts in this file, then the code (NFR-MT-1).
+    v1.1 (31 Oct 2026) adds what the UI package's screens show: `no_votes`, `Post.first_checked_at`,
+    `HistoryEntry.recorded_at`, the post on each `VoteRecord`, and `GET /needs-votes` (FR-OP-2).
 
     Sources: the data contract in the UI handoff document (14 Oct 2026), the requirements in the
     Milestones 001–002 record, and decisions D1–D6 in decision record 0002.
@@ -233,6 +235,37 @@ paths:
                 $ref: '#/components/schemas/Error'
         '429':
           $ref: '#/components/responses/RateLimited'
+
+  /needs-votes:
+    get:
+      tags: [posts]
+      operationId: listNeedsVotes
+      summary: Posts that need votes
+      description: |
+        Uncertain posts (Trust Index 30–69) with few votes, fewest first, for signed-in users (FR-OP-2).
+        Posts with a published fact-check are not listed. Returns only fields shown before voting, so
+        no vote counts (FR-VT-5).
+      x-requirements: [FR-OP-2, FR-VT-5]
+      security:
+        - firebaseIdToken: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: The posts, fewest votes first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NeedsVotesList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /me:
     get:
@@ -584,7 +617,7 @@ components:
 
     Post:
       type: object
-      required: [post_id, source, read_via, url, author_handle, posted_at, text]
+      required: [post_id, source, read_via, url, author_handle, posted_at, first_checked_at, text]
       properties:
         post_id:
           $ref: '#/components/schemas/PostId'
@@ -604,6 +637,10 @@ components:
         posted_at:
           type: [string, 'null']
           format: date-time
+        first_checked_at:
+          type: string
+          format: date-time
+          description: When CrowdTrust first checked this post. Shown as the date of pasted text, which has no `posted_at`.
         text:
           type: string
 
@@ -783,8 +820,8 @@ components:
           description: How much of the Trust Index comes from votes. Starting thresholds are below 20%, 20–49% and 50% or more.
         low_weight_reason:
           type: [string, 'null']
-          enum: [few_votes, split_votes, null]
-          description: Only when `weight_level` is `low`.
+          enum: [no_votes, few_votes, split_votes, null]
+          description: Only when `weight_level` is `low`. `no_votes` when nobody has voted yet; it reveals no count or share (FR-VT-5).
         weight:
           type: [number, 'null']
           minimum: 0
@@ -829,7 +866,7 @@ components:
     HistoryEntry:
       type: object
       description: One change to the Trust Index (FR-HS-1).
-      required: [at, before, after, cause, chain_status, tx_hash, explorer_url]
+      required: [at, before, after, cause, chain_status, recorded_at, tx_hash, explorer_url]
       properties:
         at:
           type: string
@@ -848,6 +885,10 @@ components:
           type: string
           enum: [pending, on_chain]
           description: Whether the entry is recorded on Sepolia yet (FR-HS-8). First scores and fact-check changes go in about every 15 minutes; vote changes once a day (D6).
+        recorded_at:
+          type: [string, 'null']
+          format: date-time
+          description: When the transaction holding this entry was mined. Null while pending.
         tx_hash:
           type: [string, 'null']
         explorer_url:
@@ -922,16 +963,48 @@ components:
 
     VoteRecord:
       type: object
-      required: [post_id, vote, cast_at]
+      required: [post_id, vote, cast_at, author_handle, text]
       properties:
         post_id:
           $ref: '#/components/schemas/PostId'
+        author_handle:
+          type: [string, 'null']
+          description: Null for pasted text and page text.
+        text:
+          type: string
+          description: The post text, so the list can show which post the vote was for.
         vote:
           type: string
           enum: [real, fake]
         cast_at:
           type: string
           format: date-time
+
+    NeedsVotesList:
+      type: object
+      required: [posts]
+      properties:
+        posts:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/NeedsVotesItem'
+
+    NeedsVotesItem:
+      type: object
+      required: [post_id, author_handle, text, trust_index, band]
+      properties:
+        post_id:
+          $ref: '#/components/schemas/PostId'
+        author_handle:
+          type: [string, 'null']
+        text:
+          type: string
+        trust_index:
+          $ref: '#/components/schemas/Score100'
+        band:
+          type: string
+          enum: [fake, uncertain, real]
 
     RunSummary:
       type: object
@@ -999,6 +1072,7 @@ components:
             url: https://x.com/sample_city_news/status/1845000000000000000
             author_handle: sample_city_news
             posted_at: '2026-10-12T08:30:00Z'
+            first_checked_at: '2026-10-12T09:02:00Z'
             text: From next month all city buses will be free on weekends, the council confirmed today.
           gate:
             status: pass

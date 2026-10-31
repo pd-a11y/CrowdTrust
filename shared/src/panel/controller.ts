@@ -1,0 +1,241 @@
+// Side panel behaviour: check flow, progress, errors, sub-pages and state 13.
+import type { Api } from '../api/client';
+import { ApiError } from '../api/errors';
+import type { CheckRequest, History, Result, Vote, VoteList } from '../api/types';
+import { MAX_TEXT, toRequest } from '../model/input';
+import type { Change, Draft, Notice } from '../ui/parts';
+import { renderView, type Alert, type Links, type View } from './view';
+
+export type Renderer = typeof renderView;
+
+export interface LastSeen {
+  get(postId: string): Promise<number | null>;
+  set(postId: string, score: number): Promise<void>;
+}
+
+export interface PanelHost {
+  api: Api;
+  links: Links;
+  lastSeen?: LastSeen;
+  openExternal?(url: string): void;
+  onResult?(result: Result | null): void;
+  onVote?(result: Result, vote: Vote): void;
+  onMenu?(): void;
+  account?: { myVotes(): void; signOut(): void; delete(): void };
+  /** The website lays the same views out as pages. */
+  render?: Renderer;
+  initial?: View;
+  /** Back with nothing to go back to (website pages). */
+  onExit?(): void;
+}
+
+export interface CheckInput {
+  request: CheckRequest;
+  draft: Draft;
+}
+
+const TYPICAL_MS = 10000;
+
+export class Panel {
+  private view: View = { kind: 'start', text: '', alert: null };
+  private last: CheckInput | null = null;
+  private result: Result | null = null;
+  private history: History | null = null;
+  private abort: AbortController | null = null;
+  private progress: CtProgress | null = null;
+  private stack: { view: View; focus: string | null }[] = [];
+
+  constructor(
+    readonly root: HTMLElement,
+    private readonly host: PanelHost,
+  ) {
+    root.addEventListener('click', (e) => {
+      const a = (e.target as Element).closest('a[href^="http"]');
+      if (a && host.openExternal) {
+        e.preventDefault();
+        host.openExternal((a as HTMLAnchorElement).href);
+      }
+    });
+    if (host.initial) this.view = host.initial;
+    this.render();
+  }
+
+  get current(): View {
+    return this.view;
+  }
+
+  get currentResult(): Result | null {
+    return this.result;
+  }
+
+  /** From the paste box. */
+  checkText(text: string): void {
+    const request = toRequest(text);
+    if (!request) return;
+    if (request.text && request.text.length > MAX_TEXT) return this.show({ kind: 'start', text, alert: 'too_long' });
+    const draft: Draft = { handle: null, date: null, text: request.url ?? request.text ?? '', pasted: true };
+    void this.run({ request, draft });
+  }
+
+  /** From the toolbar or the context menu, with what the page showed. */
+  async run(input: CheckInput): Promise<void> {
+    this.abort?.abort();
+    const abort = (this.abort = new AbortController());
+    this.last = input;
+    this.result = null;
+    this.history = null;
+    this.host.onResult?.(null);
+    this.show({ kind: 'checking', draft: input.draft, elapsed: 0, typical: TYPICAL_MS });
+    try {
+      const { result } = await this.host.api.check(input.request, {
+        signal: abort.signal,
+        onProgress: (p) => p.typical_seconds && this.restartProgress(p.typical_seconds * 1000),
+      });
+      if (this.abort !== abort) return;
+      this.progress?.finish();
+      await this.showResult(result);
+    } catch (e) {
+      if (this.abort !== abort) return;
+      this.showError(e, input);
+    }
+  }
+
+  async showResult(result: Result, notice: Notice | null = null, isNewAccount = false): Promise<void> {
+    this.result = result;
+    this.history = null;
+    const change = await this.change(result);
+    this.show({ kind: 'result', result, change, notice, isNewAccount });
+    this.host.onResult?.(result);
+    window.CT?.glide(this.root.querySelector('.ct-strip'));
+  }
+
+  /** Re-render the open result, for example after a vote. */
+  update(result: Result, notice: Notice | null = null, isNewAccount = false): void {
+    if (this.view.kind !== 'result') return;
+    this.result = result;
+    this.show({ ...this.view, result, notice, isNewAccount });
+  }
+
+  newCheck(text = ''): void {
+    const running = this.abort;
+    this.abort = null;
+    running?.abort();
+    this.result = null;
+    this.host.onResult?.(null);
+    this.show({ kind: 'start', text, alert: null });
+    this.root.querySelector<HTMLTextAreaElement>('#paste')?.focus();
+  }
+
+  private async change(result: Result): Promise<Change | null> {
+    const store = this.host.lastSeen;
+    if (!store || !result.score) return null;
+    const id = result.post.post_id;
+    const before = await store.get(id);
+    await store.set(id, result.score.trust_index);
+    if (before === null || before === result.score.trust_index) return null;
+    const history = await this.loadHistory().catch(() => null);
+    const newest = history?.entries[0];
+    return newest ? { from: before, at: newest.at, cause: newest.cause } : null;
+  }
+
+  private async loadHistory(): Promise<History> {
+    if (!this.result) throw new Error('no result');
+    this.history ??= await this.host.api.getHistory(this.result.post.post_id);
+    return this.history;
+  }
+
+  private showError(e: unknown, input: CheckInput): void {
+    const code = e instanceof ApiError ? e.code : 'service_unavailable';
+    const text = input.request.url ?? input.request.text ?? '';
+    if (code === 'aborted') return this.show({ kind: 'start', text, alert: null });
+    if (code === 'post_unreadable') return this.show({ kind: 'unreadable', text });
+    const alert: Alert = code === 'rate_limited' ? 'rate_limited' : 'busy';
+    this.show({ kind: 'start', text, alert });
+  }
+
+  private restartProgress(typical: number): void {
+    if (this.view.kind !== 'checking') return;
+    const el = this.root.querySelector('.ct-progress');
+    const elapsed = Number(el?.getAttribute('data-ct-elapsed') ?? 0);
+    this.progress?.stop();
+    el?.setAttribute('data-ct-typical', String(typical));
+    this.progress = window.CT?.progress(el, { typical, elapsed }) ?? null;
+  }
+
+  private show(view: View): void {
+    if (view.kind === 'start' || view.kind === 'checking') this.stack = [];
+    this.view = view;
+    this.render();
+  }
+
+  /** A page with Back: details, history, account, votes. */
+  push(view: View, focus: string | null = null): void {
+    this.stack.push({ view: this.view, focus });
+    this.view = view;
+    this.render();
+    this.root.querySelector<HTMLElement>('.ct-appbar a')?.focus();
+  }
+
+  showAccount(email: string, provider: 'password' | 'google'): void {
+    if (this.view.kind === 'account') return;
+    this.push({ kind: 'account', email, provider }, '.ct-post__tools button:last-child');
+  }
+
+  showVotes(votes: VoteList): void {
+    this.push({ kind: 'votes', votes }, '.ct-account__links a');
+  }
+
+  /** Leaves the account pages, for example after signing out. */
+  leaveAccount(): void {
+    while (this.view.kind === 'account' || this.view.kind === 'votes') {
+      const prev = this.stack.pop();
+      if (!prev) return this.newCheck();
+      this.view = prev.view;
+    }
+    this.render();
+  }
+
+  private render(): void {
+    const content = (this.host.render ?? renderView)(
+      this.view,
+      {
+        check: (text) => this.checkText(text),
+        checkAnyway: () => this.last && void this.run({ ...this.last, request: { ...this.last.request, override_gate: true } }),
+        newCheck: () => this.newCheck(),
+        menu: () => this.host.onMenu?.(),
+        cancel: () => this.abort?.abort(),
+        vote: (vote) => this.result && this.host.onVote?.(this.result, vote),
+        details: () => this.open('details', '.ct-links a:first-child'),
+        history: () => this.open('history', '.ct-links a:last-child'),
+        back: () => this.back(),
+        myVotes: () => this.host.account?.myVotes(),
+        signOut: () => this.host.account?.signOut(),
+        deleteAccount: () => this.host.account?.delete(),
+      },
+      this.host.links,
+    );
+    this.progress?.stop();
+    this.progress = null;
+    this.root.replaceChildren(content);
+    if (this.view.kind === 'checking') {
+      this.progress = window.CT?.progress(this.root.querySelector('.ct-progress'), { typical: this.view.typical, elapsed: this.view.elapsed }) ?? null;
+    }
+  }
+
+  private async open(kind: 'details' | 'history', from: string): Promise<void> {
+    const result = this.result;
+    if (!result || this.view.kind !== 'result') return;
+    const history = await this.loadHistory().catch(() => null);
+    if (kind === 'history') {
+      if (history) this.push({ kind, result, history }, from);
+    } else this.push({ kind, result, history }, from);
+  }
+
+  private back(): void {
+    const prev = this.stack.pop();
+    if (!prev) return this.host.onExit?.();
+    this.view = prev.view;
+    this.render();
+    if (prev.focus) this.root.querySelector<HTMLElement>(prev.focus)?.focus();
+  }
+}

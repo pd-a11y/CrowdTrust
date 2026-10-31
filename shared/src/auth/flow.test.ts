@@ -1,0 +1,152 @@
+import * as f from '../../mock/fixtures.ts';
+import type { Api } from '../api/client';
+import { ApiError } from '../api/errors';
+import type { Vote } from '../api/types';
+import { Panel } from '../panel/controller';
+import { fakeAuth, type FakeOptions } from './fake';
+import { VoteFlow } from './flow';
+
+function setup(options: FakeOptions = {}, voteError?: ApiError) {
+  const calls: string[] = [];
+  const auth = fakeAuth(options);
+  const api = {
+    check: async () => ({ result: f.b13(), fromCache: false }),
+    getHistory: async () => f.history.b13,
+    getPost: async () => {
+      calls.push(`getPost ${await auth.token()}`);
+      return f.b13(auth.current() !== null);
+    },
+    vote: async (id: string, vote: Vote) => {
+      calls.push(`vote ${id} ${vote} ${await auth.token()}`);
+      if (voteError) throw voteError;
+      return f.b13Voted();
+    },
+    getMe: async () => f.user(),
+    deleteMe: async () => void calls.push('deleteMe'),
+    listMyVotes: async () => f.myVotes(),
+  } as unknown as Api;
+  let agreed = false;
+  const root = document.createElement('div');
+  document.body.replaceChildren(root);
+  const ref: { flow?: VoteFlow } = {};
+  const panel = new Panel(root, {
+    api,
+    links: { howItWorks: '/h', weighting: '/h#e', privacy: '/h#d' },
+    onVote: (r, v) => void ref.flow!.start(r, v),
+    onMenu: () => ref.flow!.menu(),
+    account: { myVotes: () => void ref.flow!.account.myVotes(), signOut: () => void ref.flow!.account.signOut(), delete: () => ref.flow!.account.delete() },
+  });
+  ref.flow = new VoteFlow({ panel, api, auth, consent: { get: async () => agreed, set: async () => void (agreed = true) }, privacyUrl: '/h#d' });
+  return { root, panel, calls, auth };
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const click = async (root: Element, text: string) => {
+  const scope = root.querySelector('dialog[open]') ?? root;
+  const el = Array.from(scope.querySelectorAll<HTMLElement>('button, a')).find((b) => b.textContent?.trim() === text);
+  if (!el) throw new Error(`No control "${text}"`);
+  el.click();
+  await settle();
+  await settle();
+};
+const sheetTitle = (root: Element) => root.querySelector('dialog .ct-sheet__title')?.textContent ?? null;
+
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+    this.setAttribute('open', '');
+  };
+  HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+    this.removeAttribute('open');
+  };
+});
+
+async function openResult(root: Element, panel: Panel) {
+  await panel.showResult(f.b13());
+  expect(root.querySelector('.ct-vote')).not.toBeNull();
+}
+
+test('Google: 14 → 14b → signed in → vote sent with the token (16)', async () => {
+  const { root, panel, calls } = setup();
+  await openResult(root, panel);
+  await click(root, 'Real');
+  expect(sheetTitle(root)).toBe('Sign in to vote');
+  expect(calls).toEqual([]);
+  await click(root, 'Continue with Google');
+  expect(sheetTitle(root)).toBe('Before you sign up');
+  await click(root, 'Agree and continue');
+  expect(sheetTitle(root)).toBeNull();
+  expect(calls).toEqual([`vote ${f.ids.b} real mock-token-sample-google`]);
+  expect(root.textContent).toContain('You voted Real. New accounts carry less weight.');
+});
+
+test('email: 14c → 14d → I’ve verified it → vote sent', async () => {
+  const { root, panel, calls } = setup();
+  await openResult(root, panel);
+  await click(root, 'Fake');
+  await click(root, 'Use email');
+  await click(root, 'Agree and continue');
+  expect(sheetTitle(root)).toBe('Create an account');
+  root.querySelector<HTMLInputElement>('#email')!.value = 'sample.reader@example.com';
+  root.querySelector<HTMLInputElement>('#password')!.value = 'samplepassword';
+  root.querySelector('dialog form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await settle();
+  expect(sheetTitle(root)).toBe('Verify your email');
+  expect(root.textContent).toContain('Your vote for Fake counts once your email is verified.');
+  expect(calls).toEqual([]);
+  await click(root, 'I’ve verified it');
+  expect(calls).toEqual([`vote ${f.ids.b} fake mock-token-sample-email`]);
+});
+
+test('a closed Google window shows 14e2 and sends nothing', async () => {
+  const { root, panel, calls } = setup({ google: 'cancelled' });
+  await openResult(root, panel);
+  await click(root, 'Real');
+  await click(root, 'Continue with Google');
+  await click(root, 'Agree and continue');
+  expect(sheetTitle(root)).toBeNull();
+  expect(root.textContent).toContain('Sign-in cancelled. Your vote wasn’t sent.');
+  expect(calls).toEqual([]);
+});
+
+test('a Google failure shows 14e', async () => {
+  const { root, panel } = setup({ google: 'failed' });
+  await openResult(root, panel);
+  await click(root, 'Real');
+  await click(root, 'Continue with Google');
+  await click(root, 'Agree and continue');
+  expect(sheetTitle(root)).toBe('Couldn’t sign you in');
+  expect(root.textContent).toContain('Your vote for Real hasn’t been sent.');
+});
+
+test('Not now drops the vote', async () => {
+  const { root, panel, calls } = setup();
+  await openResult(root, panel);
+  await click(root, 'Real');
+  await click(root, 'Continue with Google');
+  await click(root, 'Not now');
+  expect(sheetTitle(root)).toBeNull();
+  expect(calls).toEqual([]);
+});
+
+test('too many votes shows 17', async () => {
+  const { root, panel, auth } = setup({}, new ApiError(429, 'rate_limited'));
+  await auth.signInWithGoogle();
+  await openResult(root, panel);
+  await click(root, 'Real');
+  expect(root.textContent).toContain('Too many votes. Try again later.');
+});
+
+test('account: 19, sign out, delete (19b)', async () => {
+  const { root, panel, calls, auth } = setup();
+  await auth.signInWithGoogle();
+  await openResult(root, panel);
+  root.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!.click();
+  expect(root.querySelector('.ct-appbar__title')?.textContent).toBe('Account');
+  expect(root.querySelector('.ct-account__via')?.textContent).toBe('Signed in with Google');
+  await click(root, 'Delete account');
+  expect(sheetTitle(root)).toBe('Delete your account?');
+  await click(root, 'Delete account');
+  expect(calls).toContain('deleteMe');
+  expect(auth.current()).toBeNull();
+  expect(root.querySelector('h1')?.textContent).toBe('New check');
+});

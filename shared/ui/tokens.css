@@ -1,0 +1,123 @@
+/* CrowdTrust design tokens, Pass 7.1
+   Colours, type, spacing, corners, sizes and motion. Every component reads these custom properties.
+   The same values, with descriptions, are in tokens.json. */
+
+/* Fira Sans (SIL Open Font License 1.1), latin and latin-ext subsets, three weights. */
+@font-face { font-family: "Fira Sans"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("assets/fonts/fira-sans-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Fira Sans"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("assets/fonts/fira-sans-latin-ext-400-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Fira Sans"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url("assets/fonts/fira-sans-latin-500-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Fira Sans"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url("assets/fonts/fira-sans-latin-ext-500-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Fira Sans"; font-style: normal; font-weight: 700; font-display: swap;
+  src: url("assets/fonts/fira-sans-latin-700-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Fira Sans"; font-style: normal; font-weight: 700; font-display: swap;
+  src: url("assets/fonts/fira-sans-latin-ext-700-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
+:root {
+  /* ---------------------------------------------------------------- colour: neutrals (cool) */
+  --ct-color-paper: #ffffff;          /* page background, cards on the hero */
+  --ct-color-canvas: #f1f3f5;         /* post header, fact-check card, website footer */
+  --ct-color-quiet: #eef0f3;          /* tonal buttons, zones that aren't current, progress track */
+  --ct-color-line: #e3e6ea;           /* dividers and card outlines */
+  --ct-color-line-strong: #8b929c;    /* field borders, the zero line, ruler ticks (3.1:1 on paper) */
+  --ct-color-ink-muted: #59616c;      /* secondary text (6.3:1 on paper, 5.5:1 on quiet) */
+  --ct-color-ink: #15181c;            /* text, marker, reason bars, destructive button */
+  --ct-color-ink-hover: #2c3138;      /* destructive button, hover */
+  --ct-color-on-ink: #ffffff;         /* text on the destructive button: 17.8:1 */
+
+  /* ---------------------------------------------------------------- colour: bands (the verdict only) */
+  --ct-color-fake: #b42318;           /* white text on it: 6.6:1 */
+  --ct-color-uncertain: #5b6370;      /* white text on it: 6.1:1 */
+  --ct-color-real: #18794e;           /* white text on it: 5.4:1 */
+  --ct-color-on-band: #ffffff;        /* text on the current band zone */
+
+  /* ---------------------------------------------------------------- colour: brand (mark, website hero, primary buttons only) */
+  --ct-color-brand: #f2b705;
+  --ct-color-brand-hover: #e0a904;    /* primary button, hover */
+  --ct-color-on-brand: #15181c;       /* 9.8:1; muted text is never used on yellow; never a destructive action */
+
+  /* ---------------------------------------------------------------- colour: overlay */
+  --ct-color-scrim: rgb(21 24 28 / 45%);
+
+  /* ---------------------------------------------------------------- type: Fira Sans only */
+  --ct-font: "Fira Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --ct-weight-regular: 400;
+  --ct-weight-medium: 500;            /* the Trust Index number, labels */
+  --ct-weight-bold: 700;              /* band word, titles, quoted ratings, values */
+
+  --ct-text-number: 500 56px/56px var(--ct-font);       /* Trust Index, tabular figures */
+  --ct-text-title: 700 22px/28px var(--ct-font);        /* band word, message titles */
+  --ct-text-sheet-title: 700 20px/26px var(--ct-font);  /* sheet titles */
+  --ct-text-body: 400 15px/22px var(--ct-font);         /* panel text, the progress hint */
+  --ct-text-small: 400 14px/20px var(--ct-font);        /* links row, vote question, vote buttons */
+  --ct-text-meta: 400 13px/18px var(--ct-font);         /* labels, status lines, dates */
+
+  /* website */
+  --ct-text-page-title: 700 28px/34px var(--ct-font);   /* page titles on phones */
+  --ct-text-page-title-wide: 700 40px/46px var(--ct-font);   /* page titles from 720px wide */
+  --ct-text-section: 700 22px/28px var(--ct-font);      /* section headings on How it works */
+  --ct-text-subsection: 700 17px/24px var(--ct-font);   /* the three kinds of evidence */
+  --ct-text-lead: 400 17px/26px var(--ct-font);         /* the paragraph under a page title */
+  --ct-text-reading: 400 16px/24px var(--ct-font);      /* website reading text */
+
+  /* ---------------------------------------------------------------- spacing */
+  --ct-space-2: 2px;
+  --ct-space-4: 4px;
+  --ct-space-6: 6px;
+  --ct-space-8: 8px;
+  --ct-space-10: 10px;
+  --ct-space-12: 12px;
+  --ct-space-14: 14px;
+  --ct-space-16: 16px;
+  --ct-space-20: 20px;
+  --ct-space-24: 24px;
+  --ct-space-28: 28px;
+  --ct-space-32: 32px;
+  --ct-space-40: 40px;
+  --ct-space-48: 48px;
+  --ct-space-56: 56px;
+  --ct-gutter: 16px;                  /* panel side padding */
+  --ct-group-gap: 24px;               /* between the verdict, why and act groups; 4-8px inside a group */
+
+  /* ---------------------------------------------------------------- corners */
+  --ct-radius: 8px;                   /* buttons, cards, fields, sheets */
+  --ct-radius-strip: 4px;             /* the two ends of the band strip */
+  --ct-radius-bar: 2px;               /* reason bars */
+  --ct-radius-track: 3px;             /* progress bar */
+
+  /* ---------------------------------------------------------------- sizes */
+  --ct-icon: 20px;                    /* Material Symbols Rounded, weight 500, optical size 24 */
+  --ct-icon-band: 22px;               /* band glyph beside the band word */
+  --ct-target: 36px;                  /* icon buttons in the post header; 40px (--ct-button) in the app bar, sheets and website header */
+  --ct-button: 40px;                  /* buttons and vote buttons */
+  --ct-button-large: 44px;            /* full-width buttons, website buttons */
+  --ct-strip: 18px;                   /* band strip height */
+  --ct-marker-w: 12px;
+  --ct-marker-h: 10px;
+  --ct-reason-bar: 8px;
+  --ct-ruler-step: 8px;               /* a short tick every 8px ... */
+  --ct-ruler-major: 40px;             /* ... and a long one every 40px, aligned with the 16px gutter */
+  --ct-ruler-tick: 4px;
+  --ct-ruler-tick-long: 8px;
+  --ct-panel-min: 320px;              /* narrowest Chrome side panel */
+
+  /* ---------------------------------------------------------------- motion: only the marker moves on a result */
+  --ct-glide-duration: 600ms;         /* from 50 to the score */
+  --ct-glide-overshoot: 2;            /* points past the score, then back */
+  --ct-glide-peak: 72%;               /* the overshoot peaks at 72% of the duration */
+  --ct-ease-glide-out: cubic-bezier(.25, .7, .35, 1);
+  --ct-ease-glide-back: ease-in-out;
+  --ct-progress-typical: 10s;         /* the bar fills with elapsed time ... */
+  --ct-progress-cap: 90%;             /* ... and holds here until the result arrives */
+  --ct-progress-hint-after: 3s;       /* "Usually about 10 seconds" */
+  --ct-progress-slow-after: 20s;      /* "Taking longer than usual" and Cancel */
+}

@@ -1,0 +1,93 @@
+<!doctype html>
+<!-- State 02 Right-click on a post. The menu item on a post on X; the panel opens straight into 03 on that post. Sample data throughout; see README.md. -->
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CrowdTrust panel 02: Right-click on a post</title>
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../components.css">
+    <style>
+      .x-combo { display: flex; align-items: center; gap: 20px; padding: 16px; }
+      .x-page { width: 340px; padding: 16px; background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--ct-color-line); }
+      .x-label { margin-bottom: 12px; font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
+      .x-post { display: grid; grid-template-columns: 40px 1fr; gap: 10px; }
+      .x-avatar { width: 40px; height: 40px; border-radius: 50%; background: var(--ct-color-quiet); }
+      .x-head { display: flex; gap: 8px; font: var(--ct-text-small); }
+      .x-head span { color: var(--ct-color-ink-muted); }
+      .x-text { margin-top: 2px; }
+      .x-actions { display: flex; gap: 36px; margin-top: 12px; }
+      .x-actions i { display: block; width: 24px; height: 8px; border-radius: 4px; background: var(--ct-color-quiet); }
+      .x-menu { width: 236px; margin: 14px 0 0 64px; padding: 6px 0; background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--ct-color-line-strong); font: var(--ct-text-small); }
+      .x-menu p { padding: 7px 14px; }
+      .x-menu .is-on { display: flex; align-items: center; gap: 8px; background: var(--ct-color-quiet); font-weight: 500; }
+      .x-sep { height: 1px; margin: 6px 0; background: var(--ct-color-line); }
+      .x-toolbar { margin-top: 20px; }
+      .x-row { display: flex; gap: 28px; }
+      .x-toolbar figure { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 0; font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
+      .x-tile { position: relative; width: 32px; height: 32px; }
+      .x-tile > svg { display: block; }
+      .x-badge { position: absolute; right: -6px; bottom: -6px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: #fff; }
+      .x-arrow { color: var(--ct-color-ink-muted); }
+      .x-panel { width: 360px; box-shadow: 0 0 0 1px var(--ct-color-line-strong); border-radius: 8px; overflow: hidden; }
+      .x-panel .ct-panel { min-height: 0; }
+      .x-chrome { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 6px 0 12px; background: #e9ecef; border-bottom: 1px solid var(--ct-color-line); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
+      .x-chrome b { color: var(--ct-color-ink); font-weight: 500; }
+      .x-chrome .x-sp { flex: 1; }
+    </style>
+    <script src="../../js/ct.js" defer></script>
+  </head>
+  <body class="ct">
+    <div class="x-combo">
+      <div>
+        <div class="x-page">
+          <p class="x-label">A post on X, simplified</p>
+          <div class="x-post">
+            <span class="x-avatar" aria-hidden="true"></span>
+            <div>
+              <p class="x-head"><b>@sample_city_news</b><span>12 Oct</span></p>
+              <p class="x-text">From next month all city buses will be free on weekends, the council confirmed today.</p>
+              <div class="x-actions" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            </div>
+          </div>
+          <div class="x-menu" role="menu" aria-label="Context menu">
+            <p role="menuitem">Open link in new tab</p>
+            <p role="menuitem">Copy link address</p>
+            <div class="x-sep" role="separator"></div>
+            <p role="menuitem" class="is-on"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3.5" fill="#f2b705" /><g fill="#15181c"><rect x="2" y="11" width="12" height="2" rx="1" /><rect x="3" y="8" width="1.2" height="3" rx=".6" /><rect x="5.6" y="9" width="1.2" height="2" rx=".6" /><path d="M8.3 4.3h5.4a.7.7 0 0 1 .6 1l-2.7 5.1a.7.7 0 0 1-1.2 0L7.7 5.3a.7.7 0 0 1 .6-1z" /></g></svg>Check with CrowdTrust</p>
+          </div>
+        </div>
+        <div class="x-toolbar">
+          <p class="x-label">Toolbar icon: no post, then the current post’s band</p>
+          <div class="x-row">
+            <figure><span class="x-tile"><svg viewBox="0 0 128 128" width="32" height="32" aria-hidden="true" focusable="false"><rect width="128" height="128" rx="28" fill="#f2b705" /><g transform="translate(16 12) scale(3)"><g fill="#15181c"><rect x="2.5" y="20.5" width="27" height="2.8" rx="1.4" /><rect x="2.95" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="9.20" y="18" width="1.1" height="2" rx=".55" /><rect x="15.45" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="27.95" y="18" width="1.1" height="2" rx=".55" /><path d="M16.3 7.5h10.4a1.2 1.2 0 0 1 1 1.8l-5.2 9.4a1.2 1.2 0 0 1-2.1 0l-5.2-9.4a1.2 1.2 0 0 1 1.1-1.8z" /></g></g></svg></span><figcaption>No post</figcaption></figure>
+            <figure><span class="x-tile"><svg viewBox="0 0 128 128" width="32" height="32" aria-hidden="true" focusable="false"><rect width="128" height="128" rx="28" fill="#f2b705" /><g transform="translate(16 12) scale(3)"><g fill="#15181c"><rect x="2.5" y="20.5" width="27" height="2.8" rx="1.4" /><rect x="2.95" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="9.20" y="18" width="1.1" height="2" rx=".55" /><rect x="15.45" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="27.95" y="18" width="1.1" height="2" rx=".55" /><path d="M16.3 7.5h10.4a1.2 1.2 0 0 1 1 1.8l-5.2 9.4a1.2 1.2 0 0 1-2.1 0l-5.2-9.4a1.2 1.2 0 0 1 1.1-1.8z" /></g></g></svg><span class="x-badge"><svg class="ct-icon ct-tone-fake" viewBox="0 -960 960 960" style="width:18px;height:18px" aria-hidden="true" focusable="false"><path d="M480 -421.4 592.2 -309.2Q603.9 -297.5 621.5 -297.6Q639.1 -297.7 650.8 -309.4Q662.5 -321.2 662.5 -338.8Q662.5 -356.3 650.8 -368.1L538.6 -480L650.8 -592.2Q662.5 -603.9 662.5 -621.5Q662.5 -639.1 650.8 -650.8Q639.1 -662.5 621.5 -662.5Q603.9 -662.5 592.2 -650.8L480 -538.6L367.8 -650.8Q356.1 -662.5 338.6 -662.5Q321.2 -662.5 309.4 -650.8Q297.7 -639.1 297.7 -621.5Q297.7 -603.9 309.4 -592.2L421.4 -480L309.2 -367.8Q297.5 -356.1 297.6 -338.6Q297.7 -321.2 309.4 -309.4Q321.2 -297.7 338.8 -297.7Q356.3 -297.7 368.1 -309.4ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.1 -191.1Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.1 -768.9Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.9 -768.9Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.9 -191.1Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg></span></span><figcaption>Fake</figcaption></figure>
+            <figure><span class="x-tile"><svg viewBox="0 0 128 128" width="32" height="32" aria-hidden="true" focusable="false"><rect width="128" height="128" rx="28" fill="#f2b705" /><g transform="translate(16 12) scale(3)"><g fill="#15181c"><rect x="2.5" y="20.5" width="27" height="2.8" rx="1.4" /><rect x="2.95" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="9.20" y="18" width="1.1" height="2" rx=".55" /><rect x="15.45" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="27.95" y="18" width="1.1" height="2" rx=".55" /><path d="M16.3 7.5h10.4a1.2 1.2 0 0 1 1 1.8l-5.2 9.4a1.2 1.2 0 0 1-2.1 0l-5.2-9.4a1.2 1.2 0 0 1 1.1-1.8z" /></g></g></svg><span class="x-badge"><svg class="ct-icon ct-tone-uncertain" viewBox="0 -960 960 960" style="width:18px;height:18px" aria-hidden="true" focusable="false"><path d="M325.5 -434.5H634.5Q653.7 -434.5 666.8 -447.7Q680 -460.8 680 -480Q680 -499.2 666.8 -512.3Q653.7 -525.5 634.5 -525.5H325.5Q306.3 -525.5 293.2 -512.3Q280 -499.2 280 -480Q280 -460.8 293.2 -447.7Q306.3 -434.5 325.5 -434.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg></span></span><figcaption>Uncertain</figcaption></figure>
+            <figure><span class="x-tile"><svg viewBox="0 0 128 128" width="32" height="32" aria-hidden="true" focusable="false"><rect width="128" height="128" rx="28" fill="#f2b705" /><g transform="translate(16 12) scale(3)"><g fill="#15181c"><rect x="2.5" y="20.5" width="27" height="2.8" rx="1.4" /><rect x="2.95" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="9.20" y="18" width="1.1" height="2" rx=".55" /><rect x="15.45" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="27.95" y="18" width="1.1" height="2" rx=".55" /><path d="M16.3 7.5h10.4a1.2 1.2 0 0 1 1 1.8l-5.2 9.4a1.2 1.2 0 0 1-2.1 0l-5.2-9.4a1.2 1.2 0 0 1 1.1-1.8z" /></g></g></svg><span class="x-badge"><svg class="ct-icon ct-tone-real" viewBox="0 -960 960 960" style="width:18px;height:18px" aria-hidden="true" focusable="false"><path d="M423.3 -416.4 343.5 -496.2Q331.1 -508.6 312.2 -508.6Q293.2 -508.6 280.8 -496.2Q268.4 -483.7 268.5 -464.8Q268.6 -445.9 281 -433.5L391.2 -323.3Q405 -309.6 423.3 -309.6Q441.7 -309.6 455.3 -323.3L677.8 -545.7Q690.2 -558.1 690.2 -576.9Q690.2 -595.7 677.8 -608.2Q665.3 -620.6 646.4 -620.6Q627.5 -620.6 615.1 -608.2ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg></span></span><figcaption>Real</figcaption></figure>
+          </div>
+        </div>
+      </div>
+      <svg class="ct-icon x-arrow" viewBox="0 -960 960 960" style="width:24px;height:24px" aria-hidden="true" focusable="false"><path d="M633.8 -434.5H197.4Q178.2 -434.5 165 -447.7Q151.9 -460.8 151.9 -480Q151.9 -499.2 165 -512.3Q178.2 -525.5 197.4 -525.5H633.8L447.2 -712.2Q433.5 -725.8 433.9 -744.2Q434.3 -762.6 447.9 -776.3Q461.6 -789 480 -789.4Q498.4 -789.7 512.1 -776.1L776.1 -512.1Q782.8 -505.3 785.9 -497.2Q789 -489 789 -480Q789 -471 785.9 -462.8Q782.8 -454.7 776.1 -447.9L511.8 -183.7Q498.9 -170.8 480.3 -170.8Q461.6 -170.8 447.9 -183.7Q434.3 -197.4 434.3 -216.1Q434.3 -234.9 447.9 -248.6Z" /></svg>
+      <div class="x-panel">
+        <div class="x-chrome" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3.5" fill="#f2b705" /><g fill="#15181c"><rect x="2" y="11" width="12" height="2" rx="1" /><rect x="3" y="8" width="1.2" height="3" rx=".6" /><rect x="5.6" y="9" width="1.2" height="2" rx=".6" /><path d="M8.3 4.3h5.4a.7.7 0 0 1 .6 1l-2.7 5.1a.7.7 0 0 1-1.2 0L7.7 5.3a.7.7 0 0 1 .6-1z" /></g></svg><b>CrowdTrust</b><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M447.9 -368.4 264.2 -552.2Q251.5 -564.8 251.5 -584Q251.5 -603.2 264.2 -615.8Q276.8 -628.5 296 -628.5Q315.2 -628.5 327.8 -615.8L480 -463.7L632.2 -615.8Q644.8 -628.5 664 -628.5Q683.2 -628.5 695.8 -615.8Q708.5 -603.2 708.5 -584Q708.5 -564.8 695.8 -552.2L512.1 -368.4Q505.3 -361.7 497.2 -358.6Q489 -355.5 480 -355.5Q471 -355.5 462.8 -358.6Q454.7 -361.7 447.9 -368.4Z" /></svg><span class="x-sp"></span><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M648.1 -763.1V-488.4L714.7 -421.8Q721.4 -415.1 724.8 -406.8Q728.1 -398.4 728.1 -389.2V-362.6Q728.1 -343.5 715 -330.3Q701.8 -317.1 682.6 -317.1H525.5V-85Q525.5 -65.9 512.3 -52.7Q499.2 -39.5 480 -39.5Q460.8 -39.5 447.7 -52.7Q434.5 -65.9 434.5 -85V-317.1H277.4Q258.2 -317.1 245 -330.3Q231.9 -343.5 231.9 -362.6V-389.2Q231.9 -398.4 235.2 -406.8Q238.6 -415.1 245.3 -421.8L311.9 -488.4V-763.1Q294.9 -764.8 283.4 -777.4Q271.9 -789.9 271.9 -807.7Q271.9 -826.8 285 -840Q298.2 -853.2 317.4 -853.2H642.6Q661.8 -853.2 675 -840Q688.1 -826.8 688.1 -807.7Q688.1 -789.9 676.6 -777.4Q665.1 -764.8 648.1 -763.1ZM360.9 -408.1H599.1L557.1 -450.1V-762.2H402.9V-450.1ZM480 -408.1Z" /></svg><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M480 -416.3 287.8 -224.2Q275.2 -211.5 256 -211.5Q236.8 -211.5 224.2 -224.2Q211.5 -236.8 211.5 -256Q211.5 -275.2 224.2 -287.8L416.3 -480L224.2 -672.2Q211.5 -684.8 211.5 -704Q211.5 -723.2 224.2 -735.8Q236.8 -748.5 256 -748.5Q275.2 -748.5 287.8 -735.8L480 -543.7L672.2 -735.8Q684.8 -748.5 704 -748.5Q723.2 -748.5 735.8 -735.8Q748.5 -723.2 748.5 -704Q748.5 -684.8 735.8 -672.2L543.7 -480L735.8 -287.8Q748.5 -275.2 748.5 -256Q748.5 -236.8 735.8 -224.2Q723.2 -211.5 704 -211.5Q684.8 -211.5 672.2 -224.2Z" /></svg></div>
+        <div class="ct-panel">
+          <header class="ct-post" aria-label="Post being checked">
+            <div class="ct-post__top">
+              <span class="ct-post__who"><span class="ct-post__handle">@sample_city_news</span><time class="ct-post__date" datetime="2026-10-12">12 Oct 2026</time></span>
+              <span class="ct-post__tools"><button class="ct-iconbutton" type="button" aria-label="New check"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M434.5 -434.5H237.4Q218.2 -434.5 205 -447.7Q191.9 -460.8 191.9 -480Q191.9 -499.2 205 -512.3Q218.2 -525.5 237.4 -525.5H434.5V-722.6Q434.5 -741.8 447.7 -755Q460.8 -768.1 480 -768.1Q499.2 -768.1 512.3 -755Q525.5 -741.8 525.5 -722.6V-525.5H722.6Q741.8 -525.5 755 -512.3Q768.1 -499.2 768.1 -480Q768.1 -460.8 755 -447.7Q741.8 -434.5 722.6 -434.5H525.5V-237.4Q525.5 -218.2 512.3 -205Q499.2 -191.9 480 -191.9Q460.8 -191.9 447.7 -205Q434.5 -218.2 434.5 -237.4Z" /></svg></button><button class="ct-iconbutton" type="button" aria-label="Menu"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M157.4 -228.3Q138.2 -228.3 125 -241.5Q111.9 -254.6 111.9 -273.8Q111.9 -292.9 125 -306.1Q138.2 -319.3 157.4 -319.3H802.6Q821.8 -319.3 835 -306.1Q848.1 -292.9 848.1 -273.8Q848.1 -254.6 835 -241.5Q821.8 -228.3 802.6 -228.3ZM157.4 -434.5Q138.2 -434.5 125 -447.7Q111.9 -460.8 111.9 -480Q111.9 -499.2 125 -512.3Q138.2 -525.5 157.4 -525.5H802.6Q821.8 -525.5 835 -512.3Q848.1 -499.2 848.1 -480Q848.1 -460.8 835 -447.7Q821.8 -434.5 802.6 -434.5ZM157.4 -640.7Q138.2 -640.7 125 -653.9Q111.9 -667.1 111.9 -686.2Q111.9 -705.4 125 -718.5Q138.2 -731.7 157.4 -731.7H802.6Q821.8 -731.7 835 -718.5Q848.1 -705.4 848.1 -686.2Q848.1 -667.1 835 -653.9Q821.8 -640.7 802.6 -640.7Z" /></svg></button></span>
+            </div>
+            <p class="ct-post__text">From next month all city buses will be free on weekends, the council confirmed today.</p>
+          </header>
+          <main class="ct-result">
+            <section class="ct-group ct-message" aria-labelledby="checking-title">
+              <h1 class="ct-message__title" id="checking-title">Checking this post…</h1>
+              <div class="ct-progress" role="progressbar" aria-labelledby="checking-title" aria-describedby="checking-hint" aria-valuemin="0" aria-valuemax="100" aria-valuenow="10" data-ct-elapsed="1000" data-ct-typical="10000" data-ct-cancel="checking-cancel"><span class="ct-progress__fill" style="width: 10%"></span></div>
+              <p class="ct-progress__hint" id="checking-hint" role="status"></p>
+              <button class="ct-button ct-progress__cancel" id="checking-cancel" type="button" hidden>Cancel</button>
+            </section>
+          </main>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

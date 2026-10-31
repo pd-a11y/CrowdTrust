@@ -69,6 +69,9 @@ jobs:
         with:
           node-version: "22"
       - name: Lint, test and build each front-end package
+        env:
+          VITE_API_BASE_URL: https://api.crowdtrust.invalid
+          VITE_WEB_BASE_URL: https://crowdtrust.invalid
         run: |
           set -euo pipefail
           found=0
@@ -83,3 +86,24 @@ jobs:
           if [ "$found" -eq 0 ]; then
             echo "No package.json in extension/ or web/ yet; nothing to check."
           fi
+      - name: Browser tests for each front-end package
+        run: |
+          set -euo pipefail
+          for dir in extension web; do
+            if [ -f "$dir/package.json" ]; then
+              echo "::group::$dir e2e"
+              (cd "$dir" && npx playwright install --with-deps chromium && npm run test:e2e --if-present)
+              echo "::endgroup::"
+            fi
+          done
+      - name: Upload screenshots and axe results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: front-end-reports
+          path: |
+            extension/playwright-report/
+            extension/test-results/
+            web/playwright-report/
+            web/test-results/
+          if-no-files-found: ignore

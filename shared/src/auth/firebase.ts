@@ -1,0 +1,80 @@
+// AuthPort over the Firebase Auth SDK. Each app passes its own entry point (web or web-extension).
+import { AuthError, type AuthErrorCode, type AuthPort, type AuthUser } from './port';
+
+interface FbUser {
+  uid: string;
+  email: string | null;
+  emailVerified: boolean;
+  providerData: { providerId: string }[];
+  getIdToken(force?: boolean): Promise<string>;
+}
+
+interface FbAuth {
+  currentUser: FbUser | null;
+}
+
+/** The Firebase Auth functions used; method syntax keeps the SDK's own types assignable. */
+export interface FirebaseAuthModule {
+  onAuthStateChanged(auth: FbAuth, next: (user: FbUser | null) => void): () => void;
+  createUserWithEmailAndPassword(auth: FbAuth, email: string, password: string): Promise<{ user: FbUser }>;
+  signInWithEmailAndPassword(auth: FbAuth, email: string, password: string): Promise<{ user: FbUser }>;
+  sendEmailVerification(user: FbUser): Promise<void>;
+  reload(user: FbUser): Promise<void>;
+  signOut(auth: FbAuth): Promise<void>;
+}
+
+const CODES: Record<string, AuthErrorCode> = {
+  'auth/popup-closed-by-user': 'cancelled',
+  'auth/cancelled-popup-request': 'cancelled',
+  'auth/user-cancelled': 'cancelled',
+  'auth/email-already-in-use': 'email_in_use',
+  'auth/weak-password': 'weak_password',
+  'auth/invalid-email': 'invalid_email',
+  'auth/invalid-credential': 'wrong_password',
+  'auth/wrong-password': 'wrong_password',
+  'auth/user-not-found': 'wrong_password',
+};
+
+export function authError(e: unknown): AuthError {
+  if (e instanceof AuthError) return e;
+  const code = (e as { code?: string } | null)?.code ?? '';
+  return new AuthError(CODES[code] ?? 'failed');
+}
+
+const toUser = (u: FbUser): AuthUser => ({
+  uid: u.uid,
+  email: u.email ?? '',
+  emailVerified: u.emailVerified,
+  provider: u.providerData.some((p) => p.providerId === 'google.com') ? 'google' : 'password',
+});
+
+export function firebaseAuthPort(fb: FirebaseAuthModule, auth: FbAuth, google: () => Promise<FbUser>): AuthPort {
+  const guard = async <T>(run: () => Promise<T>) => {
+    try {
+      return await run();
+    } catch (e) {
+      throw authError(e);
+    }
+  };
+  return {
+    current: () => (auth.currentUser ? toUser(auth.currentUser) : null),
+    onChange: (listener) => fb.onAuthStateChanged(auth, (u) => listener(u ? toUser(u) : null)),
+    token: async (force) => (auth.currentUser ? auth.currentUser.getIdToken(force) : null),
+    signInWithGoogle: () => guard(async () => toUser(await google())),
+    signUpWithEmail: (email, password) =>
+      guard(async () => {
+        const { user } = await fb.createUserWithEmailAndPassword(auth, email, password);
+        await fb.sendEmailVerification(user);
+        return toUser(user);
+      }),
+    signInWithEmail: (email, password) => guard(async () => toUser((await fb.signInWithEmailAndPassword(auth, email, password)).user)),
+    resendVerification: () => guard(async () => (auth.currentUser ? fb.sendEmailVerification(auth.currentUser) : undefined)),
+    reload: () =>
+      guard(async () => {
+        if (!auth.currentUser) return null;
+        await fb.reload(auth.currentUser);
+        return toUser(auth.currentUser);
+      }),
+    signOut: () => guard(() => fb.signOut(auth)),
+  };
+}

@@ -1,0 +1,39 @@
+{
+  "name": "crowdtrust-web",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "vite",
+    "mock": "node ../shared/mock/server.ts",
+    "lint": "tsc --noEmit && eslint . && cd .. && web/node_modules/.bin/eslint -c web/eslint.config.js shared/src shared/mock shared/vite",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "build": "vite build && node ../shared/vite/check-dist.mjs dist",
+    "api:types": "openapi-typescript ../docs/api/openapi.yaml -o ../shared/src/api/schema.d.ts --default-non-nullable false"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.20.5",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "eslint": "10.14.0",
+    "jsdom": "30.1.3",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.1",
+    "vite": "8.3.5",
+    "vitest": "5.0.5",
+    "yaml": "2.9.1"
+  },
+  "dependencies": {
+    "firebase": "13.1.0"
+  },
+  "overrides": {
+    "playwright-core": "1.63.0"
+  }
+}

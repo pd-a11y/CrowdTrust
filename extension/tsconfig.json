@@ -1,0 +1,7 @@
+{
+  "extends": "../shared/tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["vite/client", "vitest/globals", "chrome", "node"]
+  },
+  "include": ["src", "tests", "../shared/src", "*.config.ts", "manifest.ts"]
+}

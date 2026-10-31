@@ -1,0 +1,24 @@
+import type { components } from './schema';
+
+type S = components['schemas'];
+export type PostId = S['PostId'];
+export type CheckRequest = S['CheckRequest'];
+export type Check = S['Check'];
+export type Progress = S['Progress'];
+export type Result = S['Result'];
+export type Post = S['Post'];
+export type Score = S['Score'];
+export type Band = S['Score']['band'];
+export type Reasons = S['Reasons'];
+export type ReasonItem = S['ReasonItem'];
+export type Machine = S['Machine'];
+export type FactCheck = S['FactCheck'];
+export type Crowd = S['Crowd'];
+export type History = S['History'];
+export type HistoryEntry = S['HistoryEntry'];
+export type Vote = S['VoteRequest']['vote'];
+export type VoteResult = S['VoteResult'];
+export type User = S['User'];
+export type VoteList = S['VoteList'];
+export type NeedsVotesList = S['NeedsVotesList'];
+export type ApiErrorBody = S['Error'];

@@ -1,0 +1,49 @@
+// @vitest-environment node
+import type { AddressInfo } from 'node:net';
+import { createApi } from '@shared/api/client';
+import * as f from '../../../shared/mock/fixtures.ts';
+import { server, textPostId } from '../../../shared/mock/server.ts';
+import { validate } from './spec';
+
+process.env.MOCK_DELAY_MS = '0';
+let base = '';
+const sent: { path: string; body: unknown }[] = [];
+const recording: typeof fetch = async (input, init) => {
+  sent.push({ path: new URL(String(input)).pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+  return fetch(input, init);
+};
+
+beforeAll(async () => {
+  await new Promise<void>((r) => server.listen(0, r));
+  base = `http://localhost:${(server.address() as AddressInfo).port}`;
+});
+afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+const anon = () => createApi({ baseUrl: base, token: async () => null, fetch: recording });
+const signedIn = () => createApi({ baseUrl: base, token: async () => 'mock-token-sample', fetch: recording });
+
+test('hashes pasted text like the PostId schema', () => {
+  expect(textPostId(` ${f.texts.buses}\u200b `)).toBe(f.ids.pasted);
+});
+
+test('every response matches the spec', async () => {
+  const { result } = await anon().check({ url: f.urls.b });
+  expect(validate('Result', result)).toEqual([]);
+  expect(validate('Result', (await anon().check({ text: f.texts.buses })).result)).toEqual([]);
+  expect(validate('History', await anon().getHistory(f.ids.b))).toEqual([]);
+  expect(validate('VoteResult', await signedIn().vote(f.ids.b, 'real'))).toEqual([]);
+  expect(validate('Result', await signedIn().getPost(f.ids.b))).toEqual([]);
+  expect(validate('User', await signedIn().getMe())).toEqual([]);
+  expect(validate('VoteList', await signedIn().listMyVotes())).toEqual([]);
+  expect(validate('NeedsVotesList', await signedIn().listNeedsVotes())).toEqual([]);
+});
+
+test('every request body matches the spec', () => {
+  for (const { path, body } of sent.filter((s) => s.body)) {
+    expect(validate(path === '/checks' ? 'CheckRequest' : 'VoteRequest', body)).toEqual([]);
+  }
+});
+
+test('an unreadable link is a 422 with its reason', async () => {
+  await expect(anon().check({ url: f.urls.unreadable })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'private' });
+});

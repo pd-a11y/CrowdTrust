@@ -1,0 +1,87 @@
+import { createApi } from './client';
+import type { Check } from './types';
+
+type Call = { url: string; method: string; auth: string | null; body: unknown };
+
+function fakeFetch(responses: (Response | Error)[]) {
+  const calls: Call[] = [];
+  const f: typeof fetch = async (input, init) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    calls.push({ url: String(input), method: init?.method ?? 'GET', auth: headers.Authorization ?? null, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    const next = responses.shift();
+    if (!next) throw new Error('no response');
+    if (next instanceof Error) throw next;
+    return next;
+  };
+  return { f, calls };
+}
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const running: Check = { check_id: 'chk_01', post_id: 'x:1', status: 'running', progress: { stage: 'scoring', typical_seconds: 4.8 } };
+const result = { post: { post_id: 'x:1' } };
+const doneCheck = { check_id: 'chk_01', post_id: 'x:1', status: 'done', from_cache: true, result };
+
+test('returns a finished check', async () => {
+  const { f, calls } = fakeFetch([json(200, doneCheck)]);
+  const api = createApi({ baseUrl: 'https://api.test/v1', token: async () => null, fetch: f });
+  await expect(api.check({ url: 'https://x.com/a/status/1' })).resolves.toEqual({ result, fromCache: true });
+  expect(calls[0]).toMatchObject({ url: 'https://api.test/v1/checks', method: 'POST', auth: null, body: { url: 'https://x.com/a/status/1' } });
+});
+
+test('polls a running check and reports progress (202)', async () => {
+  const { f, calls } = fakeFetch([json(202, running), json(200, running), json(200, doneCheck)]);
+  const progress: unknown[] = [];
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => 'tok', fetch: f, pollMs: 1 });
+  await api.check({ text: 'x' }, { onProgress: (p) => progress.push(p) });
+  expect(calls.map((c) => c.url)).toEqual(['https://api.test/checks', 'https://api.test/checks/chk_01', 'https://api.test/checks/chk_01']);
+  expect(calls[1]?.auth).toBe('Bearer tok');
+  expect(progress).toHaveLength(2);
+});
+
+test('a failed check throws its error', async () => {
+  const { f } = fakeFetch([json(200, { check_id: 'c', post_id: 'x:1', status: 'failed', error: { code: 'service_unavailable', message: 'm', retry_after: 30 } })]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f });
+  await expect(api.check({ text: 'x' })).rejects.toMatchObject({ code: 'service_unavailable', retryAfter: 30 });
+});
+
+test.each([
+  [422, { code: 'post_unreadable', message: 'm', reason: 'deleted' }, { code: 'post_unreadable', reason: 'deleted' }],
+  [429, { code: 'rate_limited', message: 'm', retry_after: 60 }, { code: 'rate_limited', retryAfter: 60 }],
+  [503, { code: 'service_unavailable', message: 'm' }, { code: 'service_unavailable' }],
+])('maps HTTP %i to its error code', async (status, body, expected) => {
+  const { f } = fakeFetch([json(status, body)]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f });
+  await expect(api.check({ text: 'x' })).rejects.toMatchObject({ status, ...expected });
+});
+
+test('a network failure is `network`', async () => {
+  const { f } = fakeFetch([new TypeError('Failed to fetch')]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f });
+  await expect(api.getPost('x:1')).rejects.toMatchObject({ status: 0, code: 'network' });
+});
+
+test('Cancel aborts the poll', async () => {
+  const { f } = fakeFetch([json(202, running)]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, pollMs: 10_000 });
+  const ctl = new AbortController();
+  const pending = api.check({ text: 'x' }, { signal: ctl.signal });
+  setTimeout(() => ctl.abort(), 5);
+  await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+});
+
+test('votes and account calls need a token; history never sends one (FR-VT-1, FR-HS-2)', async () => {
+  const signedOut = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: fakeFetch([]).f });
+  await expect(signedOut.vote('x:1', 'real')).rejects.toMatchObject({ status: 401, code: 'unauthorized' });
+  await expect(signedOut.deleteMe()).rejects.toMatchObject({ code: 'unauthorized' });
+
+  const { f, calls } = fakeFetch([json(200, { post_id: 'x:1', entries: [] }), json(200, {}), new Response(null, { status: 204 })]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => 'tok', fetch: f });
+  await api.getHistory('x:1');
+  await api.vote('x:1', 'fake');
+  await api.deleteMe();
+  expect(calls.map((c) => [c.method, c.url, c.auth])).toEqual([
+    ['GET', 'https://api.test/posts/x%3A1/history', null],
+    ['POST', 'https://api.test/posts/x%3A1/vote', 'Bearer tok'],
+    ['DELETE', 'https://api.test/me', 'Bearer tok'],
+  ]);
+});

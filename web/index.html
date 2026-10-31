@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CrowdTrust: Check a post</title>
+    <script type="module" src="/src/pages/home.ts"></script>
+  </head>
+  <body class="ct ct-web">
+    <header class="ct-site">
+      <a class="ct-lockup" href="./" aria-label="CrowdTrust home"><svg viewBox="0 0 128 128" width="28" height="28" aria-hidden="true" focusable="false"><rect width="128" height="128" rx="28" fill="#f2b705" /><g transform="translate(16 12) scale(3)"><g fill="#15181c"><rect x="2.5" y="20.5" width="27" height="2.8" rx="1.4" /><rect x="2.95" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="9.20" y="18" width="1.1" height="2" rx=".55" /><rect x="15.45" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="27.95" y="18" width="1.1" height="2" rx=".55" /><path d="M16.3 7.5h10.4a1.2 1.2 0 0 1 1 1.8l-5.2 9.4a1.2 1.2 0 0 1-2.1 0l-5.2-9.4a1.2 1.2 0 0 1 1.1-1.8z" /></g></g></svg><span class="ct-lockup__word" aria-hidden="true">CrowdTrust</span></a>
+      <nav class="ct-site__nav" aria-label="Main">
+        <a href="how-it-works.html">How it works</a>
+        <a href="#">Sign in</a>
+      </nav>
+    </header>
+    <main>
+      <section class="ct-hero">
+        <div class="ct-hero__inner">
+          <h1 class="ct-hero__title">Check a post before you share it.</h1>
+          <p class="ct-hero__lead">Paste a link to a post on X, or the text of any post. CrowdTrust weighs the evidence and shows where it balances, from 0 to 100.</p>
+          <form class="ct-hero__card"><label class="ct-sr" for="paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="paste" name="paste" placeholder="Paste a link to a post, or the text itself"></textarea><button class="ct-button ct-button--primary" type="submit">Check</button></form>
+        </div>
+      </section>
+      <section class="ct-section" aria-labelledby="example-title" hidden>
+        <div class="ct-section__inner">
+          <h2 class="ct-section__title" id="example-title">Example result</h2>
+          <div class="ct-example"></div>
+        </div>
+      </section>
+    </main>
+    <footer class="ct-footer">
+      <a href="how-it-works.html#data">Privacy</a>
+      <a href="https://chromewebstore.google.com/">Get the Chrome extension</a>
+    </footer>
+  </body>
+</html>

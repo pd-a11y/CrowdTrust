@@ -42,7 +42,7 @@ const panel = new Panel(document.body, {
   },
 });
 
-flow = new VoteFlow({ panel, api, auth, consent, privacyUrl: web('how-it-works.html#data') });
+flow = new VoteFlow({ panel, api, auth, consent, links: { howItWorks: web('how-it-works.html'), privacy: web('how-it-works.html#data') } });
 
 function inputFor(post: PagePost): CheckInput {
   return {

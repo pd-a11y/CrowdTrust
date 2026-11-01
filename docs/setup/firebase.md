@@ -29,7 +29,10 @@ Firebase console → Authentication → Sign-in method:
 - Enable **Email/Password**. Leave "Email link" off.
 - Enable **Google**. Set the project's public name to CrowdTrust and a support email.
 
-Authentication → Templates → Email address verification: the link the user opens in 14d. The default template works.
+Authentication → Templates:
+
+- Email address verification: the link the user opens in 14d. The default template works.
+- Password reset (14g and 14h): edit the template → **Customize action URL** → `https://<website>/new-password.html` (in development `http://localhost:5173/new-password.html`). The link then opens 28, Choose a new password, on the website; an old or used link opens 28c. The action URL applies to every template, so the verification link opens the same page, which handles it too.
 
 ## 3. A fixed extension ID
 

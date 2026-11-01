@@ -11,7 +11,6 @@ export function screen(path: string): Document {
 
 /** The package's known gaps, fixed as the plan says. */
 export function applyFixes(doc: Document): Document {
-  doc.querySelectorAll('label[for="paste"]').forEach((l) => (l.textContent = PASTE_NAME));
   doc.querySelectorAll('.ct-appbar ~ header.ct-post').forEach((el) => rename(el, 'section'));
   doc.querySelectorAll('aside.ct-factcheck--related').forEach((el) => rename(el, 'div').setAttribute('role', 'group'));
   doc.querySelectorAll('main main.ct-result').forEach((el) => rename(el, 'div'));
@@ -21,11 +20,10 @@ export function applyFixes(doc: Document): Document {
     const dialog = rename(el, 'dialog');
     dialog.removeAttribute('role');
     dialog.removeAttribute('aria-modal');
-    const fields = Array.from(dialog.querySelectorAll(':scope > .ct-field, :scope > button[type="submit"]'));
-    if (fields.length) {
+    if (dialog.querySelector(':scope > .ct-field')) {
       const form = doc.createElement('form');
-      fields[0]!.before(form);
-      form.append(...fields);
+      form.append(...Array.from(dialog.childNodes).filter((n) => !(n instanceof Element && n.classList.contains('ct-sheet__head'))));
+      dialog.append(form);
     }
     dialog.querySelector('#password')?.removeAttribute('value');
   });

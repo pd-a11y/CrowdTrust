@@ -1,20 +1,46 @@
-import { Panel } from '@shared/panel/controller';
+// 26 Account on the website; Delete account opens 26b.
+import { h } from '@shared/ui/h';
+import { voteRows } from '@shared/ui/parts';
 import { api, auth, links, pageView, startSite } from '../site';
-import { renderWebView } from '../view';
 
 const user = auth.current();
 if (!user?.emailVerified) location.replace('./');
 
-const root = document.getElementById('app')!;
-let flow: ReturnType<typeof startSite> | null = null;
+const flow = startSite('account', pageView());
+const resultUrl = (postId: string) => `result.html?post=${encodeURIComponent(postId)}`;
+const votes = (await api.listMyVotes().catch(() => null))?.votes ?? [];
 
-const panel = new Panel(root, {
-  api,
-  links,
-  render: renderWebView,
-  initial: { kind: 'account', email: user?.email ?? '', provider: user?.provider ?? 'password' },
-  onExit: () => location.assign('./'),
-  account: { myVotes: () => void flow?.account.myVotes(), signOut: () => void flow?.account.signOut(), delete: () => flow?.account.delete() },
-});
-
-flow = startSite('account', pageView({ root, showVotes: (votes) => panel.showVotes(votes) }));
+document.getElementById('app')!.replaceWith(
+  h(
+    'main',
+    { class: 'ct-page' },
+    h(
+      'div',
+      { class: 'ct-page__col ct-page__col--list ct-webaccount' },
+      h('div', { class: 'ct-article' }, h('h1', null, 'Account')),
+      h('p', { class: 'ct-account__email' }, user?.email ?? ''),
+      h('p', { class: 'ct-account__via' }, user?.provider === 'google' ? 'Signed in with Google' : 'Signed in with email'),
+      h(
+        'section',
+        { class: 'ct-webaccount__votes', 'aria-labelledby': 'votes-title' },
+        h('h2', { class: 'ct-webaccount__title', id: 'votes-title' }, 'Your votes'),
+        h('p', { class: 'ct-webaccount__lead' }, votes.length ? 'Posts you voted on, newest first.' : 'You haven’t voted yet.'),
+        votes.length > 0 && voteRows(votes, null, resultUrl),
+        votes.length > 0 && h('p', { class: 'ct-quiet-line' }, 'Only you see this list.'),
+      ),
+      h(
+        'ul',
+        { class: 'ct-account__links' },
+        h('li', null, h('a', { class: 'ct-link', href: links.weighting }, 'How your vote is weighted'), h('p', { class: 'ct-account__hint' }, 'New accounts start with a small weight.')),
+        h('li', null, h('a', { class: 'ct-link', href: links.privacy }, 'Privacy')),
+      ),
+      h(
+        'div',
+        { class: 'ct-webaccount__actions' },
+        h('button', { class: 'ct-button', type: 'button', onclick: () => void flow.account.signOut() }, 'Sign out'),
+        h('button', { class: 'ct-button ct-button--text', type: 'button', onclick: () => flow.account.delete() }, 'Delete account'),
+      ),
+    ),
+  ),
+);
+document.documentElement.dataset.loaded = 'true';

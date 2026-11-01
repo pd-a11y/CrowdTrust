@@ -17,7 +17,7 @@ The SVG files in assets/icons/material/ were drawn from the variable font at tho
 | `close` | outlined (its only form) | `close.svg` | Close (sheets) |
 | `do_not_disturb_on` | filled | `do_not_disturb_on-fill.svg` | Uncertain band glyph |
 | `how_to_vote` | filled | `how_to_vote-fill.svg` | Vote row |
-| `info` | filled | `info-fill.svg` | Sign-in cancelled; service busy; rate-limited |
+| `info` | filled | `info-fill.svg` | Sign-in cancelled; service busy; rate-limited; Checked anyway; a link that can’t be read (website home) |
 | `keep` | outlined | `keep.svg` | Chrome’s side panel header, drawn in 02 and the gallery |
 | `keyboard_arrow_down` | outlined (its only form) | `keyboard_arrow_down.svg` | Chrome’s side panel header, drawn in 02 and the gallery |
 | `link` | outlined (its only form) | `link.svg` | On chain; Recorded on Ethereum |

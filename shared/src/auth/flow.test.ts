@@ -36,14 +36,14 @@ function setup(options: FakeOptions = {}, voteError?: ApiError) {
     onMenu: () => ref.flow!.menu(),
     account: { myVotes: () => void ref.flow!.account.myVotes(), signOut: () => void ref.flow!.account.signOut(), delete: () => ref.flow!.account.delete() },
   });
-  ref.flow = new VoteFlow({ panel, api, auth, consent: { get: async () => agreed, set: async () => void (agreed = true) }, privacyUrl: '/h#d' });
+  ref.flow = new VoteFlow({ panel, api, auth, consent: { get: async () => agreed, set: async () => void (agreed = true) }, links: { howItWorks: '/h', privacy: '/h#d' } });
   return { root, panel, calls, auth };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const click = async (root: Element, text: string) => {
   const scope = root.querySelector('dialog[open]') ?? root;
-  const el = Array.from(scope.querySelectorAll<HTMLElement>('button, a')).find((b) => b.textContent?.trim() === text);
+  const el = Array.from(scope.querySelectorAll<HTMLElement>('button, a')).find((b) => b.textContent?.trim() === text || b.getAttribute('aria-label') === text);
   if (!el) throw new Error(`No control "${text}"`);
   el.click();
   await settle();
@@ -141,6 +141,9 @@ test('account: 19, sign out, delete (19b)', async () => {
   await auth.signInWithGoogle();
   await openResult(root, panel);
   root.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!.click();
+  expect(sheetTitle(root)).toBe('Menu');
+  expect(root.querySelector('dialog .ct-sheet__meta')?.textContent).toBe('Signed in as sample.reader@example.com');
+  await click(root, 'Account');
   expect(root.querySelector('.ct-appbar__title')?.textContent).toBe('Account');
   expect(root.querySelector('.ct-account__via')?.textContent).toBe('Signed in with Google');
   await click(root, 'Delete account');
@@ -149,4 +152,56 @@ test('account: 19, sign out, delete (19b)', async () => {
   expect(calls).toContain('deleteMe');
   expect(auth.current()).toBeNull();
   expect(root.querySelector('h1')?.textContent).toBe('New check');
+});
+
+test('menu signed out: Sign in, Use email, Forgot password, Check your email (25, 25c, 14f–14h)', async () => {
+  const { root, panel } = setup();
+  await openResult(root, panel);
+  const menu = root.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!;
+  menu.focus();
+  menu.click();
+  expect(sheetTitle(root)).toBe('Menu');
+  expect(menu.getAttribute('aria-expanded')).toBe('true');
+  await click(root, 'Sign in');
+  expect(sheetTitle(root)).toBe('Sign in');
+  expect(root.textContent).toContain('Signing in is only needed to vote.');
+  await click(root, 'Use email');
+  expect(root.querySelector('dialog [name="password"]')?.getAttribute('autocomplete')).toBe('current-password');
+  await click(root, 'Forgot password?');
+  expect(sheetTitle(root)).toBe('Reset your password');
+  root.querySelector<HTMLInputElement>('#email')!.value = 'sample.reader@example.com';
+  root.querySelector('dialog form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await settle();
+  expect(sheetTitle(root)).toBe('Check your email');
+  await click(root, 'Back to sign in');
+  expect(sheetTitle(root)).toBe('Sign in');
+  root.querySelector<HTMLAnchorElement>('dialog [aria-label="Back"]')!.click();
+  expect(sheetTitle(root)).toBe('Check your email');
+  await click(root, 'Close');
+  expect(sheetTitle(root)).toBeNull();
+  expect(menu.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(menu);
+});
+
+test('Back from Sign in returns to the menu (25c)', async () => {
+  const { root, panel } = setup();
+  await openResult(root, panel);
+  root.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!.click();
+  await click(root, 'Sign in');
+  root.querySelector<HTMLAnchorElement>('dialog [aria-label="Back"]')!.click();
+  expect(sheetTitle(root)).toBe('Menu');
+});
+
+test('Your votes rows open the post (19c)', async () => {
+  const { root, panel, auth } = setup();
+  await auth.signInWithGoogle();
+  await openResult(root, panel);
+  root.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!.click();
+  await click(root, 'Account');
+  await click(root, 'Your votes');
+  expect(root.querySelector('.ct-appbar__title')?.textContent).toBe('Your votes');
+  expect(root.querySelectorAll('.ct-needs__row')).toHaveLength(3);
+  root.querySelectorAll<HTMLAnchorElement>('.ct-needs__link')[2]!.click();
+  await settle();
+  expect(root.querySelector('#verdict-title')?.textContent).toBe('Trust Index 51 out of 100: Uncertain');
 });

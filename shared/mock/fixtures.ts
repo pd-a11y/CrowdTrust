@@ -227,6 +227,23 @@ export const c13 = (): Result => ({
   crowd: null,
 });
 
+/** Sample C after Check anyway (05b). */
+export const c13Anyway = (): Result => ({
+  post: posts.c,
+  gate: { status: 'no_claim', reason: 'This looks like a personal update.', overridden: true },
+  score: score(52, 'uncertain', 52, '2026-10-13'),
+  reasons: {
+    baseline: 50,
+    items: [
+      { factor: 'source', effect: 0, label: 'Fact-checkers have not rated the author’s posts yet.' },
+      { factor: 'content', effect: 2, label: 'The wording reads slightly more like posts that turned out true.' },
+    ],
+  },
+  machine: { m: 52, c: 52, s: 50, author: { handle: 'sample_reader', reputation: 0.5, true_count: 0, false_count: 0 }, website_rating: null },
+  fact_check: noFactCheck('2026-11-12'),
+  crowd: hidden('low', 'no_votes', false),
+});
+
 /** Sample D: voters at medium weight, before you vote (10). */
 export const d13 = (): Result => ({
   post: posts.d,

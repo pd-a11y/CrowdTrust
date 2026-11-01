@@ -6,7 +6,7 @@ export interface AuthUser {
   provider: 'password' | 'google';
 }
 
-export type AuthErrorCode = 'cancelled' | 'failed' | 'email_in_use' | 'weak_password' | 'wrong_password' | 'invalid_email';
+export type AuthErrorCode = 'cancelled' | 'failed' | 'email_in_use' | 'weak_password' | 'wrong_password' | 'invalid_email' | 'link_expired';
 
 export class AuthError extends Error {
   constructor(readonly code: AuthErrorCode) {
@@ -24,6 +24,13 @@ export interface AuthPort {
   signUpWithEmail(email: string, password: string): Promise<AuthUser>;
   signInWithEmail(email: string, password: string): Promise<AuthUser>;
   resendVerification(): Promise<void>;
+  /** 14g: sends the link that opens 28 on the website. */
+  sendPasswordReset(email: string): Promise<void>;
+  /** 28: the email the link is for; `link_expired` when it is old or used (28c). */
+  checkResetLink(code: string): Promise<string>;
+  confirmPasswordReset(code: string, password: string): Promise<void>;
+  /** The link from 14d, when it opens the website. */
+  verifyEmail(code: string): Promise<void>;
   reload(): Promise<AuthUser | null>;
   signOut(): Promise<void>;
 }

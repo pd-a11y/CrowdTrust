@@ -101,6 +101,7 @@ export class Panel {
   }
 
   async showResult(result: Result, notice: Notice | null = null, isNewAccount = false): Promise<void> {
+    this.stack = [];
     this.result = result;
     this.history = null;
     const change = await this.change(result);
@@ -211,6 +212,7 @@ export class Panel {
         myVotes: () => this.host.account?.myVotes(),
         signOut: () => this.host.account?.signOut(),
         deleteAccount: () => this.host.account?.delete(),
+        openPost: (postId) => void this.openPost(postId),
       },
       this.host.links,
     );
@@ -220,6 +222,13 @@ export class Panel {
     if (this.view.kind === 'checking') {
       this.progress = window.CT?.progress(this.root.querySelector('.ct-progress'), { typical: this.view.typical, elapsed: this.view.elapsed }) ?? null;
     }
+  }
+
+  /** A row in Your votes (19c) opens that post's result. */
+  async openPost(postId: string): Promise<void> {
+    const result = await this.host.api.getPost(postId).catch(() => null);
+    if (result) await this.showResult(result);
+    else this.show({ kind: 'start', text: '', alert: 'busy' });
   }
 
   private async open(kind: 'details' | 'history', from: string): Promise<void> {

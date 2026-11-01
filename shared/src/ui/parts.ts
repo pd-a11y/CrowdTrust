@@ -1,5 +1,5 @@
 // Panel parts. Each returns the markup its screen file draws.
-import type { Crowd, FactCheck, History, HistoryEntry, Post, Result, Score } from '../api/types';
+import type { Crowd, FactCheck, History, HistoryEntry, Post, Result, Score, VoteList } from '../api/types';
 import { bandWord, barWidth, calibration, causeLabel, changeCause, day, leaning, percent, signed, votersSentence } from '../model/format';
 import { h, type Child } from './h';
 import { icon, marker } from './icons';
@@ -27,7 +27,7 @@ const time = (value: string, cls?: string) => {
 
 const quote = (text: string) => h('span', { class: 'ct-quote' }, `“${text}”`);
 
-export const link = (text: Child, href: string, attrs: Record<string, string> = {}) => h('a', { class: 'ct-link', href, ...attrs }, text);
+export const link = (text: Child | Child[], href: string, attrs: Record<string, string> = {}) => h('a', { class: 'ct-link', href, ...attrs }, ...(Array.isArray(text) ? text : [text]));
 
 export function explorerLink(url: string, ownLine = false) {
   return h(
@@ -41,6 +41,10 @@ export function explorerLink(url: string, ownLine = false) {
 export function iconButton(label: string, name: Parameters<typeof icon>[0], onClick: EventListener) {
   return h('button', { class: 'ct-iconbutton', type: 'button', 'aria-label': label, onclick: onClick }, icon(name));
 }
+
+/** Menu opens a sheet (25, 25b); the flow sets aria-expanded while it is open. */
+const menuButton = (onClick: EventListener) =>
+  h('button', { class: 'ct-iconbutton', type: 'button', 'aria-label': 'Menu', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: onClick }, icon('menu'));
 
 /* ------------------------------------------------------------- headers */
 
@@ -56,7 +60,7 @@ export function postHeader(draft: Draft, tools: { newCheck: EventListener; menu:
     h('span', { class: 'ct-post__handle' }, draft.handle ? `@${draft.handle}` : 'Pasted text'),
     draft.date && time(draft.date, 'ct-post__date'),
   );
-  const toolsEl = tools && h('span', { class: 'ct-post__tools' }, iconButton('New check', 'add', tools.newCheck), iconButton('Menu', 'menu', tools.menu));
+  const toolsEl = tools && h('span', { class: 'ct-post__tools' }, iconButton('New check', 'add', tools.newCheck), menuButton(tools.menu));
   return h(
     tag,
     { class: 'ct-post', 'aria-label': draft.handle ? 'Post being checked' : 'Pasted text being checked' },
@@ -69,7 +73,7 @@ export function newCheckHeader(menu: EventListener) {
   return h(
     'header',
     { class: 'ct-post' },
-    h('div', { class: 'ct-post__top' }, h('div', { class: 'ct-post__who' }, h('h1', { class: 'ct-post__handle' }, 'New check')), h('span', { class: 'ct-post__tools' }, iconButton('Menu', 'menu', menu))),
+    h('div', { class: 'ct-post__top' }, h('div', { class: 'ct-post__who' }, h('h1', { class: 'ct-post__handle' }, 'New check')), h('span', { class: 'ct-post__tools' }, menuButton(menu))),
   );
 }
 
@@ -89,16 +93,18 @@ export interface PasteOptions {
   button: string;
   alert?: { key: string; rest: string } | null;
   hint?: boolean;
+  /** 04: a visible label above the form names the box instead. */
+  labelled?: boolean;
   onSubmit: (text: string) => void;
 }
 
-export function pasteForm({ text, button, alert, hint, onSubmit }: PasteOptions) {
+export function pasteForm({ text, button, alert, hint, labelled, onSubmit }: PasteOptions) {
   const box = h('textarea', { class: 'ct-paste__box', id: 'paste', name: 'paste', placeholder: PASTE_NAME });
   box.defaultValue = text;
   const form = h(
     'form',
     { class: 'ct-paste' },
-    h('label', { class: 'ct-sr', for: 'paste' }, PASTE_NAME),
+    !labelled && h('label', { class: 'ct-sr', for: 'paste' }, PASTE_NAME),
     box,
     alert && h('p', { class: 'ct-alert', role: 'alert' }, icon('info-fill'), h('span', null, h('span', { class: 'ct-status__key' }, alert.key), ` ${alert.rest}`)),
     h('button', { class: 'ct-button ct-button--primary ct-button--block', type: 'submit' }, button),
@@ -175,6 +181,7 @@ export function verdict(result: Result, change: Change | null, heading: 'h1' | '
     'section',
     { class: 'ct-group ct-verdict', 'aria-labelledby': 'verdict-title' },
     title,
+    result.gate.overridden && status('info-fill', 'Checked anyway.', 'This post may not make a factual claim.', 'ct-status ct-verdict__note ct-status--top'),
     h(
       'div',
       { 'aria-hidden': 'true' },
@@ -229,7 +236,11 @@ export function relatedFactCheck(fc: FactCheck) {
     'div',
     { class: 'ct-factcheck ct-factcheck--related', role: 'group', 'aria-label': 'Related fact-check' },
     h('p', { class: 'ct-factcheck__meta' }, h('span', null, 'Related fact-check'), h('span', null, fc.publisher_name), fc.review_date && time(fc.review_date)),
-    h('p', { class: 'ct-factcheck__claim' }, fc.claim_text),
+    h(
+      'p',
+      { class: 'ct-factcheck__claim' },
+      fc.review_url ? link([fc.claim_text, h('span', { class: 'ct-sr' }, ', read the fact-check')], fc.review_url) : fc.claim_text,
+    ),
     h('p', { class: 'ct-factcheck__note' }, 'Rated ', quote(fc.rating_text ?? ''), '. It doesn’t change this score.'),
   );
 }
@@ -308,7 +319,6 @@ export function act(result: Result, { notice, isNewAccount, onVote }: ActOptions
   const closed = crowd.cannot_vote_reason === 'verdict_published';
   const voted = crowd.user_vote && `You voted ${bandWord[crowd.user_vote]}.`;
   const lines: Child[] = [];
-  if (result.gate.overridden) lines.push(status('info-fill', 'Checked anyway.', 'No checkable claim was found.'));
   if (closed) {
     if (voted) lines.push(status('check_circle-fill', voted));
     lines.push(status('lock-fill', 'Voting closed.', 'Votes no longer change this score.'));
@@ -395,5 +405,44 @@ export function historyList(history: History, howItWorksUrl: string) {
     { class: 'ct-group' },
     h('ol', { class: 'ct-history', 'aria-label': 'Every change to this score, newest first' }, ...history.entries.map(item)),
     h('p', { class: 'ct-history__note' }, 'Each change is also recorded on Ethereum, so this history can’t be quietly rewritten. ', link('How it works', howItWorksUrl)),
+  );
+}
+
+/* ------------------------------------------------------------- post rows: Needs votes (24), Your votes (19c, 26) */
+
+export interface RowPost {
+  author_handle: string | null;
+  text: string;
+  trust_index: number;
+  band: Score['band'];
+}
+
+/** A real space follows the handle, so the row reads and copies as words. */
+export const rowText = (post: RowPost) => [h('span', { class: 'ct-needs__handle' }, post.author_handle ? `@${post.author_handle}` : 'Pasted text'), ` ${post.text}`];
+
+export const rowScore = (post: RowPost) =>
+  h(
+    'p',
+    { class: 'ct-needs__score' },
+    h('span', { class: 'ct-needs__num' }, post.trust_index),
+    h('span', { class: 'ct-band' }, icon(BAND_ICON[post.band], `ct-tone-${post.band}`), bandWord[post.band]),
+    h('span', { class: 'ct-sr' }, `, Trust Index ${post.trust_index} out of 100`),
+  );
+
+/** `open` handles the panel's rows; on the website each row is a link to `hrefFor(postId)`. */
+export function voteRows(votes: VoteList['votes'], open: ((postId: string) => void) | null, hrefFor?: (postId: string) => string) {
+  return h(
+    'ul',
+    { class: 'ct-needs ct-needs--links' },
+    ...votes.map((v) => {
+      const d = day(v.cast_at);
+      return h(
+        'li',
+        { class: 'ct-needs__row' },
+        h('p', { class: 'ct-needs__text' }, h('a', { class: 'ct-needs__link', href: hrefFor?.(v.post_id) ?? '#', onclick: open ? (e: Event) => (e.preventDefault(), open(v.post_id)) : null }, ...rowText(v))),
+        h('p', { class: 'ct-needs__you' }, `You voted ${v.vote === 'real' ? 'Real' : 'Fake'} on `, h('time', { class: 'ct-nowrap', datetime: d.iso }, d.text), '.'),
+        rowScore(v),
+      );
+    }),
   );
 }

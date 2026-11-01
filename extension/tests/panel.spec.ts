@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { Page, TestInfo } from '@playwright/test';
 import { expect, POST_URL, tabIdOf, test, uiDir } from './fixtures';
 
@@ -9,7 +10,7 @@ const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-prac
 async function matches(panel: Page, screen: string, info: TestInfo) {
   const ref = await panel.context().newPage();
   await ref.setViewportSize({ width: 360, height: 700 });
-  await ref.goto(`file://${uiDir}/screens/panel/${screen}.html`);
+  await ref.goto(pathToFileURL(`${uiDir}/screens/panel/${screen}.html`).href);
   await ref.evaluate(() => document.fonts.ready);
   const png = await ref.screenshot({ fullPage: true });
   await ref.close();

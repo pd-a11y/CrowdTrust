@@ -5,6 +5,9 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const uiDir = resolve(import.meta.dirname, '../../shared/ui');
+/** A package screen as a file URL; works with Windows paths too. */
+export const screenUrl = (path: string) => pathToFileURL(`${uiDir}/screens/${path}`).href;
+
 export const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
 export async function settled(page: Page) {

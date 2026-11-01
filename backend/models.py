@@ -202,6 +202,8 @@ class VoteRecord(Model):
     cast_at: str
     author_handle: str | None
     text: str
+    trust_index: int = Score100
+    band: Band
 
 
 class VoteList(Model):

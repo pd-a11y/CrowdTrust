@@ -109,3 +109,33 @@ jobs:
             web/playwright-report/
             web/test-results/
           if-no-files-found: ignore
+
+  node-windows:
+    name: node (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Lint, test and build on Windows (paths, line endings)
+        shell: bash
+        env:
+          VITE_API_BASE_URL: https://api.crowdtrust.invalid
+          VITE_WEB_BASE_URL: https://crowdtrust.invalid
+        run: |
+          set -euo pipefail
+          for dir in extension web; do
+            if [ -f "$dir/package.json" ]; then
+              echo "::group::$dir"
+              (cd "$dir" && npm ci && npm run lint --if-present && npm run test --if-present && npm run build --if-present)
+              echo "::endgroup::"
+            fi
+          done
+      - name: The mock starts
+        shell: bash
+        run: |
+          cd web
+          node ../shared/mock/server.ts &
+          for i in $(seq 1 20); do curl -sf http://localhost:4010/__mock/scenario?name=normal && exit 0; sleep 1; done
+          exit 1

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { states } from '../../shared/src/test/states';
-import { axe, matchesReference, overflowX, settled, tabOrder, uiDir } from './helpers';
+import { axe, matchesReference, overflowX, screenUrl, settled, tabOrder } from './helpers';
 
 test.use({ viewport: { width: 360, height: 700 } });
 
@@ -19,7 +19,7 @@ for (const name of Object.keys(states)) {
     });
 
     test('has the screen’s focus order', async ({ page }) => {
-      await page.goto(`file://${uiDir}/screens/panel/${name}.html`);
+      await page.goto(screenUrl(`panel/${name}.html`));
       const expected = await tabOrder(page);
       await page.goto(app);
       expect(await tabOrder(page)).toEqual(expected);

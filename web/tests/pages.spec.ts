@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { texts } from '../../shared/mock/fixtures';
-import { axe, matchesReference, overflowX, settled, tabOrder, uiDir } from './helpers';
+import { axe, matchesReference, overflowX, screenUrl, settled, tabOrder } from './helpers';
 
 const WIDTHS = [1280, 390] as const;
 
@@ -40,7 +40,7 @@ for (const [name, path] of [['21-home', '/'], ['23-how-it-works', '/how-it-works
     await settled(page);
     expect(await overflowX(page)).toBe(0);
     expect(await axe(page, info)).toEqual([]);
-    await page.goto(`file://${uiDir}/screens/web/${name}.html`);
+    await page.goto(screenUrl(`web/${name}.html`));
     const expected = await tabOrder(page);
     await page.goto(path);
     await settled(page);
@@ -54,7 +54,7 @@ test('22 result passes axe, keeps the focus order and fits at 360 px', async ({ 
   expect(await overflowX(page)).toBe(0);
   expect(await axe(page, info)).toEqual([]);
   const order = await tabOrder(page);
-  await page.goto(`file://${uiDir}/screens/web/22-result.html`);
+  await page.goto(screenUrl(`web/22-result.html`));
   expect(order).toEqual(await tabOrder(page));
 });
 

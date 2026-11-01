@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { axe, matchesReference, overflowX, settled, tabOrder, uiDir } from './helpers';
+import { axe, matchesReference, overflowX, screenUrl, settled, tabOrder } from './helpers';
 
 async function signIn(page: Page) {
   await page.goto('/');
@@ -27,7 +27,7 @@ test('24 passes axe, keeps the focus order and fits at 360 px', async ({ page },
   expect(await overflowX(page)).toBe(0);
   expect(await axe(page, info)).toEqual([]);
   const order = await tabOrder(page);
-  await page.goto(`file://${uiDir}/screens/web/24-needs-votes.html`);
+  await page.goto(screenUrl(`web/24-needs-votes.html`));
   expect(order).toEqual(await tabOrder(page));
 });
 

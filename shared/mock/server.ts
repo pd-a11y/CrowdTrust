@@ -1,6 +1,7 @@
 // Mock of docs/api/openapi.yaml for development: `npm run mock` in web/. Node built-ins only.
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { pathToFileURL } from 'node:url';
 import type { CheckRequest, Result, Vote } from '../src/api/types.ts';
 import * as f from './fixtures.ts';
 
@@ -71,7 +72,8 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   return raw ? JSON.parse(raw) : undefined;
 }
 
-const tokenOf = (req: IncomingMessage) => /^Bearer (mock-token-\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
+// Any Bearer token counts as signed in: fake sign-in or a real Firebase token (docs/setup/firebase.md). Nothing is verified here.
+const tokenOf = (req: IncomingMessage) => /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
 
 export const server = createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', req.headers.origin ?? '*');
@@ -131,6 +133,6 @@ export const server = createServer(async (req, res) => {
   }
 });
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   server.listen(port, () => console.log(`CrowdTrust mock API on http://localhost:${port}`));
 }

@@ -1,8 +1,11 @@
 // Vite settings both apps share. Node built-ins only: shared/ has no node_modules.
 import { fileURLToPath } from 'node:url';
 
-export const sharedDir = fileURLToPath(new URL('..', import.meta.url));
-export const rootDir = fileURLToPath(new URL('../..', import.meta.url));
+// Forward slashes: Vite's aliases don't resolve Windows backslash paths.
+const dir = (relative) => fileURLToPath(new URL(relative, import.meta.url)).replaceAll('\\', '/');
+
+export const sharedDir = dir('..');
+export const rootDir = dir('../..');
 
 export const alias = {
   '@shared': `${sharedDir}src`,

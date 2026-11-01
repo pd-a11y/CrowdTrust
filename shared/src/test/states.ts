@@ -5,7 +5,7 @@ import type { Handlers, View } from '../panel/view';
 import type { Sheet, SheetHandlers } from '../ui/sheets';
 
 const noop = () => {};
-export const on: Handlers = { check: noop, checkAnyway: noop, newCheck: noop, menu: noop, cancel: noop, vote: noop, details: noop, history: noop, back: noop, myVotes: noop, signOut: noop, deleteAccount: noop };
+export const on: Handlers = { check: noop, checkAnyway: noop, newCheck: noop, menu: noop, cancel: noop, vote: noop, details: noop, history: noop, back: noop, myVotes: noop, signOut: noop, deleteAccount: noop, openPost: noop };
 export const links = { howItWorks: 'https://crowdtrust.test/how-it-works.html', weighting: 'https://crowdtrust.test/how-it-works.html#evidence', privacy: 'https://crowdtrust.test/how-it-works.html#data' };
 
 const voted = (): Result => ({ ...f.b13(true), ...f.b13Voted(), post: f.b13().post });
@@ -17,6 +17,7 @@ export const states: Record<string, View> = {
   '03-checking-first-seconds': { kind: 'checking', draft: draftB, elapsed: 1000, typical: 10000 },
   '04-couldnt-read': { kind: 'unreadable', text: f.urls.unreadable },
   '05-no-checkable-claim': result(f.c13()),
+  '05b-checked-anyway': result(f.c13Anyway()),
   '06-scoring': { kind: 'checking', draft: draftB, elapsed: 4000, typical: 10000 },
   '07-fact-check-applies': result(f.a13()),
   '07d-how-this-score-was-built': { kind: 'details', result: f.a13(), history: f.history.a13 },
@@ -34,19 +35,31 @@ export const states: Record<string, View> = {
   '17-cant-vote': result(f.b13(true), { notice: 'too_many_votes' }),
   '18-score-history': { kind: 'history', result: f.b14(), history: f.history.b14 },
   '19-account': { kind: 'account', email: 'sample.reader@example.com', provider: 'password' },
+  '19c-your-votes': { kind: 'votes', votes: f.myVotes() },
   '20-service-busy': { kind: 'start', text: f.texts.buses, alert: 'busy' },
   '20b-rate-limited': { kind: 'start', text: f.texts.buses, alert: 'rate_limited' },
 };
 
 
-export const sheetOn: SheetHandlers = { close: noop, google: noop, email: noop, agree: noop, submitEmail: noop, switchEmailMode: noop, verified: noop, resend: noop, differentEmail: noop, confirmDelete: noop };
+export const sheetOn: SheetHandlers = {
+  close: noop, back: noop, google: noop, email: noop, agree: noop, signIn: noop, signUp: noop, forgot: noop,
+  account: noop, submit: noop, resendReset: noop, verified: noop, resend: noop, differentEmail: noop, confirmDelete: noop,
+};
 
-/** States drawn with a sheet over the panel, in a 700 px window. */
-export const sheets: Record<string, { view: View; sheet: Sheet }> = {
-  '14-sign-in': { view: result(f.b13()), sheet: { kind: 'sign_in', vote: 'real' } },
+const EMAIL = 'sample.reader@example.com';
+
+/** States drawn with a sheet over the panel, in a 700 px window. `menu` marks the Menu button as expanded. */
+export const sheets: Record<string, { view: View; sheet: Sheet; menu?: boolean }> = {
+  '14-sign-in': { view: result(f.b13()), sheet: { kind: 'vote_sign_in', vote: 'real' } },
   '14b-privacy-notice': { view: result(f.b13()), sheet: { kind: 'privacy', next: 'google' } },
-  '14c-sign-up-email': { view: result(f.b13()), sheet: { kind: 'email', mode: 'sign_up', email: 'sample.reader@example.com', error: null } },
-  '14d-verify-email': { view: result(f.b13()), sheet: { kind: 'verify', email: 'sample.reader@example.com', vote: 'real', notYet: false } },
+  '14c-sign-up-email': { view: result(f.b13()), sheet: { kind: 'sign_up', email: EMAIL, error: null } },
+  '14d-verify-email': { view: result(f.b13()), sheet: { kind: 'verify', email: EMAIL, vote: 'real', notYet: false } },
   '14e-sign-in-failed': { view: result(f.b13()), sheet: { kind: 'failed', vote: 'real' } },
+  '14f-sign-in-email': { view: result(f.b13()), sheet: { kind: 'sign_in', email: EMAIL, error: null } },
+  '14g-reset-password': { view: result(f.b13()), sheet: { kind: 'reset', email: EMAIL, error: null } },
+  '14h-check-email': { view: result(f.b13()), sheet: { kind: 'reset_sent', email: EMAIL } },
   '19b-delete-account': { view: states['19-account']!, sheet: { kind: 'delete' } },
+  '25-menu-signed-out': { view: result(f.b13()), sheet: { kind: 'menu', email: null }, menu: true },
+  '25b-menu-signed-in': { view: result(f.b13(true)), sheet: { kind: 'menu', email: EMAIL }, menu: true },
+  '25c-sign-in-from-menu': { view: result(f.b13()), sheet: { kind: 'choose', from: 'menu' } },
 };

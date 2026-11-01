@@ -1,9 +1,10 @@
-// Voting and account flow: sheets 14–14e, 16, 17, 19, 19b. The vote is sent only after a verified sign-in.
+// Sign-in, voting and account sheets (14–14h, 16, 17, 19, 19b, 25–25c). A vote is sent only after a verified sign-in.
 import type { Api } from '../api/client';
 import { ApiError } from '../api/errors';
-import type { Result, User, Vote } from '../api/types';
+import type { Result, User, Vote, VoteList } from '../api/types';
 import type { Notice } from '../ui/parts';
-import type { VoteList } from '../api/types';
+import { openSheet, renderSheet, type Sheet, type SheetHandlers, type SheetLinks } from '../ui/sheets';
+import { AuthError, type AuthPort, type AuthUser, type ConsentStore } from './port';
 
 /** What the flow needs from the side panel or a website page. */
 export interface FlowView {
@@ -15,15 +16,15 @@ export interface FlowView {
   leaveAccount(): void;
   newCheck(): void;
 }
-import { openSheet, renderSheet, type Sheet, type SheetHandlers } from '../ui/sheets';
-import { AuthError, type AuthPort, type AuthUser, type ConsentStore } from './port';
 
 export interface FlowOptions {
   panel: FlowView;
   api: Api;
   auth: AuthPort;
   consent: ConsentStore;
-  privacyUrl: string;
+  links: SheetLinks;
+  /** The website names its dialogs by their own ids (26b, 27, 27b). */
+  titleId?: (sheet: Sheet) => string;
 }
 
 export class VoteFlow {
@@ -31,30 +32,53 @@ export class VoteFlow {
   private target: Result | null = null;
   private opener: Element | null = null;
   private dialog: HTMLDialogElement | null = null;
-  private sheet: Sheet | null = null;
+  private sheets: Sheet[] = [];
   private me: User | null = null;
 
   constructor(private readonly o: FlowOptions) {}
+
+  private get sheet(): Sheet | null {
+    return this.sheets.at(-1) ?? null;
+  }
 
   /** A Fake or Real tap. */
   async start(result: Result, vote: Vote): Promise<void> {
     this.target = result;
     this.vote = vote;
-    this.opener = document.activeElement;
+    this.open();
     const user = this.o.auth.current();
-    if (!user) return this.show({ kind: 'sign_in', vote });
+    if (!user) return this.show({ kind: 'vote_sign_in', vote });
     if (!user.emailVerified) return this.show({ kind: 'verify', email: user.email, vote, notYet: false });
     await this.send();
   }
 
-  /** The Menu button. */
+  /** Menu in the post header (25, 25b). */
   menu(): void {
+    this.drop();
+    this.open();
     const user = this.o.auth.current();
-    if (user?.emailVerified) return this.o.panel.showAccount(user.email, user.provider);
-    this.target = null;
-    this.vote = null;
-    this.opener = document.activeElement;
-    this.show(user ? { kind: 'verify', email: user.email, vote: null, notYet: false } : { kind: 'sign_in', vote: null });
+    this.show({ kind: 'menu', email: user?.emailVerified ? user.email : null });
+  }
+
+  /** Sign in in the website header (27). */
+  signIn(): void {
+    this.drop();
+    this.open();
+    this.show({ kind: 'choose', from: 'page' });
+  }
+
+  /** 28b: Sign in with the new password (27b). */
+  signInWithEmail(): void {
+    this.drop();
+    this.open();
+    this.show({ kind: 'sign_in', email: '', error: null });
+  }
+
+  /** 28c: Get a new link (14g). */
+  resetPassword(): void {
+    this.drop();
+    this.open();
+    this.show({ kind: 'reset', email: '', error: null });
   }
 
   readonly account = {
@@ -66,47 +90,98 @@ export class VoteFlow {
       await this.refresh();
     },
     delete: () => {
-      this.opener = document.activeElement;
+      this.open();
       this.show({ kind: 'delete' });
     },
   };
 
   private handlers: SheetHandlers = {
     close: () => this.dismiss(),
+    back: () => this.back(),
     google: () => void this.consented('google'),
-    email: () => void this.consented('email'),
+    email: () => {
+      const from = this.sheet?.kind;
+      if (from === 'choose') this.show({ kind: 'sign_in', email: '', error: null });
+      else void this.consented('email');
+    },
     agree: async () => {
       await this.o.consent.set();
-      if (this.sheet?.kind === 'privacy' && this.sheet.next === 'google') await this.google();
-      else this.show({ kind: 'email', mode: 'sign_up', email: '', error: null });
+      const next = this.sheet?.kind === 'privacy' ? this.sheet.next : 'email';
+      this.sheets.pop();
+      if (next === 'google') await this.google();
+      else this.show({ kind: 'sign_up', email: '', error: null });
     },
-    submitEmail: (email, password) => void this.submitEmail(email, password),
-    switchEmailMode: () => {
-      if (this.sheet?.kind === 'email') this.show({ ...this.sheet, mode: this.sheet.mode === 'sign_up' ? 'sign_in' : 'sign_up', error: null });
+    signIn: () => {
+      const sheet = this.sheet;
+      if (sheet?.kind === 'menu') return this.show({ kind: 'choose', from: 'menu' });
+      const email = sheet && 'email' in sheet && typeof sheet.email === 'string' ? sheet.email : '';
+      this.show({ kind: 'sign_in', email, error: null });
+    },
+    signUp: () => void this.consented('email'),
+    forgot: () => {
+      const sheet = this.sheet;
+      this.show({ kind: 'reset', email: sheet && 'email' in sheet && typeof sheet.email === 'string' ? sheet.email : '', error: null });
+    },
+    account: () => {
+      const user = this.o.auth.current();
+      this.finish();
+      if (user) this.o.panel.showAccount(user.email, user.provider);
+    },
+    submit: (fields) => void this.submit(fields),
+    resendReset: () => {
+      if (this.sheet?.kind === 'reset_sent') void this.o.auth.sendPasswordReset(this.sheet.email).catch(() => undefined);
     },
     verified: () => void this.verified(),
     resend: () => void this.o.auth.resendVerification(),
     differentEmail: async () => {
       const email = this.o.auth.current()?.email ?? '';
       await this.o.auth.signOut();
-      this.show({ kind: 'email', mode: 'sign_up', email, error: null });
+      this.show({ kind: 'sign_up', email, error: null });
     },
     confirmDelete: () => void this.deleteAccount(),
   };
 
-  private show(sheet: Sheet): void {
-    this.sheet = sheet;
+  private open(): void {
+    this.opener = document.activeElement;
+  }
+
+  /** Shows a sheet; Back returns to the one before. */
+  private show(sheet: Sheet, replace = false): void {
+    if (replace) this.sheets.pop();
+    this.sheets.push(sheet);
+    this.render();
+  }
+
+  private render(): void {
+    const sheet = this.sheet;
     this.dialog?.remove();
+    if (!sheet) return;
+    if (this.opener?.hasAttribute('aria-expanded')) this.opener.setAttribute('aria-expanded', String(sheet.kind === 'menu'));
     const container = this.o.panel.root.querySelector('.ct-panel') ?? this.o.panel.root;
-    this.dialog = openSheet(container, renderSheet(sheet, this.handlers, this.o.privacyUrl), () => this.dismiss());
+    const id = this.o.titleId?.(sheet) ?? 'sheet-title';
+    this.dialog = openSheet(container, renderSheet(sheet, this.handlers, this.o.links, id), () => this.dismiss());
+  }
+
+  private back(): void {
+    this.sheets.pop();
+    if (this.sheets.length) this.render();
+    else this.finish();
   }
 
   private finish(): void {
     this.dialog?.close();
     this.dialog?.remove();
     this.dialog = null;
-    this.sheet = null;
-    if (this.opener instanceof HTMLElement && this.opener.isConnected) this.opener.focus();
+    this.sheets = [];
+    if (this.opener instanceof HTMLElement && this.opener.isConnected) {
+      if (this.opener.hasAttribute('aria-expanded')) this.opener.setAttribute('aria-expanded', 'false');
+      this.opener.focus();
+    }
+  }
+
+  private drop(): void {
+    this.vote = null;
+    this.target = null;
   }
 
   /** Close or Not now: the held vote is dropped. */
@@ -118,7 +193,7 @@ export class VoteFlow {
   private async consented(next: 'google' | 'email'): Promise<void> {
     if (!(await this.o.consent.get())) return this.show({ kind: 'privacy', next });
     if (next === 'google') await this.google();
-    else this.show({ kind: 'email', mode: 'sign_up', email: '', error: null });
+    else this.show({ kind: 'sign_up', email: '', error: null });
   }
 
   private async google(): Promise<void> {
@@ -126,24 +201,33 @@ export class VoteFlow {
       await this.signedIn(await this.o.auth.signInWithGoogle());
     } catch (e) {
       if (e instanceof AuthError && e.code === 'cancelled') {
+        const voting = this.vote !== null;
         this.finish();
         this.vote = null;
         const result = this.o.panel.currentResult;
-        if (result) this.o.panel.update(result, 'sign_in_cancelled');
+        if (voting && result) this.o.panel.update(result, 'sign_in_cancelled');
         return;
       }
       this.show({ kind: 'failed', vote: this.vote });
     }
   }
 
-  private async submitEmail(email: string, password: string): Promise<void> {
+  private async submit({ email, password }: { email: string; password: string }): Promise<void> {
     const sheet = this.sheet;
-    if (sheet?.kind !== 'email') return;
+    if (sheet?.kind === 'reset') {
+      try {
+        await this.o.auth.sendPasswordReset(email);
+      } catch (e) {
+        if (e instanceof AuthError && e.code === 'invalid_email') return this.show({ ...sheet, email, error: 'invalid_email' }, true);
+      }
+      return this.show({ kind: 'reset_sent', email });
+    }
+    if (sheet?.kind !== 'sign_in' && sheet?.kind !== 'sign_up') return;
     try {
-      const user = sheet.mode === 'sign_up' ? await this.o.auth.signUpWithEmail(email, password) : await this.o.auth.signInWithEmail(email, password);
+      const user = sheet.kind === 'sign_up' ? await this.o.auth.signUpWithEmail(email, password) : await this.o.auth.signInWithEmail(email, password);
       await this.signedIn(user);
     } catch (e) {
-      this.show({ ...sheet, email, error: e instanceof AuthError ? e.code : 'failed' });
+      this.show({ ...sheet, email, error: e instanceof AuthError ? e.code : 'failed' }, true);
     }
   }
 
@@ -152,7 +236,7 @@ export class VoteFlow {
     if (user?.emailVerified) {
       await this.o.auth.token(true);
       await this.signedIn(user);
-    } else if (this.sheet?.kind === 'verify') this.show({ ...this.sheet, notYet: true });
+    } else if (this.sheet?.kind === 'verify') this.show({ ...this.sheet, notYet: true }, true);
   }
 
   private async signedIn(user: AuthUser): Promise<void> {
@@ -174,7 +258,7 @@ export class VoteFlow {
       this.o.panel.update({ ...result, score: voted.score, reasons: voted.reasons, crowd: voted.crowd }, null, this.me?.is_new_account ?? false);
     } catch (e) {
       const code = e instanceof ApiError ? e.code : null;
-      if (code === 'unauthorized') return this.show({ kind: 'sign_in', vote });
+      if (code === 'unauthorized') return this.show({ kind: 'vote_sign_in', vote });
       if (code === 'email_not_verified') return this.show({ kind: 'verify', email: this.o.auth.current()?.email ?? '', vote, notYet: false });
       if (code === 'rate_limited') return this.o.panel.update(result, 'too_many_votes');
       await this.refresh();

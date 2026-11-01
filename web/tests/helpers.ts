@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page, type TestInfo } from '@playwright/test';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export const uiDir = resolve(import.meta.dirname, '../../shared/ui');
 export const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -12,15 +13,19 @@ export async function settled(page: Page) {
 }
 
 /** Screenshots the package screen, then compares the app with it. */
-export async function matchesReference(page: Page, app: string, reference: string, name: string, info: TestInfo, fullPage = true) {
-  await page.goto(`file://${uiDir}/screens/${reference}`);
-  await settled(page);
-  const ref = await page.screenshot({ fullPage });
+/** With `app` null, the page as it stands is the build; the reference opens in a second tab. */
+export async function matchesReference(page: Page, app: string | null, reference: string, name: string, info: TestInfo, fullPage = true) {
+  const refPage = app === null ? await page.context().newPage() : page;
+  if (app === null) await refPage.setViewportSize(page.viewportSize()!);
+  await refPage.goto(pathToFileURL(`${uiDir}/screens/${reference}`).href);
+  await settled(refPage);
+  const ref = await refPage.screenshot({ fullPage });
+  if (app === null) await refPage.close();
   const path = info.snapshotPath(`${name}.png`);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, ref);
   await info.attach(`${name}-reference.png`, { body: ref, contentType: 'image/png' });
-  await page.goto(app);
+  if (app !== null) await page.goto(app);
   await settled(page);
   await info.attach(`${name}-build.png`, { body: await page.screenshot({ fullPage }), contentType: 'image/png' });
   await expect(page).toHaveScreenshot(`${name}.png`, { fullPage, maxDiffPixelRatio: 0.002 });

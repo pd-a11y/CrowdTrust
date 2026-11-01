@@ -8,9 +8,10 @@ test.each(Object.entries(states))('%s matches its screen', (name, view) => {
   expect(lines(renderView(view, on, links))).toEqual(lines(expected));
 });
 
-test.each(Object.entries(sheets))('%s matches its screen', (name, { view, sheet }) => {
+test.each(Object.entries(sheets))('%s matches its screen', (name, { view, sheet, menu }) => {
   const expected = applyFixes(screen(`panel/${name}.html`)).querySelector('.ct-panel')!;
   const panel = renderView(view, on, links);
-  panel.append(renderSheet(sheet, sheetOn, 'https://crowdtrust.test/how-it-works.html#data'));
+  panel.append(renderSheet(sheet, sheetOn, links));
+  if (menu) panel.querySelector('[aria-label="Menu"]')?.setAttribute('aria-expanded', 'true');
   expect(lines(panel)).toEqual(lines(expected));
 });

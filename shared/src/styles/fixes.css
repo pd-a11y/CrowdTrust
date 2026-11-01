@@ -1,9 +1,6 @@
-/* Additions to the UI package (shared/IMPLEMENTATION_PLAN.md 3.3, 4.6). */
+/* Additions to the UI package (shared/IMPLEMENTATION_PLAN.md 4.6). */
 
 /* Sheets as native <dialog> opened with showModal() (package README, Accessibility). */
 dialog.ct-sheet { top: auto; width: auto; height: auto; max-width: none; margin: 0; border: 0; color: inherit; }
 dialog.ct-sheet::backdrop { background: var(--ct-color-scrim, rgb(21 24 28 / 45%)); }
 .ct-sheet form { display: contents; }
-
-/* How it works at 360 px: the narrow chart fits its column. */
-.ct-chart .ct-chart__svg--narrow { width: 100%; max-width: 358px; height: auto; }

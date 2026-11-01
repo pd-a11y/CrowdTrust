@@ -5,6 +5,7 @@ import '@ui/js/ct.js';
 import '@shared/styles/fixes.css';
 import { createApi } from '@shared/api/client';
 import { VoteFlow, type FlowView } from '@shared/auth/flow';
+import type { Sheet } from '@shared/ui/sheets';
 import type { AuthPort, AuthUser } from '@shared/auth/port';
 import { config } from '@shared/config';
 import { h, s } from '@shared/ui/h';
@@ -90,9 +91,13 @@ export function pageView(view?: Partial<FlowView>): FlowView {
   };
 }
 
+/** 26b, 27 and 27b name their dialogs by their own ids. */
+const titleId = (sheet: Sheet) =>
+  sheet.kind === 'delete' ? 'delete-title' : sheet.kind === 'choose' || sheet.kind === 'sign_in' ? 'signin-title' : 'sheet-title';
+
 export function startSite(page: PageName, view: FlowView = pageView()) {
-  const flow = new VoteFlow({ panel: view, api, auth, consent, privacyUrl: links.privacy });
-  const draw = () => document.querySelector('header.ct-site')?.replaceWith(header(auth.current(), page, () => flow.menu()));
+  const flow = new VoteFlow({ panel: view, api, auth, consent, links: { howItWorks: links.howItWorks, privacy: links.privacy }, titleId });
+  const draw = () => document.querySelector('header.ct-site')?.replaceWith(header(auth.current(), page, () => flow.signIn()));
   draw();
   auth.onChange(draw);
   document.documentElement.dataset.ready = 'true';

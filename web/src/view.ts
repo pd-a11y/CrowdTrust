@@ -6,14 +6,22 @@ import { h, type Child } from '@shared/ui/h';
 import { icon } from '@shared/ui/icons';
 import { act, draftOf, gateMessage, progressBlock, reasons, verdict, why, type Draft } from '@shared/ui/parts';
 
-const PASTE_NAME = 'Paste a link to a post, or the text itself';
+/** Errors go back to the home page, with the input kept and the message under it (21b). */
+export const HOME_ERROR = 'ct:home-error';
 
 const ALERTS: Record<Alert | 'unreadable', { key: string; rest: string }> = {
   busy: { key: 'CrowdTrust is busy right now.', rest: 'Your text is kept. Try again in a moment.' },
   rate_limited: { key: 'Too many checks in a short time.', rest: 'Try again in a few minutes.' },
   too_long: { key: 'This text is too long.', rest: 'Paste up to 5,000 characters.' },
-  unreadable: { key: 'Couldn’t read this post.', rest: 'It may be private or deleted. Paste the text instead.' },
+  unreadable: { key: 'Couldn\u2019t read this post.', rest: 'It may be private or deleted. Paste the text instead.' },
 };
+
+function backHome(text: string, alert: Alert | 'unreadable' | null) {
+  if (!text && !alert) return h('main');
+  sessionStorage.setItem(HOME_ERROR, JSON.stringify({ text, ...(alert ? ALERTS[alert] : {}) }));
+  location.replace('./');
+  return h('main');
+}
 
 const prevent = (fn: () => void) => (e: Event) => {
   e.preventDefault();
@@ -32,35 +40,6 @@ export function webPostHeader(draft: Draft, boxed: boolean) {
       h('span', { class: 'ct-post__who' }, h('span', { class: 'ct-post__handle' }, draft.handle ? `@${draft.handle}` : 'Pasted text'), date && h('time', { class: 'ct-post__date', datetime: date.iso }, date.text)),
     ),
     h('p', { class: 'ct-post__text' }, draft.text),
-  );
-}
-
-/** The home page's hero (21), also used for errors on the website. */
-export function hero(text: string, alert: { key: string; rest: string } | null, onSubmit: (text: string) => void) {
-  const box = h('textarea', { class: 'ct-paste__box', id: 'paste', name: 'paste', placeholder: PASTE_NAME });
-  box.defaultValue = text;
-  const form = h(
-    'form',
-    { class: 'ct-hero__card' },
-    h('label', { class: 'ct-sr', for: 'paste' }, PASTE_NAME),
-    box,
-    alert && h('p', { class: 'ct-alert', role: 'alert' }, icon('info-fill'), h('span', null, h('span', { class: 'ct-status__key' }, alert.key), ` ${alert.rest}`)),
-    h('button', { class: 'ct-button ct-button--primary', type: 'submit' }, alert ? 'Try again' : 'Check'),
-  );
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    onSubmit(box.value);
-  });
-  return h(
-    'section',
-    { class: 'ct-hero' },
-    h(
-      'div',
-      { class: 'ct-hero__inner' },
-      h('h1', { class: 'ct-hero__title' }, 'Check a post before you share it.'),
-      h('p', { class: 'ct-hero__lead' }, 'Paste a link to a post on X, or the text of any post. CrowdTrust weighs the evidence and shows where it balances, from 0 to 100.'),
-      form,
-    ),
   );
 }
 
@@ -104,9 +83,9 @@ function inColumn(view: View, on: Handlers, links: Links) {
 export function renderWebView(view: View, on: Handlers, links: Links): HTMLElement {
   switch (view.kind) {
     case 'start':
-      return h('main', null, hero(view.text, view.alert && ALERTS[view.alert], on.check));
+      return backHome(view.text, view.alert);
     case 'unreadable':
-      return h('main', null, hero(view.text, ALERTS.unreadable, on.check));
+      return backHome(view.text, 'unreadable');
     case 'checking':
       return resultLayout(view.draft, [progressBlock(view.elapsed, view.typical, prevent(on.cancel))], null);
     case 'result':

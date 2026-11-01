@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
     server: { port: 5173, strictPort: true, fs: { allow: [rootDir] } },
     build: {
       rollupOptions: {
-        input: Object.fromEntries(['index', 'result', 'how-it-works', 'account', 'needs-votes'].map((n) => [n, resolve(import.meta.dirname, `${n}.html`)])),
+        input: Object.fromEntries(['index', 'result', 'how-it-works', 'account', 'needs-votes', 'new-password'].map((n) => [n, resolve(import.meta.dirname, `${n}.html`)])),
       },
     },
     test: {

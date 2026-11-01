@@ -1,9 +1,7 @@
 // Panel states (screens 01–20b) as one view model and one render function.
 import type { History, Result, VoteList } from '../api/types';
-import { day } from '../model/format';
 import { h } from '../ui/h';
-import { icon } from '../ui/icons';
-import { act, appbar, draftOf, gateMessage, historyList, ledger, newCheckHeader, pasteForm, postHeader, progressBlock, reasons, verdict, why, type Change, type Draft, type Notice } from '../ui/parts';
+import { act, appbar, draftOf, gateMessage, historyList, ledger, newCheckHeader, pasteForm, postHeader, progressBlock, reasons, verdict, voteRows, why, type Change, type Draft, type Notice } from '../ui/parts';
 
 export type Alert = 'busy' | 'rate_limited' | 'too_long';
 
@@ -30,6 +28,7 @@ export interface Handlers {
   myVotes(): void;
   signOut(): void;
   deleteAccount(): void;
+  openPost(postId: string): void;
 }
 
 export interface Links {
@@ -76,7 +75,7 @@ export function renderView(view: View, on: Handlers, links: Links): HTMLElement 
           'main',
           { class: 'ct-result' },
           h('section', { class: 'ct-group ct-message' }, h('h2', { class: 'ct-message__title' }, 'Couldn’t read this post'), h('p', { class: 'ct-message__body' }, 'It may be private or deleted.')),
-          h('section', { class: 'ct-group' }, h('p', { class: 'ct-label' }, 'Paste the text instead'), pasteForm({ text: view.text, button: 'Check', onSubmit: on.check })),
+          h('section', { class: 'ct-group' }, h('label', { class: 'ct-label', for: 'paste' }, 'Paste the text instead'), pasteForm({ text: view.text, button: 'Check', labelled: true, onSubmit: on.check })),
         ),
       );
     case 'checking':
@@ -121,7 +120,12 @@ export function renderView(view: View, on: Handlers, links: Links): HTMLElement 
             'ul',
             { class: 'ct-account__links' },
             h('li', null, h('a', { class: 'ct-link', href: '#', onclick: prevent(on.myVotes) }, 'Your votes')),
-            h('li', null, h('a', { class: 'ct-link', href: links.weighting }, 'How your vote is weighted'), h('p', { class: 'ct-account__hint' }, 'New accounts start with a small weight.')),
+            h(
+              'li',
+              null,
+              h('a', { class: 'ct-link', href: links.weighting, target: '_blank', rel: 'noopener' }, 'How your vote is weighted', h('span', { class: 'ct-sr' }, ', opens in a new tab')),
+              h('p', { class: 'ct-account__hint' }, 'New accounts start with a small weight.'),
+            ),
             h('li', null, h('a', { class: 'ct-link', href: links.privacy }, 'Privacy')),
           ),
           h('button', { class: 'ct-button ct-button--block', type: 'button', onclick: prevent(on.signOut) }, 'Sign out'),
@@ -134,30 +138,9 @@ export function renderView(view: View, on: Handlers, links: Links): HTMLElement 
         h(
           'main',
           { class: 'ct-result' },
-          h(
-            'section',
-            { class: 'ct-group' },
-            view.votes.votes.length
-              ? h(
-                  'ol',
-                  { class: 'ct-history', 'aria-label': 'Your votes, newest first' },
-                  ...view.votes.votes.map((v) => {
-                    const d = day(v.cast_at);
-                    return h(
-                      'li',
-                      { class: 'ct-history__item' },
-                      h('time', { class: 'ct-history__date', datetime: d.iso }, d.text),
-                      h(
-                        'div',
-                        null,
-                        h('p', { class: 'ct-status' }, icon(v.vote === 'real' ? 'check_circle' : 'cancel'), h('span', null, h('span', { class: 'ct-status__key' }, v.vote === 'real' ? 'Real' : 'Fake'))),
-                        h('p', { class: 'ct-history__cause' }, v.author_handle ? `@${v.author_handle}: ${v.text}` : v.text),
-                      ),
-                    );
-                  }),
-                )
-              : h('p', { class: 'ct-intro' }, 'You haven\u2019t voted yet.'),
-          ),
+          h('p', { class: 'ct-intro' }, view.votes.votes.length ? 'Posts you voted on, newest first.' : 'You haven’t voted yet.'),
+          view.votes.votes.length > 0 && voteRows(view.votes.votes, on.openPost),
+          view.votes.votes.length > 0 && h('p', { class: 'ct-quiet-line' }, 'Only you see this list.'),
         ),
       );
   }

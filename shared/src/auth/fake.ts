@@ -41,6 +41,18 @@ export function fakeAuth(options: FakeOptions = {}): AuthPort & { options: FakeO
       return set({ uid: 'sample-email', email, emailVerified: true, provider: 'password' })!;
     },
     async resendVerification() {},
+    async sendPasswordReset() {},
+    async checkResetLink(code) {
+      if (code !== 'sample-reset-code') throw new AuthError('link_expired');
+      return 'sample.reader@example.com';
+    },
+    async verifyEmail(code) {
+      if (code !== 'sample-verify-code') throw new AuthError('link_expired');
+    },
+    async confirmPasswordReset(code, password) {
+      if (code !== 'sample-reset-code') throw new AuthError('link_expired');
+      if (password.length < 8) throw new AuthError('weak_password');
+    },
     async reload() {
       if (user && opts.verifyOnReload) set({ ...user, emailVerified: true });
       return user;

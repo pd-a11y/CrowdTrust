@@ -21,6 +21,10 @@ export interface FirebaseAuthModule {
   sendEmailVerification(user: FbUser): Promise<void>;
   reload(user: FbUser): Promise<void>;
   signOut(auth: FbAuth): Promise<void>;
+  sendPasswordResetEmail(auth: FbAuth, email: string): Promise<void>;
+  verifyPasswordResetCode(auth: FbAuth, code: string): Promise<string>;
+  confirmPasswordReset(auth: FbAuth, code: string, password: string): Promise<void>;
+  applyActionCode(auth: FbAuth, code: string): Promise<void>;
 }
 
 const CODES: Record<string, AuthErrorCode> = {
@@ -33,6 +37,8 @@ const CODES: Record<string, AuthErrorCode> = {
   'auth/invalid-credential': 'wrong_password',
   'auth/wrong-password': 'wrong_password',
   'auth/user-not-found': 'wrong_password',
+  'auth/expired-action-code': 'link_expired',
+  'auth/invalid-action-code': 'link_expired',
 };
 
 export function authError(e: unknown): AuthError {
@@ -76,5 +82,9 @@ export function firebaseAuthPort(fb: FirebaseAuthModule, auth: FbAuth, google: (
         return toUser(auth.currentUser);
       }),
     signOut: () => guard(() => fb.signOut(auth)),
+    sendPasswordReset: (email) => guard(() => fb.sendPasswordResetEmail(auth, email)),
+    checkResetLink: (code) => guard(() => fb.verifyPasswordResetCode(auth, code)),
+    confirmPasswordReset: (code, password) => guard(() => fb.confirmPasswordReset(auth, code, password)),
+    verifyEmail: (code) => guard(() => fb.applyActionCode(auth, code)),
   };
 }

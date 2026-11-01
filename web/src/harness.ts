@@ -17,7 +17,8 @@ if (view) {
   window.CT.glide(document.querySelector('.ct-strip'));
   if (params.has('live')) window.CT.progress(document.querySelector('.ct-progress'), { elapsed: 0 });
   if (withSheet) {
-    const dialog = openSheet(panel, renderSheet(withSheet.sheet, sheetOn, links.privacy), () => dialog.close());
+    if (withSheet.menu) panel.querySelector('[aria-label="Menu"]')?.setAttribute('aria-expanded', 'true');
+    const dialog = openSheet(panel, renderSheet(withSheet.sheet, sheetOn, links), () => dialog.close());
     const password = dialog.querySelector<HTMLInputElement>('#password');
     if (password) password.value = 'samplepassword';
   }

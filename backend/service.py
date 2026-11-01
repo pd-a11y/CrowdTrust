@@ -384,6 +384,8 @@ class Service:
                         "cast_at": own.cast_at,
                         "author_handle": record.post["author_handle"],
                         "text": record.post["text"],
+                        "trust_index": record.score["trust_index"],
+                        "band": record.score["band"],
                     }
                 )
         return {"votes": sorted(votes, key=lambda v: v["cast_at"], reverse=True)}

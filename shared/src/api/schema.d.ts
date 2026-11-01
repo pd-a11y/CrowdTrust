@@ -560,6 +560,10 @@ export interface components {
             author_handle: string | null;
             /** @description The post text, so the list can show which post the vote was for. */
             text: string;
+            /** @description The post's Trust Index now, which may differ from when the user voted. */
+            trust_index: components["schemas"]["Score100"];
+            /** @enum {string} */
+            band: "fake" | "uncertain" | "real";
             /** @enum {string} */
             vote: "real" | "fake";
             /** Format: date-time */

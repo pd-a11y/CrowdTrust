@@ -287,8 +287,13 @@ export const user = (provider: 'password' | 'google' = 'password'): User => ({
   created_at: '2026-10-13T12:00:00Z',
 });
 
+/** Your votes on 14 Oct (19c, 26): newest first, with each post's Trust Index now. */
 export const myVotes = (): VoteList => ({
-  votes: [{ post_id: ids.b, vote: 'real', cast_at: '2026-10-13T12:05:00Z', author_handle: 'sample_city_news', text: BUSES }],
+  votes: [
+    { post_id: 'x:1845000000000000004', vote: 'real', cast_at: '2026-10-14T12:10:00Z', author_handle: 'sample_weather_desk', text: 'Heavy rain will close the river path for three days from Friday, the city says.', trust_index: 44, band: 'uncertain' },
+    { post_id: 'x:1845000000000000005', vote: 'fake', cast_at: '2026-10-14T12:05:00Z', author_handle: 'sample_transit_watch', text: 'The new tram line opens to passengers on 1 December, a month early.', trust_index: 62, band: 'uncertain' },
+    { post_id: ids.b, vote: 'real', cast_at: '2026-10-13T12:05:00Z', author_handle: 'sample_city_news', text: BUSES, trust_index: 10, band: 'fake' },
+  ],
 });
 
 /** Needs votes (24), fewest votes first. */

@@ -92,9 +92,8 @@ def test_votes_are_limited_to_10_a_minute(client):
 def test_deleting_the_account_keeps_its_votes_anonymously(client, verifier):
     post_id = checked(client)
     client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
-    assert (
-        client.get("/me/votes", headers=auth("tok-alice")).json()["votes"][0]["post_id"] == post_id
-    )
+    row = client.get("/me/votes", headers=auth("tok-alice")).json()["votes"][0]
+    assert (row["post_id"], row["trust_index"], row["band"]) == (post_id, 50, "uncertain")
     assert client.delete("/me", headers=auth("tok-alice")).status_code == 204
     assert verifier.deleted == ["alice"]
     bob = client.post(

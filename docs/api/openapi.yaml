@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.1.0
+  version: 1.2.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: eight public paths for the Chrome extension and the web version, which both use this one
@@ -10,6 +10,7 @@ info:
     Status: agreed in milestone 002. Every API change starts in this file, then the code (NFR-MT-1).
     v1.1 (31 Oct 2026) adds what the UI package's screens show: `no_votes`, `Post.first_checked_at`,
     `HistoryEntry.recorded_at`, the post on each `VoteRecord`, and `GET /needs-votes` (FR-OP-2).
+    v1.2 (1 Nov 2026) adds the post's current `trust_index` and `band` to each `VoteRecord` (UI Pass 7.4, 19c and 26).
 
     Sources: the data contract in the UI handoff document (14 Oct 2026), the requirements in the
     Milestones 001–002 record, and decisions D1–D6 in decision record 0002.
@@ -963,7 +964,7 @@ components:
 
     VoteRecord:
       type: object
-      required: [post_id, vote, cast_at, author_handle, text]
+      required: [post_id, vote, cast_at, author_handle, text, trust_index, band]
       properties:
         post_id:
           $ref: '#/components/schemas/PostId'
@@ -973,6 +974,13 @@ components:
         text:
           type: string
           description: The post text, so the list can show which post the vote was for.
+        trust_index:
+          allOf:
+            - $ref: '#/components/schemas/Score100'
+          description: The post's Trust Index now, which may differ from when the user voted.
+        band:
+          type: string
+          enum: [fake, uncertain, real]
         vote:
           type: string
           enum: [real, fake]

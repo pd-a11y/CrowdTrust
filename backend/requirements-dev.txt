@@ -1,0 +1,4 @@
+# Backend tests: the HTTP test client and the checks against docs/api/openapi.yaml.
+httpx2==2.16.0
+jsonschema==4.26.0
+PyYAML==6.0.3

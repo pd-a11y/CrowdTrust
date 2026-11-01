@@ -1,0 +1,4 @@
+# Backend run-time dependencies (decision 0002, D1).
+fastapi==0.162.0
+uvicorn==0.54.0
+firebase-admin==7.7.0

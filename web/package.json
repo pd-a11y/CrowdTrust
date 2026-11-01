@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "vite",
     "mock": "node ../shared/mock/server.ts",
-    "lint": "tsc --noEmit && eslint . && cd .. && web/node_modules/.bin/eslint -c web/eslint.config.js shared/src shared/mock shared/vite",
+    "lint": "tsc --noEmit && eslint . && cd .. && node web/node_modules/eslint/bin/eslint.js -c web/eslint.config.js shared/src shared/mock shared/vite",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "build": "vite build && node ../shared/vite/check-dist.mjs dist",

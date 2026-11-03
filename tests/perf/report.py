@@ -275,8 +275,8 @@ def summary_markdown(runs: list[dict], startups: list[dict], env: dict, posts: l
         )
     lines += [
         "",
-        "Reference: the single run in the QTrust Baseline Reproduction Log (11 Oct 2026) "
-        "took 52.6 s for a new tweet, of which 2.3 s was model prediction.",
+        "Reference: an earlier single manual run of QTrust took 52.6 s for a new tweet, "
+        "of which 2.3 s was model prediction.",
         "",
     ]
     return "\n".join(lines)

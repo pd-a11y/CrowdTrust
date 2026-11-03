@@ -1,54 +1,8 @@
-# CrowdTrust UI, Pass 7.5
-
-Pass 7.5 is Pass 7.4 with its open items closed. Pass 7.1's look and home stay the final design.
-
-1. **Forgot password.** 14f has Forgot password under the password field. It opens 14g, Reset your password (the email,
-   then Send link), and then 14h, Check your email: “If an account uses sample.reader@example.com, a link to choose a new
-   password is on its way.”, with Back to sign in, Resend the link and Use a different email. The link in that email opens
-   28 on the website, Choose a new password; Save password gives 28b, Password saved, with Sign in. A link that has expired
-   or been used opens 28c, This link no longer works, with Get a new link.
-2. **Sign in on the website.** Sign in in the header, signed out, opens 27: the choice from 25c, as a dialog over the page.
-   Use email opens 27b, 14f's sign-in with Forgot password. Create an account and Forgot password go on with the panel's
-   sheets (14b to 14d, 14g and 14h), as dialogs.
-3. **Your votes rows are links.** Each row in 19c and 26 opens the post's result. In 19c Sample B's row opens 13, where its
-   score has changed since the reader last saw it; the results of the other two posts aren't drawn. At rest the rows look
-   as before: the whole row is the target, the post text underlines on hover, and the row takes the focus outline.
-4. **A space after the handle.** In the rows of Needs votes and Your votes (24, 19c, 26, 26b) a real space follows the
-   handle, in place of an 8 px margin, so the row reads and copies as words and the SVG keeps the handle and the text in
-   one text layer. The gap is now one word space.
-5. **The panel's paste box is named by what you see.** In 01, 20 and 20b its accessible name is its placeholder, “Paste a
-   link to a post, or the text itself” (WCAG 2.5.3), as on the website home. In 04 the visible “Paste the text instead”
-   above it is now its label element. Nothing looks different.
-6. **The gallery draws the 390 px frames at full size.** In `index.html` only the 1280 px frames are at half size.
-7. **How it works has no sideways scroll below 390 px.** The chart scales down with the page, and its hidden data table
-   sits in a hidden box, because a table can't be squeezed to 1 px. At 1280 and 390 px nothing changes.
-
-The SVG package was exported again too; its README lists the new and changed files.
-
-Heights: every Pass 7.4 screen keeps its height except 14f, whose sheet grows from 312 to 340 px with the Forgot
-password line; the score stays in view above it. The new sheets, 14g and 14h, are 260 and 278 px, shown in a 700 px
-window. The new website pages are 28 (484 / 460 px at 1280 / 390), 28b (372 / 374 px) and 28c (444 / 374 px); 27 and 27b
-are shown in a 1280 × 800 and a 390 × 844 window.
-
-Files: 7 new screens, `14g-reset-password.html`, `14h-check-email.html`, `27-sign-in.html`, `27b-sign-in-email.html`,
-`28-new-password.html`, `28b-password-saved.html`, `28c-link-expired.html`. Changed: `components.css` (two fixes marked
-Pass 7.5, and new styles at the end), `components.html` (the new parts), `index.html` (the new screens, and the 390 px
-frames at full size), `01-no-post-selected.html`, `04-couldnt-read.html`, `20-service-busy.html` and
-`20b-rate-limited.html` (the paste box’s name), `14f-sign-in-email.html` (Forgot password), `19c-your-votes.html`,
-`26-account.html` and `26b-delete-account.html` (rows that are links, and the space after the handle),
-`24-needs-votes.html` (the space), `21-home.html`, `21b-home-couldnt-read.html` and `22-result.html` (Sign in opens 27),
-and `23-how-it-works.html` (Sign in opens 27; the chart’s hidden table). Every other file is the same as in Pass 7.4.
-
-This package supersedes the screens and component cards in the CrowdTrust design system, which are still in the Pass 3 look.
+# CrowdTrust UI
 
 Plain HTML and CSS for the CrowdTrust side panel (a Chrome extension) and its companion website, with a little vanilla
-JavaScript for the marker glide and the progress bar. No framework and no build step.
-
-Pass 7.1 is the approved Pass 7 plus three fixes: the delete button in 19b is ink, the sample data follows one timeline,
-and the privacy notice (14b) and How it works list what is kept. Pass 7.3 added decision D4 (a “False” rating gives 10),
-the fuller record on Ethereum and the home field's name. Pass 7.4 filled eight design gaps: the menu, signing in with
-email, Your votes, Checked anyway, the website's message for a link it can't read, the website's account page, the
-related fact-check's link, and where How your vote is weighted leads.
+JavaScript for the marker glide and the progress bar. No framework and no build step. Everything on the screens is sample
+data.
 
 ## Start here
 
@@ -165,8 +119,8 @@ Website pages are responsive: one file each, with the wide layout from 720 px.
 | `screens/web/28c-link-expired.html` | 28c Link no longer works | The link from 14h opened after it expired or was used. | 444 / 374 |
 
 Every default panel state fits 700 px at 360 px. At 320 px, the narrowest side panel, these go over:
-07d (738 px), 08 (750 px). 08 was accepted over 700 at 320 px in Pass 6; 07d is a details page, not a default
-state. No new state goes over. In 14b at 320 px the sheet covers the number but leaves the post visible.
+07d (738 px), 08 (750 px). 08 is accepted over 700 at 320 px; 07d is a details page, not a default
+state. In 14b at 320 px the sheet covers the number but leaves the post visible.
 
 Notes on particular files:
 
@@ -228,7 +182,7 @@ where Delete account opens 26b; signed out, Sign in opens 27, then 27b.
 marks each change On chain, with View record on Sepolia Etherscan, or Pending; the details screens end “Recorded on
 Ethereum on …”; How it works explains the record.
 
-Not designed yet: the page that 14d's verification link opens; the website's own drawings of 14b to 14d, 14g and 14h,
+Not drawn: the page that 14d's verification link opens; the website's own drawings of 14b to 14d, 14g and 14h,
 which are the panel's sheets shown as dialogs; the privacy policy; and the results of the other sample posts that the
 rows of Your votes and the Vote links open.
 
@@ -237,7 +191,7 @@ rows of Your votes and the Vote links open.
 Everything on the screens is sample data and should be replaced with live data: handles, post text, dates, scores, the
 values and weights in What moved it from 50, voter shares, the fact-check publisher (Sample Fact Desk), claims and
 ratings, the email address `sample.reader@example.com`, the Sepolia Etherscan link (a made-up transaction), the chart on
-How it works (marked there as illustrative until the test results are in), the posts listed on Needs votes and the
+How it works (marked there as illustrative), the posts listed on Needs votes and the
 reader's votes in Your votes.
 
 ### One post, one timeline
@@ -278,7 +232,7 @@ Your votes (19c, 26, 26b) is seen after the fact-check. The reader signed up on 
   that number turned out true, rounded to the nearest 10 (“About half” near 50).
 - What moved it from 50: at most three rows on one zero line, 4 px per point, scaled down when a value is above 10 so the
   longest bar is 40 px. Before you vote, Voters shows only its weight level.
-- A fact-check sets the score, and a “False” rating gives 10 (decision D4); the score without it stays in the details.
+- A fact-check sets the score, and a “False” rating gives 10; the score without it stays in the details.
   Once a fact-check applies, voting is closed.
 
 ## Motion
@@ -353,91 +307,53 @@ once a second instead of every frame.
 - Website: the chart is an image with a text alternative and a visually hidden data table. Each Vote button on Needs votes
   says which post it is for.
 
-## Decisions, Passes 5 to 7.5
+## Design rules
 
-**Pass 5: one focal point**
+**One focal point**
 
 - The Trust Index number is the one focal point. Everything else is quieter.
 - A result has three groups, 24 px apart: the verdict (label, number, band, one line, the strip), why (What moved it from
   50, at most three rows on one zero line, and the links), and act (status lines and the vote, under a full-width divider).
-- Each default state fits a 700 px window at 360 px, including Chrome's header.
+- Each default state fits a 700 px window at 360 px, including Chrome's header. No page scrolls sideways, down to 320 px.
 
-**Pass 6: its own look** (the trial, approved as the baseline)
+**Look**
 
-- Cool neutrals; band colours only for the verdict; yellow only on the mark, the website hero and primary buttons.
+- Cool neutrals; band colours only for the verdict; yellow only on the mark, the website hero and primary buttons. Yellow is
+  never a destructive action: Delete account is solid ink with white text, and Cancel stays tonal.
 - Fira Sans only. The number in 500 at 56 px; quoted ratings in 700 with curly quotes.
 - Material Symbols Rounded at 20 px: filled for status, weight 500 outlines for actions.
-- 8 px corners, 4 px strip ends. Tonal vote buttons: quiet fill, no border, 40 px.
+- 8 px corners, 4 px strip ends; the band strip is 18 px. Tonal vote buttons: quiet fill, no border, 40 px.
+- Status lines in one weight: icon first, the key words in ink, the rest muted.
 - The ruler edge under the post header is the one brand device in the panel: a short tick every 8 px, a long one every
   40 px, the long ticks on the 16 px gutter. The website has no ruler.
-- Copy: sentence case, no “we”, numerals, no middle dots or spaced dashes, no chevrons or arrows on links. Labels “Trust
-  Index” and “What moved it from 50”; calibration lines under the number.
-- Settled: before voting, Voters shows only its weight level, and the small leak in the net is accepted (FR-VT-5). Only the
-  marker moves.
+- Rows that are links (the menu, Your votes) carry no underline at rest; the whole row is the target. Links in running text
+  stay underlined. A handle and the text after it are separated by a space, not a margin.
+- On the website, from 720 px, a sheet is a dialog in the middle of the window.
 - Not used: warm earthy tones, serif type, thin outline icons, caps or letter-spacing, step checklists, soft shadows,
   gradients, labels that add nothing.
 
-**Pass 7: rollout and the Ethereum record**
+**Copy**
 
-- Status lines in one weight: icon first, the key words in ink, the rest muted. The band strip is 18 px.
-- Every state rolled out: panel 01 to 20 with 14b to 14e and 19b, the details screens 07d, 11d and 16d, and website pages
-  21 to 24.
-- The record on Ethereum (Sepolia, the test network): each post's Trust Index, what changed it and when, plus a daily
-  fingerprint (hash) of the whole history. New scores and fact-check changes are recorded within about 15 minutes, votes
-  once a day. No personal data: no author handles, author records, votes or voter details.
-- Every Score history entry shows On chain with View record, or Pending. Votes appear as one entry per day, with no counts.
-  Details screens end with “Recorded on Ethereum on …” and View record. How it works explains the record.
-- The link icon only; nothing suggests the record shows a post is true.
-
-**Pass 7.1: three fixes**
-
-- 19b: Delete account is solid ink with white text; Cancel stays tonal. Yellow is never a destructive action.
-- One timeline for the city-buses post, as above, and 16d ends “Recorded on Ethereum on 13 Oct 2026.”
+- Sentence case, no “we”, numerals, no middle dots or spaced dashes, no chevrons or arrows on links. Labels “Trust Index”
+  and “What moved it from 50”; calibration lines under the number.
+- Every field is named by what you see.
+- Before voting, Voters shows only its weight level (FR-VT-5). Checked anyway is marked with one info line, not a different
+  result. A related fact-check's claim is its link. On the website a link that can't be read keeps the link in the field,
+  with the message under it.
 - The privacy notice (14b) and Your data on How it works list what is kept: the email address; the name and profile photo
-  that Google provides, for people who sign in with Google; votes; IP addresses, for 30 days, to limit abuse.
+  that Google provides, for people who sign in with Google; votes; IP addresses, for 30 days, to limit abuse. The
+  password-reset sheet doesn't say whether an account uses the email.
+- Only the marker moves.
 
-**Pass 7.3: D4, the record, the home field**
+**The record on Ethereum**
 
-- Pass 7.1's look and its home (the yellow band, the paste card, the Example result with Try this example) are the final
-  design.
-- Decision D4: a fact-check rated “False” gives a Trust Index of 10.
-- The record on Ethereum also keeps each post's machine score and its Real and Fake vote counts; votes only as totals
-  (D6, FR-HS-6, NFR-PR-6).
-- The home field's accessible name matches its placeholder (WCAG 2.5.3).
-
-**Pass 7.4: eight gaps**
-
-- The menu is a sheet of links (G18), with a Sign in sheet of its own (25c). Signing in with email has its sheet (G12).
-- Your votes is a list in the panel (G4) and on the website's account page (G8), built from the Needs votes rows.
-- Checked anyway is marked with one info line, not a different result (G17).
-- On the website a link that can't be read keeps the link in the field, with the message under it (G13).
-- A related fact-check's claim is its link, so 08 keeps its height (G7). How your vote is weighted opens How it works at
-  Three kinds of evidence.
-- On the website, from 720 px, a sheet is a dialog in the middle of the window.
-
-**Pass 7.5: the open items**
-
-- Forgot password: the link is asked for in the panel (14g, 14h) and the new password chosen on the website (28 to 28c).
-  The sheet doesn't say whether an account uses the email.
-- The website's Sign in opens the panel's sign-in sheets, as dialogs (27, 27b).
-- Rows that are links (the menu, Your votes) carry no underline at rest; the whole row is the target. Links in running
-  text stay underlined.
-- A handle and the text after it are separated by a space, not a margin.
-- Every field is named by what you see (the paste box). No page scrolls sideways, down to 320 px.
-
-## Differences from the Pass 7 renders
-
-Apart from the three fixes, the panel screens match the approved Pass 7 renders pixel for pixel at 360 px, and website text
-sits within a pixel of them. These differ on purpose:
-
-- States with a sheet are shown in a 700 px window, with the sheet at the bottom, because sheets are now fixed to the side
-  panel's viewport. Pass 7 drew them over the content only.
-- On the result page, Check another post lines up with the status text above it. It was indented 10 px.
-- Sheet text never leaves one word on its last line (19b's first paragraph), and “fact-checks” doesn't break at its hyphen.
-- 02 draws Chrome's side panel header on the panel, as the gallery does.
-- 14e2 is a whole screen. Pass 7 showed only its act group.
-- To keep 13 and 18 the only screens after a fact-check date, Sample A is now posted on 12 Oct with its recheck on 13 Oct
-  (07, 07d), Sample C is dated 13 Oct (05), and state 10 uses Sample D.
+- Sepolia, the test network, keeps each post's Trust Index, its machine score, its Real and Fake vote counts as totals,
+  what changed the score and when, plus a daily fingerprint (hash) of the whole history. New scores and fact-check
+  changes are recorded within about 15 minutes, votes once a day. No personal data: no author handles, author records,
+  votes or voter details.
+- Every Score history entry shows On chain with View record, or Pending. Votes appear as one entry per day, with no
+  counts. Details screens end with “Recorded on Ethereum on …” and View record. How it works explains the record.
+- The link icon only; nothing suggests the record shows a post is true.
 
 ## Assets and licences
 
@@ -445,26 +361,7 @@ sits within a pixel of them. These differ on purpose:
   @fontsource/fira-sans 5.3.0: latin and latin-ext subsets, weights 400, 500 and 700.
 - Material Symbols Rounded, Apache License 2.0 (`licenses/MaterialSymbols-Apache-2.0.txt`). The names, forms and uses are
   listed in `assets/icons/material-symbols-used.md`. The SVGs were drawn from the variable font at weight 500, grade 0,
-  optical size 24 (the font's own SVG downloads are drawn at optical size 48 and look thin at 20 px). Passes 7.4 and 7.5
-  use no new icons.
+  optical size 24 (the font's own SVG downloads are drawn at optical size 48 and look thin at 20 px).
 - Logo: `crowdtrust-mark.svg` (the mark in ink), `crowdtrust-app-icon.svg` (the mark on the yellow tile),
   `crowdtrust-app-icon-16.svg` (a simpler drawing for 16 px and below) and `crowdtrust-lockup.svg` (app icon and wordmark;
   the wordmark is outlined from Fira Sans Bold, so it needs no font).
-
-## How it was checked
-
-- Every screen rendered in Chromium: panel states at 360 and 320 px, website pages at 1280 and 390 px. Checked for height,
-  sideways overflow, cut-off text, fonts loaded, console errors and failed requests. None found.
-- The Do not use list swept on every screen, along with yellow outside its three uses and “we” in copy. Nothing found.
-- Text contrast measured on every text run, and the accessibility basics above checked on every screen and on
-  `components.html` and `index.html`.
-- The new and changed screens were also checked for focus order, each dialog named and modal, the paste box's name, the
-  Your votes row links (a click anywhere on a row opens it), one `main` per page and the copy rules. Every website page,
-  at 1280, 390, 360 and 320 px, has no sideways scroll. Every link to another screen file, and to a place in one
-  (`#evidence`), resolves. Every target under 24 px, on every screen, was put through the WCAG 2.5.8 spacing test.
-- Motion sampled with the Web Animations API, with and without reduced motion; the progress hint and Cancel checked at 3 s
-  and 20 s.
-- Each Pass 7.4 screen compared with its Pass 7.4 render: identical, apart from 14f (the Forgot password line) and the
-  rows of 19c, 24, 26 and 26b (the space after the handle). 01, 04, 20, 20b and 21 to 23 look exactly as before.
-  `components.html` and `index.html` change by the pass number and the new parts and screens, and `index.html` by its
-  390 px frames. Every new screen was looked at on its own, at 360 and 320 px, or at 1280, 390 and 360 px.

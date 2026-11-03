@@ -1,4 +1,4 @@
-/* Additions to the UI package (shared/IMPLEMENTATION_PLAN.md 4.6). */
+/* Additions to the UI package. */
 
 /* Sheets as native <dialog> opened with showModal() (package README, Accessibility). */
 dialog.ct-sheet { top: auto; width: auto; height: auto; max-width: none; margin: 0; border: 0; color: inherit; }

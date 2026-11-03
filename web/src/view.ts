@@ -1,4 +1,4 @@
-// The panel's views laid out as website pages: 22 for results, the 21 hero for the paste box (G8, G13).
+// The panel's views laid out as website pages: 22 for results, the 21 hero for the paste box.
 import type { Result } from '@shared/api/types';
 import { day } from '@shared/model/format';
 import { renderView, type Alert, type Handlers, type Links, type View } from '@shared/panel/view';

@@ -1,4 +1,4 @@
-/* CrowdTrust motion, Pass 7.1: the marker glide and the progress bar. Vanilla JavaScript, no dependencies.
+/* CrowdTrust motion: the marker glide and the progress bar. Vanilla JavaScript, no dependencies.
  *
  *   CT.glide(stripElement)            Glide the marker from 50 to the score: one small overshoot, 600 ms.
  *                                     Runs on page load for every .ct-strip[data-ct-score]. Call it again after

@@ -1,20 +1,18 @@
 # QTrust baseline
 
-Milestone 001 (19 Oct – 1 Nov 2026): reproduce QTrust and record its scoring time and accuracy, as the reference that CrowdTrust is compared with.
+QTrust reproduced, with repeatable measurements of its scoring time and accuracy: the reference that CrowdTrust is compared with.
 
-The QTrust Baseline Reproduction Log (11 Oct 2026) showed QTrust running end to end and timed one new tweet at 52.6 s, of which 2.3 s was model prediction. This milestone turns that single run into repeatable measurements.
+| Measurement | What | How |
+|---|---|---|
+| T1 | Time per request: cold, warm and vote, 3 repeats per post | `tests/perf/run_all.ps1` |
+| T2 | Where a cold check spends its time | same run, `cold_breakdown.png` |
+| T3 | Cold-check time against stored tweets (10–400) | same run, `db_size_sweep.png` |
+| T4 | Back-end start-up time and memory | same run |
+| A1 | Accuracy on QTrust's own random split (reported: 98.28%) | `ml/eval/qtrust_accuracy.py` |
+| A2 | Accuracy on claims unseen in training (retrained on a claim-grouped split) | `ml/` (no result yet) |
+| A3 | Accuracy on tweets that disagree with their claim | part of A1 |
 
-| Step | What | How | Status |
-|---|---|---|---|
-| T1 | Time per request: cold, warm and vote, 3 repeats per post | `tests/perf/run_all.ps1` | Done (15 Oct) |
-| T2 | Where a cold check spends its time | same run, `cold_breakdown.png` | Done (15 Oct) |
-| T3 | Cold-check time against stored tweets (10–400) | same run, `db_size_sweep.png` | Done (15 Oct) |
-| T4 | Back-end start-up time and memory | same run | Done (15 Oct) |
-| A1 | Accuracy on QTrust's own random split (reported: 98.28%) | `ml/eval/qtrust_accuracy.py` | Done (15 Oct) |
-| A2 | Accuracy on claims unseen in training (retrained on a claim-grouped split) | with the Machine Score Lead, after milestone 004 | To do |
-| A3 | Accuracy on tweets that disagree with their claim | part of A1 | Done (15 Oct) |
-
-Timing runs on the reference machine of the reproduction log (Windows 11, i5-12500H, 15.6 GB RAM) against a separate test Firebase project in QTrust's region (`asia-southeast1`), never the shared QTrust database.
+Timing runs on one machine (Windows 11, i5-12500H, 15.6 GB RAM; the full record is in `environment.json` next to the results) against a separate test Firebase project in QTrust's region (`asia-southeast1`), never the shared QTrust database.
 
 ## Results (15 Oct 2026)
 
@@ -34,7 +32,7 @@ The slowest runs (posts 4–6 of the third repeat) were slower in all three scen
 
 ### Where a cold check spends its time (T2)
 
-| Part | Median | Share | Reproduction log (1 run) |
+| Part | Median | Share | Earlier single run |
 |---|---|---|---|
 | Firebase database (399 reads, 3 writes, 12.2 MB) | 16.1 s | 55% | 19.9 s |
 | X oEmbed requests (7 calls) | 5.2 s | 18% | 12.0 s |
@@ -48,7 +46,7 @@ The slowest runs (posts 4–6 of the third repeat) were slower in all three scen
 
 - Model prediction is 2% of a cold check. QTrust's latency comes from how it reads data, not from the model.
 - The database time comes from whole-table reads: 399 reads for 191 stored tweets (382 in the log).
-- The reload steps total 3.7 s here against 16.0 s in the log. The log estimated that figure from gaps between console timestamps in a single first run; this harness times each function directly. Differences in the oEmbed and prediction times are within what one run on a different day can show.
+- The reload steps total 3.7 s here against 16.0 s in the earlier run, which estimated that figure from gaps between console timestamps; this harness times each function directly. Differences in the oEmbed and prediction times are within what one run on a different day can show.
 
 ### Cold check against stored tweets (T3)
 
@@ -87,5 +85,5 @@ Start-up is almost all TensorFlow and PennyLane imports.
 
 ## Observations
 
-- **L20.** With an empty tweet table QTrust's first check fails with HTTP 500, because `generate_new_tweet_db_key` returns nothing when no tweet is stored yet. The sweep therefore starts at 10 tweets.
-- **L21.** QTrust's random split puts every test claim in training as well (see A1), so the reported accuracy does not show performance on new claims.
+- With an empty tweet table QTrust's first check fails with HTTP 500, because `generate_new_tweet_db_key` returns nothing when no tweet is stored yet. The sweep therefore starts at 10 tweets.
+- QTrust's random split puts every test claim in training as well (see A1), so the reported accuracy does not show performance on new claims.

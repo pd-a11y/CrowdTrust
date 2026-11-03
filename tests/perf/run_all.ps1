@@ -8,7 +8,7 @@
   powershell -ExecutionPolicy Bypass -File tests\perf\run_all.ps1 -Repeats 1 -SweepSizes 191
 #>
 param(
-    [string]$Python = "E:\venvs\qtrust312\Scripts\python.exe",
+    [string]$Python = "python",
     [int]$Repeats = 3,
     [int[]]$SweepSizes = @(10, 100, 191, 300, 400),
     [int]$SweepPosts = 2,

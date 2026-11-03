@@ -1,4 +1,4 @@
-// Firebase Auth in the MV3 extension; Google through launchWebAuthFlow (plan 4.6).
+// Firebase Auth in the MV3 extension; Google through launchWebAuthFlow.
 import { initializeApp } from 'firebase/app';
 import * as fb from 'firebase/auth/web-extension';
 import { config } from '@shared/config';

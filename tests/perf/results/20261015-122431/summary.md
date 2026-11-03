@@ -51,4 +51,4 @@ Median of 18 cold checks; server time 29.2 s.
 |---|---|---|---|---|
 | 6 | 8.5 | 7.5 | 0.2 | 621 |
 
-Reference: the single run in the QTrust Baseline Reproduction Log (11 Oct 2026) took 52.6 s for a new tweet, of which 2.3 s was model prediction.
+Reference: an earlier single manual run of QTrust took 52.6 s for a new tweet, of which 2.3 s was model prediction.

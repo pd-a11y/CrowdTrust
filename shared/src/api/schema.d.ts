@@ -21,7 +21,7 @@ export interface paths {
          *     `override_gate: true` scores it anyway and marks the result (FR-RG-5, FR-RG-6).
          *
          *     If the server cannot read `url`, it scores `page_text` as pasted text when the extension sent
-         *     it (D3). Otherwise it answers 422 `post_unreadable`, and the web version asks the user to
+         *     it. Otherwise it answers 422 `post_unreadable`, and the web version asks the user to
          *     paste the text (FR-CL-5).
          *
          *     Limit: 30 checks per minute per IP address (FR-VT-4).
@@ -277,7 +277,7 @@ export interface components {
          *     ```
          *
          *     This plain hash is used inside CrowdTrust only. On chain, post IDs are hashed again with a
-         *     secret key (HMAC-SHA256, D6).
+         *     secret key (HMAC-SHA256).
          * @example x:1845000000000000000
          */
         PostId: string;
@@ -291,7 +291,7 @@ export interface components {
             url?: string;
             /** @description Pasted post text, up to 5,000 characters. It gets no source score (FR-RG-2). */
             text?: string;
-            /** @description Extension only. The text the page shows, used only when the server cannot read `url`; it is then scored as pasted text (FR-CL-5, D3). */
+            /** @description Extension only. The text the page shows, used only when the server cannot read `url`; it is then scored as pasted text (FR-CL-5). */
             page_text?: string;
             /**
              * @description True when the user chose "Check anyway" after "No checkable claim" (FR-RG-5).
@@ -420,7 +420,7 @@ export interface components {
         /** @description Published fact-checks from the Google Fact Check Tools API (FR-FC-1). */
         FactCheck: {
             found: boolean;
-            /** @description True when the verdict sets the Trust Index; the post supports the checked claim (FR-FC-2) and the rating is in the decision 0002 table (FR-FC-3). */
+            /** @description True when the verdict sets the Trust Index; the post supports the checked claim (FR-FC-2) and the rating is in the rating table (FR-FC-3). */
             applies: boolean;
             /**
              * @description How the post relates to the checked claim.
@@ -432,7 +432,8 @@ export interface components {
             /** @description The fact-checker's rating, word for word. */
             rating_text: string | null;
             /**
-             * @description The rating mapped through the decision 0002 table (D4). Null when the rating is not in the table.
+             * @description The rating mapped through the rating table: a keyword table that maps each rating wording to 10, 25, 50, 75 or 90,
+             *     for example False 10, Mostly false 25 and True 90. Null when the rating is not in the table; the post then keeps its own score.
              * @enum {integer|null}
              */
             mapped_score: 10 | 25 | 50 | 75 | 90 | null;
@@ -503,7 +504,7 @@ export interface components {
             /** @enum {string} */
             cause: "first_check" | "fact_check" | "votes";
             /**
-             * @description Whether the entry is recorded on Sepolia yet (FR-HS-8). First scores and fact-check changes go in about every 15 minutes; vote changes once a day (D6).
+             * @description Whether the entry is recorded on Sepolia yet (FR-HS-8). First scores and fact-check changes go in about every 15 minutes; vote changes once a day.
              * @enum {string}
              */
             chain_status: "pending" | "on_chain";

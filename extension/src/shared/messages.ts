@@ -1,6 +1,6 @@
 import type { Band } from '@shared/api/types';
 
-/** What the content script read from the post (display only; the server reads the post itself, D3). */
+/** What the content script read from the post (display only; the server reads the post itself). */
 export interface PagePost {
   url: string;
   page_text: string | null;

@@ -1,6 +1,6 @@
 # tests/perf — timing harness
 
-Times QTrust (and later CrowdTrust) on the same machine with the same posts, as objective O3 requires. Milestone 001 uses it to measure QTrust's baseline: where its 50 seconds per tweet go.
+Times QTrust on one machine with a fixed list of posts, so that CrowdTrust can be measured the same way. The results are the baseline in `docs/baseline/README.md`: where QTrust's time per tweet goes.
 
 QTrust's code runs unchanged. `qtrust_server.py` connects it to a **separate test Firebase project** and wraps its HTTP calls, database calls, model steps and functions with timers. The shared QTrust database is never used: every script refuses a database that `seed_db.py` did not prepare.
 
@@ -16,7 +16,7 @@ QTrust's code runs unchanged. `qtrust_server.py` connects it to a **separate tes
 
 ## One-time setup
 
-1. **Test Firebase project.** In the Firebase console create a new project (for example `crowdtrust-baseline`), add a Realtime Database in Singapore (`asia-southeast1`, the same region as QTrust's) in locked mode, and download a service-account key (Project settings → Service accounts → Generate new private key). Save the key **outside** the repository, for example `E:\secrets\crowdtrust-baseline.json`.
+1. **Test Firebase project.** In the Firebase console create a new project (for example `crowdtrust-baseline`), add a Realtime Database in Singapore (`asia-southeast1`, the same region as QTrust's) in locked mode, and download a service-account key (Project settings → Service accounts → Generate new private key). Save the key **outside** the repository, for example in a `secrets` folder next to it.
 2. **`.env`.** Copy `.env.example` to `.env` in the repository root and fill in `QTRUST_PROJECT_ID`, `QTRUST_DATABASE_URL` and `QTRUST_CREDENTIALS` (the key's path).
 3. **Model and data.** Copy the four `quantum_*.h5` files, `tokenizer.json` and `Truth_Seeker_DS_With_TimeStamps.csv` from the original QTrust folder into `baseline/qtrust/extension/`. Git ignores them there. In PowerShell, from the repository root:
 
@@ -24,7 +24,7 @@ QTrust's code runs unchanged. `qtrust_server.py` connects it to a **separate tes
    $src = "<the original QTrust extension folder>"
    Copy-Item "$src\quantum_*.h5", "$src\tokenizer.json", "$src\Truth_Seeker_DS_With_TimeStamps.csv" baseline\qtrust\extension\
    ```
-4. **Python.** Use QTrust's environment (`E:\venvs\qtrust312`, set up as in the QTrust Baseline Reproduction Log). Nothing else needs installing.
+4. **Python.** Use the Python 3.12 environment QTrust runs in (TensorFlow, PennyLane, Flask, firebase-admin; `environment.json` in a results folder lists the versions). `run_all.ps1` uses the `python` on the path; pass another interpreter with `-Python <path>`. Nothing else needs installing.
 
 ## Run
 

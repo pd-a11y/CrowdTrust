@@ -1,6 +1,6 @@
 ## What and why
 
-<!-- One or two sentences. Link the feature (F1–F14), issue or milestone. -->
+<!-- One or two sentences. Link the issue or the feature (F1–F14). -->
 
 ## How I tested it
 

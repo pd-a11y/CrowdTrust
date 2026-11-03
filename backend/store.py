@@ -1,4 +1,4 @@
-"""Posts, votes, users and checks. In memory for now; Firestore (D5) keeps these methods."""
+"""Posts, votes, users and checks, in memory. A persistent store implements the same methods."""
 
 import threading
 from contextlib import contextmanager
@@ -45,7 +45,7 @@ class MemoryStore:
 
     @contextmanager
     def transaction(self):
-        """A vote, its new score and the day's history entry save together (D5)."""
+        """A vote, its new score and the day's history entry save together."""
         with self._lock:
             yield self
 

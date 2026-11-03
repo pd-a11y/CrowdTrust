@@ -15,7 +15,7 @@ class Settings:
     )
     allowed_origins: list[str] = field(default_factory=lambda: _list("CROWDTRUST_ALLOWED_ORIGINS"))
     model_version: str = "stub-0"
-    # FR-VT-3: a new account's vote weighs at most this much, for this many days. To be tuned (F12).
+    # FR-VT-3: a new account's vote weighs at most this much, for this many days.
     new_account_cap: float = 0.2
     new_account_days: int = 7
     recheck_days: int = 30

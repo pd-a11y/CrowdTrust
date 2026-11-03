@@ -7,13 +7,7 @@ info:
     API v1: eight public paths for the Chrome extension and the web version, which both use this one
     API (FR-CL-4), and three internal routes that only Cloud Scheduler calls.
 
-    Status: agreed in milestone 002. Every API change starts in this file, then the code (NFR-MT-1).
-    v1.1 (31 Oct 2026) adds what the UI package's screens show: `no_votes`, `Post.first_checked_at`,
-    `HistoryEntry.recorded_at`, the post on each `VoteRecord`, and `GET /needs-votes` (FR-OP-2).
-    v1.2 (1 Nov 2026) adds the post's current `trust_index` and `band` to each `VoteRecord` (UI Pass 7.4, 19c and 26).
-
-    Sources: the data contract in the UI handoff document (14 Oct 2026), the requirements in the
-    Milestones 001–002 record, and decisions D1–D6 in decision record 0002.
+    This file is the contract. Every API change starts here, then the code (NFR-MT-1).
 
     Conventions
     - The backend computes bands, thresholds and reasons. Clients only display them.
@@ -27,7 +21,7 @@ info:
     - Scores are integers from 0 to 100. Times are UTC in ISO 8601.
 servers:
   - url: http://localhost:8000
-    description: Local development. The Cloud Run URL is added in milestone 010.
+    description: Local development.
 tags:
   - name: checks
     description: Check a post.
@@ -38,7 +32,7 @@ tags:
   - name: account
     description: The signed-in user's account, votes and deletion.
   - name: internal
-    description: Called only by Cloud Scheduler, never by the clients. Skeletons for now; the Extension and Backend Lead fills in the details before milestone 009.
+    description: Called only by Cloud Scheduler, never by the clients.
 
 paths:
   /checks:
@@ -53,7 +47,7 @@ paths:
         `override_gate: true` scores it anyway and marks the result (FR-RG-5, FR-RG-6).
 
         If the server cannot read `url`, it scores `page_text` as pasted text when the extension sent
-        it (D3). Otherwise it answers 422 `post_unreadable`, and the web version asks the user to
+        it. Otherwise it answers 422 `post_unreadable`, and the web version asks the user to
         paste the text (FR-CL-5).
 
         Limit: 30 checks per minute per IP address (FR-VT-4).
@@ -494,7 +488,7 @@ components:
         ```
 
         This plain hash is used inside CrowdTrust only. On chain, post IDs are hashed again with a
-        secret key (HMAC-SHA256, D6).
+        secret key (HMAC-SHA256).
       pattern: '^(x:[0-9]+|text:[0-9a-f]{64})$'
       examples: ['x:1845000000000000000']
 
@@ -520,7 +514,7 @@ components:
           type: string
           minLength: 1
           maxLength: 5000
-          description: Extension only. The text the page shows, used only when the server cannot read `url`; it is then scored as pasted text (FR-CL-5, D3).
+          description: Extension only. The text the page shows, used only when the server cannot read `url`; it is then scored as pasted text (FR-CL-5).
         override_gate:
           type: boolean
           default: false
@@ -771,7 +765,7 @@ components:
           type: boolean
         applies:
           type: boolean
-          description: True when the verdict sets the Trust Index; the post supports the checked claim (FR-FC-2) and the rating is in the decision 0002 table (FR-FC-3).
+          description: True when the verdict sets the Trust Index; the post supports the checked claim (FR-FC-2) and the rating is in the rating table (FR-FC-3).
         stance:
           type: [string, 'null']
           enum: [supports, refutes, unclear, null]
@@ -786,7 +780,9 @@ components:
         mapped_score:
           type: [integer, 'null']
           enum: [10, 25, 50, 75, 90, null]
-          description: The rating mapped through the decision 0002 table (D4). Null when the rating is not in the table.
+          description: |-
+            The rating mapped through the rating table: a keyword table that maps each rating wording to 10, 25, 50, 75 or 90,
+            for example False 10, Mostly false 25 and True 90. Null when the rating is not in the table; the post then keeps its own score.
         publisher_name:
           type: [string, 'null']
         publisher_site:
@@ -885,7 +881,7 @@ components:
         chain_status:
           type: string
           enum: [pending, on_chain]
-          description: Whether the entry is recorded on Sepolia yet (FR-HS-8). First scores and fact-check changes go in about every 15 minutes; vote changes once a day (D6).
+          description: Whether the entry is recorded on Sepolia yet (FR-HS-8). First scores and fact-check changes go in about every 15 minutes; vote changes once a day.
         recorded_at:
           type: [string, 'null']
           format: date-time

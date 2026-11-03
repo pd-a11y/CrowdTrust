@@ -1,4 +1,4 @@
-"""The steps of a new check. Each module's lead replaces its stub (README: How a check works)."""
+"""The steps of a new check. Each step has a stub that a module replaces with its own class."""
 
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -55,7 +55,7 @@ class MachineScorer(Protocol):
 
 
 class StubReader:
-    """F3, factcheck/: oEmbed (D3). Until then every link is unreadable, so page_text is used."""
+    """F3, factcheck/: reading an X post. The stub finds no link readable, so page_text is used."""
 
     def read(self, url: str) -> ReadPost:
         raise Unreadable("private")

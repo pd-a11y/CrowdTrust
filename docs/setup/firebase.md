@@ -1,12 +1,12 @@
 # Real Firebase sign-in for the extension and the website
 
-The front end signs in with Firebase Authentication (C-7): email and password in both, Google through `chrome.identity.launchWebAuthFlow` in the extension and a popup on the website (plan 4.6). Tests and the mock use a fake sign-in. This page connects a real Firebase project.
+The front end signs in with Firebase Authentication (C-7): email and password in both, Google through `chrome.identity.launchWebAuthFlow` in the extension and a popup on the website. Tests and the mock use a fake sign-in. This page connects a real Firebase project.
 
 Do these steps once per Firebase project. Every value goes into your local `.env` (copied from `.env.example`), never into the repository or a chat.
 
 ## 1. Firebase project and web app
 
-Use the project the backend runs in (decision 0002, D2 and D5: asia-southeast1).
+Use the Firebase project the backend runs in.
 
 1. Firebase console → Project settings → General → Your apps → Add app → Web. No hosting needed.
 2. Copy four values from the config it shows into `.env`:

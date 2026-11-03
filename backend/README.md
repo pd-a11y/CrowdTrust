@@ -1,26 +1,24 @@
 # backend/ — Hosted scoring API, protected voting, score history (F8, F10, F11)
 
-Owner: Extension and Backend Lead. Milestone 009 (2 Nov – 13 Dec 2026).
+FastAPI, serving the public paths of `docs/api/openapi.yaml`. The contract comes first: a test fails if a route is added, removed or renamed without the spec, and every response in the tests is validated against its schema.
 
-FastAPI (decision 0002, D1), serving the public paths of `docs/api/openapi.yaml` v1.1. The contract comes first: a test fails if a route is added, removed or renamed without the spec, and every response in the tests is validated against its schema.
+## What runs
 
-## Status
+- Public API: checks, posts, history, votes, account and needs votes. Data is kept in memory; `store.MemoryStore` defines the methods a persistent store implements.
+- Every vote and account call verifies a Firebase ID token (FR-VT-1, NFR-SC-1). No key file: only `FIREBASE_PROJECT_ID` is needed.
+- The crowd's numbers are hidden on the server until the user votes or voting closes (FR-VT-5).
+- One vote per post, a weight cap for new accounts and rate limits (FR-VT-2, -3, -4). The limits are per instance.
+- Votes are blended into the Trust Index with `crowd.blend` (F6).
 
-| Part | State |
+The other steps of a check are stubs in `pipeline.py`, each replaced by passing a class to `Pipeline(...)` in `main.create_app`:
+
+| Step | Stub behaviour |
 |---|---|
-| Public API: checks, posts, history, votes, account, needs votes | Done; data kept in memory |
-| Firebase ID token check on every vote and account call (FR-VT-1, NFR-SC-1) | Done; no key file, only `FIREBASE_PROJECT_ID` |
-| Crowd numbers hidden until the user votes or voting closes (FR-VT-5) | Done, on the server |
-| One vote per post, new-account cap, rate limits (FR-VT-2, -3, -4) | Done; limits are per instance |
-| Blending votes into the Trust Index (F6) | Uses `crowd.blend` |
-| Firestore (D5) | Next: same methods as `store.MemoryStore` |
-| Reading X posts with oEmbed (F3, D3) | Stub: every link is unreadable, so the extension's `page_text` is used |
-| Relevance gate and fact-check lookup (F4) | Stubs: every post passes, no fact-check found |
-| Machine score (F5) | Stub: M = 50 for every post |
-| Internal routes (`/internal/*`), Sepolia batches (D6) | Not started |
-| Deployment to Cloud Run (D2) | Not started; needs the billing account |
+| Reading X posts (F3) | Every link is unreadable, so the extension's `page_text` is used |
+| Relevance gate and fact-check lookup (F4) | Every post passes; no fact-check is found |
+| Machine score (F5) | M = 50 for every post |
 
-The stubs are in `pipeline.py`. Each lead replaces one by passing their class to `Pipeline(...)` in `main.create_app`.
+The internal routes (`/internal/*`) are in the contract but not implemented here.
 
 ## Run it
 
@@ -64,8 +62,10 @@ Checking works without signing in. Voting needs a real Firebase account, because
 | `auth.py` | Firebase ID token check and account deletion |
 | `ids.py` | Post IDs: `x:<status id>` and `text:<SHA-256>` |
 | `ratelimit.py` | 30 checks a minute per IP; 10 votes a minute and 100 a day per account |
+| `settings.py` | Values read from the environment, and the constants below |
 
-## Open values
+## Constants
 
-- New-account cap: a vote weighs at most 0.2 for the first 7 days (`settings.py`). The crowd simulator (F12) will tune it.
+- New-account cap: a vote weighs at most 0.2 for the first 7 days.
+- Fact-checks are looked up daily for 30 days after a post's first check.
 - History: changes from votes are one entry per post per day (FR-HS-2).

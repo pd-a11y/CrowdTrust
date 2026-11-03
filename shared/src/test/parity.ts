@@ -1,4 +1,4 @@
-// Compares rendered markup with a package screen, after the documented fixes (plan 3.2, 3.3).
+// Compares rendered markup with a package screen, after the documented fixes.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -9,7 +9,7 @@ export function screen(path: string): Document {
   return new DOMParser().parseFromString(readFileSync(file, 'utf8'), 'text/html');
 }
 
-/** The package's known gaps, fixed as the plan says. */
+/** Markup the app changes on purpose: landmarks, native dialogs and demo-only attributes. */
 export function applyFixes(doc: Document): Document {
   doc.querySelectorAll('.ct-appbar ~ header.ct-post').forEach((el) => rename(el, 'section'));
   doc.querySelectorAll('aside.ct-factcheck--related').forEach((el) => rename(el, 'div').setAttribute('role', 'group'));

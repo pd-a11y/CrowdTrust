@@ -1,4 +1,4 @@
-"""Firebase ID tokens (FR-VT-1, NFR-SC-1). No key file: verifying needs only the project ID (D2)."""
+"""Firebase ID tokens (FR-VT-1, NFR-SC-1). No key file: verifying needs only the project ID."""
 
 from dataclasses import dataclass
 from typing import Protocol

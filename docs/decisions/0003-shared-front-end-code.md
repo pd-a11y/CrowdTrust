@@ -18,7 +18,7 @@ The extension and the website show the same result panel, call the same API and 
 
 ## Decision
 
-A. `shared/` holds the UI package (`shared/ui/`, Pass 7.3), the result panel, the API client, the sign-in flow and the mock API. It has no `package.json` and no dependencies; anything that needs a package, such as the Firebase adapter, stays in the app that uses it.
+A. `shared/` holds the UI package (`shared/ui/`), the result panel, the API client, the sign-in flow and the mock API. It has no `package.json` and no dependencies; anything that needs a package, such as the Firebase adapter, stays in the app that uses it.
 
 ## Consequences
 

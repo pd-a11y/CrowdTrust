@@ -1,4 +1,4 @@
-"""In-memory sliding-window limits (FR-VT-4). Per instance; shared limits come with Firestore."""
+"""In-memory sliding-window limits (FR-VT-4), per instance."""
 
 import threading
 import time

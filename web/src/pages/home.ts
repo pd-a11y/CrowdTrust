@@ -31,7 +31,7 @@ document.querySelector('form.ct-hero__card')?.addEventListener('submit', (e) => 
   location.assign('result.html');
 });
 
-/** G14: the example is a live post, hidden when it can't be read. */
+/** The example is a live post, hidden when it can't be read. */
 async function example() {
   if (!config.examplePostId) return;
   const result = await api.getPost(config.examplePostId).catch(() => null);

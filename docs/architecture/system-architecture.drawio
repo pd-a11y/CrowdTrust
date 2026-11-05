@@ -91,7 +91,7 @@
         <mxCell id="offline" parent="1" style="swimlane;startSize=30;html=1;whiteSpace=wrap;rounded=1;arcSize=2;fillColor=#e1d5e7;swimlaneFillColor=#e1d5e7;strokeColor=#9673a6;fontStyle=1;fontSize=12;align=left;spacingLeft=10;" value="Offline and CI (not part of the running service)" vertex="1">
           <mxGeometry height="170" width="1410" x="20" y="900" as="geometry" />
         </mxCell>
-        <mxCell id="github" parent="offline" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;arcSize=8;fontSize=11;verticalAlign=middle;" value="&lt;b&gt;GitHub: kong-pd/CrowdTrust&lt;/b&gt;&lt;br&gt;pull request + 1 approval to main&lt;br&gt;CI: secrets · hygiene · python · node" vertex="1">
+        <mxCell id="github" parent="offline" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;arcSize=8;fontSize=11;verticalAlign=middle;" value="&lt;b&gt;GitHub: pd-a11y/CrowdTrust&lt;/b&gt;&lt;br&gt;pull request + 1 approval to main&lt;br&gt;CI: secrets · hygiene · python · node" vertex="1">
           <mxGeometry height="110" width="300" x="20" y="40" as="geometry" />
         </mxCell>
         <mxCell id="deploy" parent="offline" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;arcSize=8;fontSize=11;verticalAlign=middle;" value="&lt;b&gt;GitHub Actions deploy&lt;/b&gt;&lt;br&gt;build image → Artifact Registry → Cloud Run" vertex="1">

@@ -8,10 +8,10 @@
 # /crowd/       @crowd-and-reputation-lead
 # /tests/       @coordinator-and-test-lead
 
-/extension/     @kong-pd
-/web/           @kong-pd
-/backend/       @kong-pd
-/baseline/      @kong-pd
-/docs/api/      @kong-pd
-/tests/perf/    @kong-pd
-/.github/       @kong-pd
+/extension/     @pd-a11y
+/web/           @pd-a11y
+/backend/       @pd-a11y
+/baseline/      @pd-a11y
+/docs/api/      @pd-a11y
+/tests/perf/    @pd-a11y
+/.github/       @pd-a11y

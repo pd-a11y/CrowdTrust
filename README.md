@@ -53,7 +53,7 @@ Unit tests live inside each module. `tests/` holds the tests that cross module b
 You need Git, Python 3.12 and Node.js 22 (LTS).
 
 ```bash
-git clone https://github.com/kong-pd/CrowdTrust.git
+git clone https://github.com/pd-a11y/CrowdTrust.git
 cd CrowdTrust
 python -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\Activate.ps1

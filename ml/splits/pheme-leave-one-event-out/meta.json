@@ -1,0 +1,116 @@
+{
+  "source": "PHEME dataset for Rumour Detection and Veracity Classification",
+  "doi": "10.6084/m9.figshare.6392078.v1",
+  "unit": "rumour thread; id is the source tweet id (the thread folder name)",
+  "label_rule": "dataset authors' convert_veracity_annotations.py; only true and false used",
+  "method": "leave-one-event-out: test is one whole event, train is all other events",
+  "id_files": "threads.csv lists usable threads; test_ids_<event>.txt is a fold's test",
+  "min_class_threads_for_reportable": 30,
+  "n_events": 9,
+  "n_usable_threads": 1705,
+  "n_unverified_excluded": 697,
+  "n_unlabelled_excluded": 0,
+  "n_non_rumour_threads_excluded": 4023,
+  "events": {
+    "charliehebdo": {
+      "true": 193,
+      "false": 116,
+      "unverified": 149,
+      "unlabelled": 0,
+      "non_rumour_threads": 1621,
+      "n_test": 309,
+      "n_train": 1396,
+      "reportable": true,
+      "test_file": "test_ids_charliehebdo.txt"
+    },
+    "ebola-essien": {
+      "true": 0,
+      "false": 14,
+      "unverified": 0,
+      "unlabelled": 0,
+      "non_rumour_threads": 0,
+      "n_test": 14,
+      "n_train": 1691,
+      "reportable": false,
+      "test_file": "test_ids_ebola-essien.txt"
+    },
+    "ferguson": {
+      "true": 10,
+      "false": 8,
+      "unverified": 266,
+      "unlabelled": 0,
+      "non_rumour_threads": 859,
+      "n_test": 18,
+      "n_train": 1687,
+      "reportable": false,
+      "test_file": "test_ids_ferguson.txt"
+    },
+    "germanwings-crash": {
+      "true": 94,
+      "false": 111,
+      "unverified": 33,
+      "unlabelled": 0,
+      "non_rumour_threads": 231,
+      "n_test": 205,
+      "n_train": 1500,
+      "reportable": true,
+      "test_file": "test_ids_germanwings-crash.txt"
+    },
+    "gurlitt": {
+      "true": 59,
+      "false": 0,
+      "unverified": 2,
+      "unlabelled": 0,
+      "non_rumour_threads": 77,
+      "n_test": 59,
+      "n_train": 1646,
+      "reportable": false,
+      "test_file": "test_ids_gurlitt.txt"
+    },
+    "ottawashooting": {
+      "true": 329,
+      "false": 72,
+      "unverified": 69,
+      "unlabelled": 0,
+      "non_rumour_threads": 420,
+      "n_test": 401,
+      "n_train": 1304,
+      "reportable": true,
+      "test_file": "test_ids_ottawashooting.txt"
+    },
+    "prince-toronto": {
+      "true": 0,
+      "false": 222,
+      "unverified": 7,
+      "unlabelled": 0,
+      "non_rumour_threads": 4,
+      "n_test": 222,
+      "n_train": 1483,
+      "reportable": false,
+      "test_file": "test_ids_prince-toronto.txt"
+    },
+    "putinmissing": {
+      "true": 0,
+      "false": 9,
+      "unverified": 117,
+      "unlabelled": 0,
+      "non_rumour_threads": 112,
+      "n_test": 9,
+      "n_train": 1696,
+      "reportable": false,
+      "test_file": "test_ids_putinmissing.txt"
+    },
+    "sydneysiege": {
+      "true": 382,
+      "false": 86,
+      "unverified": 54,
+      "unlabelled": 0,
+      "non_rumour_threads": 699,
+      "n_test": 468,
+      "n_train": 1237,
+      "reportable": true,
+      "test_file": "test_ids_sydneysiege.txt"
+    }
+  },
+  "shared_events_between_train_and_test": 0
+}

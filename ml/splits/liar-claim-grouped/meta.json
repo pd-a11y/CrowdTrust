@@ -1,0 +1,101 @@
+{
+  "source": "LIAR (Wang, 2017), official train/valid/test files",
+  "source_url": "https://www.cs.ucsb.edu/~william/data/liar_dataset.zip",
+  "id_definition": "first column of the TSV (statement id, for example 2635.json)",
+  "method": "official split kept; rows whose text is already in an earlier file removed",
+  "priority": "train, then valid, then test",
+  "text_normalisation": "lower-case, whitespace collapsed",
+  "labels": "six original labels kept; mapping to real or fake is done at evaluation",
+  "files": {
+    "train": {
+      "sha256": "23ef8cb7ff57b25c941100d0744039cebc595d65a67ea190f72b330a658d8c36",
+      "rows_original": 10269,
+      "rows_kept": 10269
+    },
+    "valid": {
+      "sha256": "8dd3d7ed1a11e78ed7df090c9eddb0f91147f895850c78d49dd7b4e88fd09a16",
+      "rows_original": 1284,
+      "rows_kept": 1279
+    },
+    "test": {
+      "sha256": "ee41e2c741e0019216952625145af8c4aa8c8d3057ec68284b134267bb845e6f",
+      "rows_original": 1283,
+      "rows_kept": 1279
+    }
+  },
+  "n_excluded": 9,
+  "excluded": [
+    {
+      "id": "4435.json",
+      "split": "valid",
+      "reason": "same statement text also in train"
+    },
+    {
+      "id": "2855.json",
+      "split": "valid",
+      "reason": "same statement text also in train"
+    },
+    {
+      "id": "5212.json",
+      "split": "valid",
+      "reason": "same statement text also in train"
+    },
+    {
+      "id": "11898.json",
+      "split": "valid",
+      "reason": "same statement text also in train"
+    },
+    {
+      "id": "6917.json",
+      "split": "valid",
+      "reason": "same statement text also in train"
+    },
+    {
+      "id": "6370.json",
+      "split": "test",
+      "reason": "same statement text also in train"
+    },
+    {
+      "id": "10917.json",
+      "split": "test",
+      "reason": "same statement text also in train"
+    },
+    {
+      "id": "1093.json",
+      "split": "test",
+      "reason": "same statement text also in train"
+    },
+    {
+      "id": "609.json",
+      "split": "test",
+      "reason": "same statement text also in train"
+    }
+  ],
+  "label_counts_kept": {
+    "train": {
+      "false": 1998,
+      "half-true": 2123,
+      "mostly-true": 1966,
+      "true": 1683,
+      "barely-true": 1657,
+      "pants-fire": 842
+    },
+    "valid": {
+      "barely-true": 237,
+      "pants-fire": 116,
+      "false": 259,
+      "half-true": 248,
+      "true": 169,
+      "mostly-true": 250
+    },
+    "test": {
+      "true": 210,
+      "false": 248,
+      "half-true": 266,
+      "pants-fire": 92,
+      "barely-true": 214,
+      "mostly-true": 249
+    }
+  },
+  "shared_statement_texts_between_splits": 0
+}

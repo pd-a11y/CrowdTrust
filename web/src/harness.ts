@@ -19,6 +19,8 @@ if (view) {
   if (withSheet) {
     if (withSheet.menu) panel.querySelector('[aria-label="Menu"]')?.setAttribute('aria-expanded', 'true');
     const dialog = openSheet(panel, renderSheet(withSheet.sheet, sheetOn, links), () => dialog.close());
+    // The screens are drawn at rest, with nothing focused; showModal() would focus the first control and show its tooltip.
+    (document.activeElement as HTMLElement | null)?.blur();
     const password = dialog.querySelector<HTMLInputElement>('#password');
     if (password) password.value = 'samplepassword';
   }

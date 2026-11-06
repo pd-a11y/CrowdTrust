@@ -23,8 +23,11 @@ interface Fixtures {
 
 export const test = base.extend<Fixtures>({
   context: async ({}, use) => {
+    // Playwright's own Chromium, headless. Where that build can't start, the installed Chrome or Edge runs the tests in a window:
+    // CT_BROWSER_CHANNEL=chrome CT_HEADED=1 npm run test:e2e (a branded browser loads extensions only when headed).
     const context = await chromium.launchPersistentContext('', {
-      channel: 'chromium',
+      channel: process.env.CT_BROWSER_CHANNEL ?? 'chromium',
+      headless: !process.env.CT_HEADED,
       reducedMotion: 'reduce',
       timezoneId: 'Asia/Kuala_Lumpur',
       args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`],

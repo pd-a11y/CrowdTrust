@@ -47,3 +47,11 @@ test('every request body matches the spec', () => {
 test('an unreadable link is a 422 with its reason', async () => {
   await expect(anon().check({ url: f.urls.unreadable })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'private' });
 });
+
+test('a link X didn’t answer for is a 422 with reason unavailable (04b, API v1.3)', async () => {
+  await expect(anon().check({ url: f.urls.unavailable })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'unavailable' });
+});
+
+test('a post with no result is a 404 (22b)', async () => {
+  await expect(anon().getPost('x:1845000000000000099')).rejects.toMatchObject({ status: 404, code: 'not_found' });
+});

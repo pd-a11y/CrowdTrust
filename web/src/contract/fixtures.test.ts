@@ -2,7 +2,21 @@
 import * as f from '../../../shared/mock/fixtures.ts';
 import { validate } from './spec';
 
-const results = { b12: f.b12(), b12in: f.b12(true), b13: f.b13(), b13Related: f.b13Related(), b14: f.b14(), a13: f.a13(), c13: f.c13(), d13: f.d13(), pasted13: f.pasted13() };
+const results = {
+  b12: f.b12(),
+  b12in: f.b12(true),
+  b12Pending: f.b12Pending(),
+  b12Unavailable: f.b12Unavailable(),
+  b13: f.b13(),
+  b13NotSearched: f.b13NotSearched(),
+  b13Related: f.b13Related(),
+  b14: f.b14(),
+  a13: f.a13(),
+  c13: f.c13(),
+  d13: f.d13(),
+  d13Split: f.d13Split(),
+  pasted13: f.pasted13(),
+};
 
 test.each(Object.entries(results))('result %s matches Result', (_, value) => {
   expect(validate('Result', value)).toEqual([]);
@@ -24,4 +38,8 @@ test('reasons add up to blended_index', () => {
     const sum = r.reasons!.items.reduce((s, i) => s + i.effect, r.reasons!.baseline);
     expect(sum).toBe(r.score!.blended_index);
   }
+});
+
+test('the article pasted in 01c is over 5,000 characters', () => {
+  expect(f.texts.article.length).toBeGreaterThan(5000);
 });

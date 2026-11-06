@@ -7,8 +7,10 @@ import * as f from './fixtures.ts';
 
 const port = Number(process.env.MOCK_PORT ?? 4010);
 
-type Scenario = 'normal' | 'busy' | 'rate_limited' | 'after_fact_check';
+/** `reasons_pending` and `not_searched` play the v1.3 states (09b, 12b); the first two reads of Sample B come back without reasons. */
+type Scenario = 'normal' | 'busy' | 'rate_limited' | 'after_fact_check' | 'reasons_pending' | 'not_searched';
 let scenario: Scenario = 'normal';
+let reads = 0;
 const votes = new Map<string, Vote>();
 const checked = new Set<string>();
 
@@ -17,8 +19,15 @@ export function textPostId(text: string): string {
   return `text:${createHash('sha256').update(t, 'utf8').digest('hex')}`;
 }
 
+function sampleB(signedIn: boolean): Result {
+  if (scenario === 'after_fact_check') return f.b14();
+  if (scenario === 'not_searched') return f.b13NotSearched(signedIn);
+  if (scenario === 'reasons_pending') return reads++ < 2 ? f.b12Pending(signedIn) : f.b12(signedIn);
+  return f.b13(signedIn);
+}
+
 const byId = (signedIn: boolean): Record<string, () => Result> => ({
-  [f.ids.b]: () => (scenario === 'after_fact_check' ? f.b14() : f.b13(signedIn)),
+  [f.ids.b]: () => sampleB(signedIn),
   [f.ids.a]: f.a13,
   [f.ids.c]: f.c13,
   [f.ids.d]: f.d13,
@@ -33,6 +42,8 @@ function withUser(result: Result, signedIn: boolean): Result {
   return { ...result, reasons: result.score?.basis === 'blended' ? voted.reasons : result.reasons, crowd: { ...voted.crowd, user_vote: vote, cannot_vote_reason: result.crowd.cannot_vote_reason === 'verdict_published' ? 'verdict_published' : 'already_voted' } };
 }
 
+const UNAVAILABLE_ID = /\/status\/1845567890123456789$/;
+
 function lookup(req: CheckRequest, signedIn: boolean): Result | { status: number; code: string; reason?: string } {
   if (req.text !== undefined) {
     const id = textPostId(req.text);
@@ -42,6 +53,7 @@ function lookup(req: CheckRequest, signedIn: boolean): Result | { status: number
   const url = req.url ?? '';
   const match = /^https:\/\/(?:mobile\.)?(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/.exec(url);
   if (!match) return { status: 422, code: 'post_unreadable', reason: 'unsupported_link' };
+  if (UNAVAILABLE_ID.test(url)) return { status: 422, code: 'post_unreadable', reason: 'unavailable' };
   const make = byId(signedIn)[`x:${match[1]}`];
   if (make) {
     const result = make();
@@ -90,6 +102,7 @@ export const server = createServer(async (req, res) => {
   switch (route) {
     case 'GET /__mock/scenario':
       scenario = (url.searchParams.get('name') as Scenario) ?? 'normal';
+      reads = 0;
       votes.clear();
       return send(res, 200, { scenario });
     case 'POST /checks': {

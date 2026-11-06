@@ -1,4 +1,5 @@
-/* CrowdTrust motion: the marker glide and the progress bar. Vanilla JavaScript, no dependencies.
+/* CrowdTrust motion, Pass 7.1: the marker glide and the progress bar. Pass 7.6 adds Escape for tooltips.
+ * Vanilla JavaScript, no dependencies.
  *
  *   CT.glide(stripElement)            Glide the marker from 50 to the score: one small overshoot, 600 ms.
  *                                     Runs on page load for every .ct-strip[data-ct-score]. Call it again after
@@ -8,6 +9,9 @@
  *                                     The hint shows after 3 s ("Usually about 10 seconds"); after 20 s it reads
  *                                     "Taking longer than usual" and Cancel appears. The hint is a role="status"
  *                                     region that stays in the page while empty, so each change is announced once.
+ *
+ *   Tooltips (Pass 7.6)               CSS shows an icon button's tip on hover and on keyboard focus. Escape hides the tips
+ *                                     on show until the pointer leaves that button or focus moves on (WCAG 2.2, 1.4.13).
  *
  * Nothing else moves. With reduced motion, the marker is placed at once and the bar steps once a second.
  */
@@ -89,8 +93,27 @@
     };
   }
 
+  /* ------------------------------------------------------------------ tooltips */
+  function tips() {
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      Array.prototype.forEach.call(document.querySelectorAll('.ct-iconbutton:hover, .ct-iconbutton:focus-visible'), function (b) {
+        if (!b.querySelector('.ct-tip') || b.hasAttribute('data-ct-tip-off')) return;
+        b.setAttribute('data-ct-tip-off', '');
+        function clear() {
+          b.removeAttribute('data-ct-tip-off');
+          b.removeEventListener('pointerleave', clear);
+          b.removeEventListener('blur', clear);
+        }
+        b.addEventListener('pointerleave', clear);
+        b.addEventListener('blur', clear);
+      });
+    });
+  }
+
   /* ------------------------------------------------------------------ on load */
   function init() {
+    tips();
     Array.prototype.forEach.call(document.querySelectorAll('.ct-strip[data-ct-score]'), glide);
     Array.prototype.forEach.call(document.querySelectorAll('.ct-progress[data-ct-elapsed]'), function (el) {
       if (el.hasAttribute('data-ct-live')) {

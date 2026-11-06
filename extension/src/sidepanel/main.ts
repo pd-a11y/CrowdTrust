@@ -6,9 +6,11 @@ import { createApi } from '@shared/api/client';
 import { VoteFlow } from '@shared/auth/flow';
 import type { AuthPort } from '@shared/auth/port';
 import { config } from '@shared/config';
+import { localFeedback } from '@shared/feedback';
 import { isXPost } from '@shared/model/input';
 import { Panel, type CheckInput } from '@shared/panel/controller';
 import { PENDING_KEY, type Message, type PagePost, type PendingCheck } from '../shared/messages';
+import { clearDeviceData } from './device-data';
 import { chromeLastSeen } from './last-seen';
 
 let tabId: number | null = null;
@@ -26,13 +28,26 @@ const consent = {
   set: () => chrome.storage.local.set({ privacyAgreed: true }),
 };
 
+/** Was this explanation helpful? and Report a problem stay on this device until the v1.3 routes exist (shared/src/feedback.ts). */
+const feedback = localFeedback({
+  get: async (key) => (await chrome.storage.local.get(key))[key],
+  set: (key, value) => chrome.storage.local.set({ [key]: value }),
+});
+
 let flow: VoteFlow | null = null;
 const panel = new Panel(document.body, {
   api,
   links: { howItWorks: web('how-it-works.html'), weighting: web('how-it-works.html#evidence'), privacy: web('how-it-works.html#data') },
+  feedback,
   onVote: (result, vote) => void flow?.start(result, vote),
   onMenu: () => flow?.menu(),
-  account: { myVotes: () => void flow?.account.myVotes(), signOut: () => void flow?.account.signOut(), delete: () => flow?.account.delete() },
+  onReport: () => flow?.report(),
+  account: {
+    myVotes: () => void flow?.account.myVotes(),
+    signOut: () => void flow?.account.signOut(),
+    delete: () => flow?.account.delete(),
+    clearData: () => clearDeviceData(),
+  },
   lastSeen: chromeLastSeen(),
   openExternal: (url) => void chrome.tabs.create({ url }),
   onResult: (result) => {
@@ -42,7 +57,7 @@ const panel = new Panel(document.body, {
   },
 });
 
-flow = new VoteFlow({ panel, api, auth, consent, links: { howItWorks: web('how-it-works.html'), privacy: web('how-it-works.html#data') } });
+flow = new VoteFlow({ panel, api, auth, consent, feedback, links: { howItWorks: web('how-it-works.html'), privacy: web('how-it-works.html#data') } });
 
 function inputFor(post: PagePost): CheckInput {
   return {

@@ -1,4 +1,4 @@
-/* CrowdTrust components
+/* CrowdTrust components, Pass 7.6
    Load tokens.css first. Every class starts with ct-. Plain CSS, no build step.
    Panel parts are fluid from 320px; the approved designs are drawn at 360px.
    Website parts switch to the wide layout at 720px. */
@@ -145,7 +145,7 @@
 .ct-reason__sub { margin-left: var(--ct-space-6); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
 .ct-reason__bar { position: relative; }
 .ct-reason__bar::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--ct-color-line-strong); }   /* the shared zero line */
-.ct-reason__fill { position: absolute; top: 50%; height: var(--ct-reason-bar); margin-top: calc(var(--ct-reason-bar) / -2); background: var(--ct-color-ink); border-radius: var(--ct-radius-bar); }
+.ct-reason__fill { position: absolute; top: 50%; height: var(--ct-reason-bar); margin-top: calc(var(--ct-reason-bar) / -2); background: var(--ct-color-ink-muted); border-radius: var(--ct-radius-bar); }   /* Pass 7.6: muted; the values carry the numbers */
 .ct-reason__value { justify-content: flex-end; font-weight: var(--ct-weight-bold); font-variant-numeric: tabular-nums; }
 .ct-reason__value--zero { font-weight: var(--ct-weight-regular); color: var(--ct-color-ink-muted); }
 .ct-reason__later { grid-column: 2 / 4; justify-content: flex-end; font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
@@ -156,19 +156,20 @@
 .ct-factcheck__meta { display: flex; flex-wrap: wrap; gap: 0 var(--ct-space-14); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
 .ct-factcheck__claim { margin-top: var(--ct-space-2); font-weight: var(--ct-weight-bold); }
 .ct-factcheck__note { margin-top: 1px; font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
-.ct-factcheck--related { margin-top: var(--ct-space-8); padding: 9px var(--ct-space-12) var(--ct-space-10); }   /* a quiet card at the end of the why group */
+.ct-factcheck--related { margin-top: var(--ct-space-6); padding: 7px var(--ct-space-12) var(--ct-space-8); }   /* a quiet card at the end of the why group. Pass 7.6: 6px tighter, so 08's vote stays in view under the new helpful line */
 .ct-factcheck--related .ct-factcheck__claim { margin-top: 1px; font: var(--ct-text-meta); color: var(--ct-color-ink); }
 .ct-without { margin-top: var(--ct-space-8); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
 
 /* ================================================================== act: status lines and the vote */
 .ct-act { margin: var(--ct-group-gap) calc(var(--ct-gutter) * -1) 0; padding: var(--ct-space-14) var(--ct-gutter) 0; border-top: 1px solid var(--ct-color-line); }
 .ct-status {
-  /* Icon first, the key words at the start in ink, the rest muted, all in one weight. */
+  /* Icon first, then the line, all in one weight. Pass 7.6: the whole line in ink, not only its key words. */
   display: grid; grid-template-columns: var(--ct-icon) minmax(0, 1fr); column-gap: var(--ct-space-10); align-items: center;
-  font: var(--ct-text-meta); color: var(--ct-color-ink-muted);
+  font: var(--ct-text-meta); color: var(--ct-color-ink);
 }
 .ct-status > .ct-icon { color: var(--ct-color-ink-muted); }
 .ct-status__key { color: var(--ct-color-ink); }
+.ct-status > span { text-wrap: pretty; }   /* Pass 7.6: no single word on a status line's last line */
 .ct-status__link { margin-left: var(--ct-space-10); }
 .ct-status__link--own-line { display: block; width: max-content; margin: var(--ct-space-2) 0 0; }
 .ct-status--top { align-items: start; }
@@ -180,7 +181,7 @@
 .ct-vote__buttons { display: flex; gap: var(--ct-space-8); }
 .ct-alert {
   display: grid; grid-template-columns: var(--ct-icon) minmax(0, 1fr); column-gap: var(--ct-space-10); align-items: start;
-  margin-top: var(--ct-space-12); color: var(--ct-color-ink-muted);
+  margin-top: var(--ct-space-12); color: var(--ct-color-ink);   /* Pass 7.6: the whole message in ink, as status lines */
 }
 .ct-alert > .ct-icon { margin-top: 1px; color: var(--ct-color-ink); }
 .ct-alert .ct-status__key { color: var(--ct-color-ink); }
@@ -366,7 +367,7 @@
 .ct-chart .ct-chart__title { margin: 0 0 var(--ct-space-6); font: var(--ct-text-meta); font-weight: var(--ct-weight-medium); }
 .ct-chart svg { display: block; overflow: visible; }
 .ct-chart .ct-chart__svg--wide { display: none; }            /* one drawing per width: 358px wide on phones, 680px from 720px */
-.ct-chart .ct-chart__svg--narrow { width: 100%; max-width: 358px; height: auto; }   /* scales down below 390px, so no sideways scroll */
+.ct-chart .ct-chart__svg--narrow { width: 100%; max-width: 358px; height: auto; }   /* Pass 7.5: scales down below 390px, so no sideways scroll */
 @media (min-width: 720px) { .ct-chart .ct-chart__svg--wide { display: block; } .ct-chart .ct-chart__svg--narrow { display: none; } }
 .ct-chart figcaption { margin-top: var(--ct-space-8); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
 .ct-chart__grid { stroke: var(--ct-color-line); stroke-width: 1; }
@@ -382,7 +383,7 @@
 .ct-needs__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--ct-space-8) var(--ct-space-20); align-items: center; padding: 14px 0; border-bottom: 1px solid var(--ct-color-line); }
 .ct-needs__row:first-child { border-top: 1px solid var(--ct-color-line); }
 .ct-needs__text { grid-column: 1 / 3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.ct-needs__handle { font-weight: var(--ct-weight-bold); }   /* a space follows it in the markup, not a margin, so the row reads and copies as words */
+.ct-needs__handle { font-weight: var(--ct-weight-bold); }   /* Pass 7.5: a space follows it in the markup, not a margin, so the row reads and copies as words */
 .ct-needs__score { display: flex; align-items: center; gap: var(--ct-space-10); white-space: nowrap; }
 .ct-needs__num { min-width: 28px; font: 500 22px/28px var(--ct-font); font-variant-numeric: tabular-nums; text-align: right; }
 .ct-needs__row .ct-button { padding: 0 16px; }
@@ -392,7 +393,8 @@
 }
 .ct-quiet-line { margin-top: var(--ct-space-16); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
 
-/* ================================================================== menu, sign-in with email, Your votes, Checked anyway */
+/* ================================================================== Pass 7.4: the eight gaps
+   New parts and states only; every rule above is as in Pass 7.1, apart from two Pass 7.5 fixes and the Pass 7.6 changes marked there. */
 
 /* the menu (25, 25b): a sheet with one list of links, each a full-width 48px row between hairlines */
 .ct-menu { list-style: none; margin: var(--ct-space-4) calc(var(--ct-gutter) * -1) 0; padding: 0; border-top: 1px solid var(--ct-color-line); }
@@ -435,7 +437,8 @@
   }
 }
 
-/* ================================================================== labels, forgot password, website dialogs */
+/* ================================================================== Pass 7.5: the open items
+   New parts only. */
 
 /* a visible label above a field (04) is the field's label element, so the field's name is what you see */
 label.ct-label { display: block; }
@@ -463,3 +466,61 @@ label.ct-label { display: block; }
   .ct-page__col--form { padding-top: var(--ct-space-12); }
   .ct-webform .ct-button, .ct-webnote > .ct-button { width: auto; min-width: 140px; }
 }
+
+/* ================================================================== Pass 7.6: trial C on every screen, and the states the documents describe
+   New parts only. Rules above that change are marked Pass 7.6: muted reason bars, status lines and alerts in ink, status lines
+   wrapped without a single last word, and a related fact-check card 6px tighter. */
+
+/* tooltips: an icon button's name under it, after the pointer rests on it for --ct-tip-delay, and at once on keyboard focus.
+   The tip is part of the button, so the pointer can move onto it; Escape hides it (ct.js). Never on touch alone. */
+.ct-iconbutton { position: relative; text-decoration: none; }
+.ct-tip {
+  position: absolute; top: calc(100% + 4px); left: 50%; z-index: 20; transform: translateX(-50%);
+  padding: 3px 8px; border-radius: var(--ct-radius-tip); background: var(--ct-color-ink); color: var(--ct-color-on-ink);
+  font: var(--ct-text-meta); white-space: nowrap; visibility: hidden;
+}
+.ct-tip::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 4px; }   /* the pointer can cross the gap */
+.ct-tip--start { left: 0; transform: none; }   /* a button at the start edge: Back */
+.ct-tip--end { left: auto; right: 0; transform: none; }   /* a button at the end edge: Check another post, Menu, Close, Account */
+.ct-iconbutton:hover > .ct-tip { visibility: visible; transition: visibility 0s linear var(--ct-tip-delay); }
+.ct-iconbutton:focus-visible > .ct-tip { visibility: visible; }
+.ct-iconbutton[data-ct-tip-off] > .ct-tip { visibility: hidden; transition: none; }
+@media (hover: none) { .ct-iconbutton:hover:not(:focus-visible) > .ct-tip { visibility: hidden; } }
+
+/* the calibration note: a muted line under the band's definition, only while no one has voted (09, 11, 05b, 22) */
+.ct-verdict__calib { margin-top: var(--ct-space-2); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); text-wrap: pretty; }
+
+/* Was this explanation helpful? (FR-CL-7): the last line of the explanation, the question then two quiet thumb buttons */
+.ct-helpful { display: flex; align-items: center; gap: var(--ct-space-2); margin-top: var(--ct-space-6); }
+.ct-helpful__q { margin-right: var(--ct-space-6); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
+.ct-helpful .ct-iconbutton { width: 28px; height: 28px; color: var(--ct-color-ink-muted); }
+.ct-helpful .ct-iconbutton:hover { background: var(--ct-color-quiet); color: var(--ct-color-ink); }
+.ct-helpful .ct-iconbutton[aria-pressed="true"] { color: var(--ct-color-ink); }   /* the chosen thumb, drawn filled */
+
+/* reasons still being worked out, or unavailable (09b, 09c): one status line where the rows go */
+.ct-reasons__later { margin-top: var(--ct-space-8); }
+
+/* the account page: a note under Sign out for shared computers, then Clear data on this device (19); done, in its place (19d) */
+.ct-account__note { margin-top: var(--ct-space-8); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); text-align: center; text-wrap: pretty; }
+.ct-account > .ct-account__note + .ct-button--text { margin-top: var(--ct-space-14); }
+.ct-account__done { display: flex; justify-content: center; align-items: center; gap: var(--ct-space-8); min-height: var(--ct-button); margin-top: var(--ct-space-14); }
+.ct-account__done + .ct-button--text { margin-top: var(--ct-space-8); }
+.ct-webaccount__actions .ct-account__note { margin-top: 0; }   /* on phones, under Sign out, as in the panel (26) */
+@media (min-width: 720px) {   /* side by side, the note on its own line under both; read after Sign out */
+  .ct-webaccount__actions { flex-wrap: wrap; }
+  .ct-webaccount__actions .ct-account__note { order: 3; flex-basis: 100%; text-align: left; }
+  .ct-webaccount__actions .ct-button--text { order: 2; }
+}
+
+/* Report a problem (25d): a list of choices, each a 44px row; the round mark is drawn, the radio button itself covers the row */
+.ct-choices { min-width: 0; margin: var(--ct-space-4) 0 0; padding: 0; border: 0; }
+.ct-choices__legend { padding: 0; margin-bottom: var(--ct-space-2); }
+.ct-choice { position: relative; display: flex; align-items: center; gap: var(--ct-space-12); min-height: 44px; cursor: pointer; }
+.ct-choice__input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ct-choice__mark { position: relative; flex: none; width: 20px; height: 20px; border: 2px solid var(--ct-color-line-strong); border-radius: 50%; }
+.ct-choice__input:checked + .ct-choice__mark { border-color: var(--ct-color-ink); }
+.ct-choice__input:checked + .ct-choice__mark::after { content: ""; position: absolute; left: 3px; top: 3px; width: 10px; height: 10px; border-radius: 50%; background: var(--ct-color-ink); }
+.ct-choice__input:focus-visible + .ct-choice__mark { outline: 2px solid var(--ct-color-ink); outline-offset: 2px; }
+.ct-report .ct-field { margin-top: var(--ct-space-12); }
+.ct-field__input--area { height: 76px; padding: 10px 12px; resize: none; }
+.ct-report .ct-sheet__meta { margin-top: var(--ct-space-12); }

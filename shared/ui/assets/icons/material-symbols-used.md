@@ -7,23 +7,27 @@ The SVG files in assets/icons/material/ were drawn from the variable font at tho
 | Name | Form | File | Where |
 |---|---|---|---|
 | `account_circle` | outlined | `account_circle.svg` | Account (website header) |
-| `add` | outlined (its only form) | `add.svg` | New check (post header); Check another post |
+| `add` | outlined (its only form) | `add.svg` | Check another post (post header; website result page) |
 | `arrow_back` | outlined (its only form) | `arrow_back.svg` | Back (app bar, sheets) |
 | `arrow_forward` | outlined (its only form) | `arrow_forward.svg` | Old to new in Score history; the arrow in 02 |
 | `cancel` | outlined | `cancel.svg` | Fake vote button |
 | `cancel` | filled | `cancel-fill.svg` | Fake band glyph |
 | `check_circle` | outlined | `check_circle.svg` | Real vote button |
-| `check_circle` | filled | `check_circle-fill.svg` | Real band glyph; You voted |
+| `check_circle` | filled | `check_circle-fill.svg` | Real band glyph; You voted; data cleared |
 | `close` | outlined (its only form) | `close.svg` | Close (sheets) |
 | `do_not_disturb_on` | filled | `do_not_disturb_on-fill.svg` | Uncertain band glyph |
+| `flag` | outlined | `flag.svg` | Report a problem (website result page) |
 | `how_to_vote` | filled | `how_to_vote-fill.svg` | Vote row |
-| `info` | filled | `info-fill.svg` | Sign-in cancelled; service busy; rate-limited; Checked anyway; a link that can’t be read (website home) |
+| `info` | filled | `info-fill.svg` | Sign-in cancelled; service busy; rate-limited; Checked anyway; a link that can’t be read (website home); nothing to check, too long; reasons unavailable |
 | `keep` | outlined | `keep.svg` | Chrome’s side panel header, drawn in 02 and the gallery |
 | `keyboard_arrow_down` | outlined (its only form) | `keyboard_arrow_down.svg` | Chrome’s side panel header, drawn in 02 and the gallery |
 | `link` | outlined (its only form) | `link.svg` | On chain; Recorded on Ethereum |
 | `lock` | filled | `lock-fill.svg` | Voting closed |
 | `menu` | outlined (its only form) | `menu.svg` | Menu (post header) |
 | `pause_circle` | filled | `pause_circle-fill.svg` | Too many votes |
-| `schedule` | filled | `schedule-fill.svg` | No fact-check yet; Pending |
+| `schedule` | filled | `schedule-fill.svg` | No fact-check yet; Fact-checks not searched yet; reasons still being worked out; Pending |
+| `thumb_down` | outlined | `thumb_down.svg` | Was this explanation helpful?: Not helpful |
+| `thumb_up` | outlined | `thumb_up.svg` | Was this explanation helpful?: Helpful |
+| `thumb_up` | filled | `thumb_up-fill.svg` | Helpful, once chosen (components.html) |
 
 Web font equivalent: `font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 24;` (or "FILL" 1 for filled).

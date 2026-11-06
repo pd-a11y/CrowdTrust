@@ -10,14 +10,18 @@ for (const [file, svg] of Object.entries(files)) {
 
 export type IconName =
   | 'account_circle' | 'add' | 'arrow_back' | 'arrow_forward' | 'cancel' | 'cancel-fill' | 'check_circle' | 'check_circle-fill'
-  | 'close' | 'do_not_disturb_on-fill' | 'how_to_vote-fill' | 'info-fill' | 'link' | 'lock-fill' | 'menu' | 'pause_circle-fill' | 'schedule-fill';
+  | 'close' | 'do_not_disturb_on-fill' | 'flag' | 'how_to_vote-fill' | 'info-fill' | 'link' | 'lock-fill' | 'menu' | 'pause_circle-fill'
+  | 'schedule-fill' | 'thumb_down' | 'thumb_up' | 'thumb_up-fill';
 
-/** Material Symbols from the package, drawn as the screens draw them. */
-export function icon(name: IconName, extraClass = ''): SVGElement {
+/**
+ * Material Symbols from the package, drawn as the screens draw them. `flip` turns the drawing by a half-turn: the
+ * filled thumb_down, which the package has no file for, is the filled thumb_up upside down.
+ */
+export function icon(name: IconName, extraClass = '', flip = false): SVGElement {
   return s(
     'svg',
     { class: extraClass ? `ct-icon ${extraClass}` : 'ct-icon', viewBox: '0 -960 960 960', 'aria-hidden': 'true', focusable: 'false' },
-    s('path', { d: paths[name] }),
+    s('path', { d: paths[name], transform: flip ? 'rotate(180 480 -480)' : null }),
   );
 }
 

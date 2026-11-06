@@ -1,10 +1,12 @@
-// Side panel behaviour: check flow, progress, errors, sub-pages and state 13.
+// Side panel behaviour: check flow, progress, errors, sub-pages, state 13, late reasons (09b) and the helpful answer.
 import type { Api } from '../api/client';
 import { ApiError } from '../api/errors';
 import type { CheckRequest, History, Result, Vote, VoteList } from '../api/types';
+import type { Feedback } from '../feedback';
 import { MAX_TEXT, toRequest } from '../model/input';
 import type { Change, Draft, Notice } from '../ui/parts';
-import { renderView, type Alert, type Links, type View } from './view';
+import { revealResult } from '../ui/reveal';
+import { renderView, type Links, type View } from './view';
 
 export type Renderer = typeof renderView;
 
@@ -17,11 +19,15 @@ export interface PanelHost {
   api: Api;
   links: Links;
   lastSeen?: LastSeen;
+  /** Where Was this explanation helpful? goes (FR-CL-7). Without it a thumb still answers, for this view only. */
+  feedback?: Feedback;
   openExternal?(url: string): void;
   onResult?(result: Result | null): void;
   onVote?(result: Result, vote: Vote): void;
   onMenu?(): void;
-  account?: { myVotes(): void; signOut(): void; delete(): void };
+  /** Report a problem on the website's result page (22); in the panel it is in the Menu. */
+  onReport?(): void;
+  account?: { myVotes(): void; signOut(): void; delete(): void; clearData?(): Promise<void> };
   /** The website lays the same views out as pages. */
   render?: Renderer;
   initial?: View;
@@ -35,6 +41,15 @@ export interface CheckInput {
 }
 
 const TYPICAL_MS = 10000;
+/** 09b: the panel asks for late reasons every 2 seconds, up to 30 times, then shows 09c. */
+const REASONS_EVERY_MS = 2000;
+const REASONS_TRIES = 30;
+
+interface ReasonsPoll {
+  id: string;
+  tries: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
 
 export class Panel {
   private view: View = { kind: 'start', text: '', alert: null };
@@ -44,6 +59,7 @@ export class Panel {
   private abort: AbortController | null = null;
   private progress: CtProgress | null = null;
   private stack: { view: View; focus: string | null }[] = [];
+  private poll: ReasonsPoll | null = null;
 
   constructor(
     readonly root: HTMLElement,
@@ -68,10 +84,10 @@ export class Panel {
     return this.result;
   }
 
-  /** From the paste box. */
+  /** From the paste box. The box is checked before anything is sent (01b, 01c). */
   checkText(text: string): void {
     const request = toRequest(text);
-    if (!request) return;
+    if (!request) return this.show({ kind: 'start', text, alert: 'empty' });
     if (request.text && request.text.length > MAX_TEXT) return this.show({ kind: 'start', text, alert: 'too_long' });
     const draft: Draft = { handle: null, date: null, text: request.url ?? request.text ?? '', pasted: true };
     void this.run({ request, draft });
@@ -80,6 +96,7 @@ export class Panel {
   /** From the toolbar or the context menu, with what the page showed. */
   async run(input: CheckInput): Promise<void> {
     this.abort?.abort();
+    this.stopPoll();
     const abort = (this.abort = new AbortController());
     this.last = input;
     this.result = null;
@@ -104,10 +121,12 @@ export class Panel {
     this.stack = [];
     this.result = result;
     this.history = null;
-    const change = await this.change(result);
-    this.show({ kind: 'result', result, change, notice, isNewAccount });
+    const [change, helpful] = await Promise.all([this.change(result), this.helpfulAnswer(result)]);
+    this.show({ kind: 'result', result, change, notice, isNewAccount, helpful });
     this.host.onResult?.(result);
     window.CT?.glide(this.root.querySelector('.ct-strip'));
+    revealResult(this.root);
+    this.watchReasons(result);
   }
 
   /** Re-render the open result, for example after a vote. */
@@ -115,12 +134,14 @@ export class Panel {
     if (this.view.kind !== 'result') return;
     this.result = result;
     this.show({ ...this.view, result, notice, isNewAccount });
+    this.watchReasons(result);
   }
 
   newCheck(text = ''): void {
     const running = this.abort;
     this.abort = null;
     running?.abort();
+    this.stopPoll();
     this.result = null;
     this.host.onResult?.(null);
     this.show({ kind: 'start', text, alert: null });
@@ -139,6 +160,49 @@ export class Panel {
     return newest ? { from: before, at: newest.at, cause: newest.cause } : null;
   }
 
+  private helpfulAnswer(result: Result): Promise<boolean | null> {
+    return this.host.feedback?.helpful(result.post.post_id).catch(() => null) ?? Promise.resolve(null);
+  }
+
+  /** A thumb under the explanation: the choice shows at once and is kept; focus stays on the pressed thumb. */
+  private rate(helpful: boolean): void {
+    if (this.view.kind !== 'result' || !this.result) return;
+    this.show({ ...this.view, helpful });
+    const pressed = this.root.querySelector<HTMLElement>('.ct-helpful [aria-pressed="true"]');
+    pressed?.classList.add('is-just-pressed');
+    pressed?.focus();
+    void this.host.feedback?.rate(this.result.post.post_id, helpful).catch(() => undefined);
+  }
+
+  /** 09b: the score came back before its reasons, which fill in when ready; after 30 tries, 09c. */
+  private watchReasons(result: Result): void {
+    this.stopPoll();
+    if (result.reasons_status !== 'pending') return;
+    const poll: ReasonsPoll = { id: result.post.post_id, tries: 0, timer: null };
+    this.poll = poll;
+    const tick = async () => {
+      poll.timer = null;
+      if (this.poll !== poll || this.result?.post.post_id !== poll.id) return;
+      if (this.view.kind === 'result') {
+        const fresh = await this.host.api.getPost(poll.id).catch(() => null);
+        const shown = this.result;
+        if (this.poll !== poll || shown?.post.post_id !== poll.id) return;
+        poll.tries += 1;
+        if (this.view.kind === 'result') {
+          if (fresh && fresh.reasons_status !== 'pending') return this.update(fresh);
+          if (poll.tries >= REASONS_TRIES) return this.update({ ...shown, reasons_status: 'unavailable' });
+        }
+      }
+      poll.timer = setTimeout(tick, REASONS_EVERY_MS);
+    };
+    poll.timer = setTimeout(tick, REASONS_EVERY_MS);
+  }
+
+  private stopPoll(): void {
+    if (this.poll?.timer) clearTimeout(this.poll.timer);
+    this.poll = null;
+  }
+
   private async loadHistory(): Promise<History> {
     if (!this.result) throw new Error('no result');
     this.history ??= await this.host.api.getHistory(this.result.post.post_id);
@@ -149,8 +213,8 @@ export class Panel {
     const code = e instanceof ApiError ? e.code : 'service_unavailable';
     const text = input.request.url ?? input.request.text ?? '';
     if (code === 'aborted') return this.show({ kind: 'start', text, alert: null });
-    if (code === 'post_unreadable') return this.show({ kind: 'unreadable', text });
-    const alert: Alert = code === 'rate_limited' ? 'rate_limited' : 'busy';
+    if (code === 'post_unreadable') return this.show({ kind: 'unreadable', text, reason: e instanceof ApiError ? e.reason : null });
+    const alert = code === 'rate_limited' ? 'rate_limited' : 'busy';
     this.show({ kind: 'start', text, alert });
   }
 
@@ -179,7 +243,7 @@ export class Panel {
 
   showAccount(email: string, provider: 'password' | 'google'): void {
     if (this.view.kind === 'account') return;
-    this.push({ kind: 'account', email, provider }, '.ct-post__tools button:last-child');
+    this.push({ kind: 'account', email, provider, cleared: false }, '.ct-post__tools button:last-child');
   }
 
   showVotes(votes: VoteList): void {
@@ -194,6 +258,16 @@ export class Panel {
       this.view = prev.view;
     }
     this.render();
+  }
+
+  /** 19d: Clear data on this device says it is done where its button was, and leaves you signed in. */
+  private async clearData(): Promise<void> {
+    if (this.view.kind !== 'account') return;
+    await this.host.account?.clearData?.();
+    const view: View = this.view;
+    if (view.kind !== 'account') return;
+    this.show({ ...view, cleared: true });
+    this.root.querySelector<HTMLElement>('.ct-account > .ct-button--block')?.focus();
   }
 
   private render(): void {
@@ -213,6 +287,9 @@ export class Panel {
         signOut: () => this.host.account?.signOut(),
         deleteAccount: () => this.host.account?.delete(),
         openPost: (postId) => void this.openPost(postId),
+        helpful: (helpful) => this.rate(helpful),
+        clearData: () => void this.clearData(),
+        report: () => this.host.onReport?.(),
       },
       this.host.links,
     );

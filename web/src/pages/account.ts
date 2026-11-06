@@ -38,6 +38,7 @@ document.getElementById('app')!.replaceWith(
         'div',
         { class: 'ct-webaccount__actions' },
         h('button', { class: 'ct-button', type: 'button', onclick: () => void flow.account.signOut() }, 'Sign out'),
+        h('p', { class: 'ct-account__note' }, 'On a shared computer, sign out when you’re done.'),
         h('button', { class: 'ct-button ct-button--text', type: 'button', onclick: () => flow.account.delete() }, 'Delete account'),
       ),
     ),

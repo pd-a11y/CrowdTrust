@@ -23,6 +23,14 @@ export const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0'
 
 export const bandWord: Record<Band, string> = { fake: 'Fake', uncertain: 'Uncertain', real: 'Real' };
 
+/** The line under the number without a fact-check: the band's definition, as How it works gives it (Pass 7.6). */
+export const bandLine: Record<Band, string> = {
+  fake: 'The evidence points to the claim being false.',
+  uncertain: 'The evidence doesn’t point clearly either way yet.',
+  real: 'The evidence points to the claim being true.',
+};
+
+/** The words for a score without a fact-check, as in "Without the fact-check, it would be 51 (Evenly balanced)." */
 export function leaning(score: number): string {
   if (score <= 14) return 'Very likely false';
   if (score <= 29) return 'Likely false';
@@ -33,12 +41,13 @@ export function leaning(score: number): string {
   return 'Very likely true';
 }
 
-/** The line under the number for a blended score. */
-export function calibration(score: number): string {
+/** The muted note under the band's definition while no one has voted (FR-MS-3), rounded to the nearest 10. */
+export function calibrationNote(score: number): string {
   const near = Math.round(score / 10) * 10;
-  const share =
-    near === 50 ? 'About half of posts' : near === 0 ? 'Almost no posts' : near === 100 ? 'Almost all posts' : `About ${near / 10} in 10 posts`;
-  return `${leaning(score)}. ${share} scored near ${near} turned out true.`;
+  if (near === 0) return 'Fewer than 1 in 10 posts scored under 5 turned out true.';
+  if (near === 100) return 'More than 9 in 10 posts scored over 95 turned out true.';
+  const share = near === 50 ? 'About half of posts' : `About ${near / 10} in 10 posts`;
+  return `${share} scored near ${near} turned out true.`;
 }
 
 /** Bar width in px: 4 px a point, scaled so the longest bar is at most 40 px. */

@@ -1,24 +1,38 @@
-"""What each endpoint does, without HTTP. The server hides the crowd numbers (FR-VT-5)."""
+"""What each endpoint does, without HTTP.
+
+The server hides the crowd numbers (FR-VT-5), keeps one running check per post and one run per job
+under a lease
+(4.2.2), calls every module and external service under a time budget, and degrades as table 4.9 of
+the system
+design says, expressing it in the API rather than hiding it (4.2.3).
+"""
 
 import statistics
 import threading
 import time
 import uuid
+from collections.abc import Callable
+from concurrent.futures import Future
 from datetime import UTC, datetime, timedelta
 
 from crowd.blend import blend
 from crowd.reputation import reputation
 
 from .auth import Identity
+from .budget import Budgets, StepFailed, StepTimeout
 from .errors import ApiError
 from .ids import text_post_id, x_post_id
-from .pipeline import Pipeline, ReadPost, Unreadable
+from .metrics import Metrics
+from .pipeline import GateResult, Pipeline, ReadPost, Unreadable
 from .ratelimit import RateLimiter
 from .settings import Settings
 from .store import MemoryStore, PostRecord, UserRecord, VoteRecord
 
 # FR-CL-8: reports kept per post; older ones give way.
 MAX_REPORTS = 100
+# UC-09: a recheck run stops after this many failures in a row and leaves the rest to the next run.
+RECHECK_FAILURES_IN_A_ROW = 5
+JOBS = ("recheck", "chain_batch", "chain_daily")
 
 
 def iso(moment: datetime) -> str:
@@ -39,6 +53,10 @@ def crowd_label(real_share: float, n: int) -> str:
     return "Weighted votes are split."
 
 
+def failure_kind(error: Exception) -> str:
+    return "timeout" if isinstance(error, StepTimeout) else "error"
+
+
 class Service:
     def __init__(self, settings: Settings, store: MemoryStore, pipeline: Pipeline, clock=None):
         self.settings = settings
@@ -46,7 +64,10 @@ class Service:
         self.pipeline = pipeline
         self.now = clock or (lambda: datetime.now(UTC))
         self.limits = RateLimiter()
-        self._running: dict[str, str] = {}
+        self.budgets = Budgets()
+        self.metrics = Metrics()
+        # I3: one running check per post, and one run per job, each under a lease (4.2.2).
+        self._running: dict[str, tuple[str, float]] = {}
         self._running_lock = threading.Lock()
         self._durations: list[float] = []
 
@@ -84,6 +105,46 @@ class Service:
             "created_at": user.created_at,
         }
 
+    # ------------------------------------------------------------------ leases (4.2.2)
+
+    def _claim(
+        self, key: str, lease_s: float, on_new: Callable[[str], None] | None = None
+    ) -> tuple[str, str | None]:
+        """Registers a run under `key`, unless one is running within its lease: then (its id, its
+        id).
+
+        An expired lease is taken over (the instance that held it was recycled, 4.2.3). `on_new`
+        runs
+        inside the lock, so a second caller always finds what the first wrote.
+        """
+        with self._running_lock:
+            running = self._running.get(key)
+            if running is not None and time.monotonic() - running[1] < lease_s:
+                return running[0], running[0]
+            if running is not None:
+                self.metrics.event("lease_taken_over", kind=key.split(":")[0])
+                if key.startswith("check:"):
+                    self.store.put_check(
+                        {
+                            "check_id": running[0],
+                            "post_id": key.removeprefix("check:"),
+                            "status": "failed",
+                            "error": ApiError(
+                                503, "service_unavailable", "The check was interrupted."
+                            ).body(),
+                        }
+                    )
+            run_id = f"{'chk' if key.startswith('check:') else 'run'}_{uuid.uuid4().hex[:12]}"
+            self._running[key] = (run_id, time.monotonic())
+            if on_new:
+                on_new(run_id)
+            return run_id, None
+
+    def _release(self, key: str, run_id: str) -> None:
+        with self._running_lock:
+            if self._running.get(key, (None, 0.0))[0] == run_id:
+                self._running.pop(key, None)
+
     # ------------------------------------------------------------------ checks
 
     def check(self, request, identity: Identity | None, ip: str) -> tuple[int, dict]:
@@ -103,25 +164,16 @@ class Service:
             check_id = f"chk_{uuid.uuid4().hex[:12]}"
             return 200, self._done(check_id, post_id, stored, identity, from_cache=True)
 
-        with self._running_lock:
-            running = self._running.get(post_id)
-            if running is None:
-                check_id = f"chk_{uuid.uuid4().hex[:12]}"
-                self._running[post_id] = check_id
+        key = f"check:{post_id}"
+        check_id, running = self._claim(
+            key, self.settings.check_lease_s, lambda new: self._progress(new, post_id, "reading")
+        )
         if running is not None:
             return 202, self.store.get_check(running)
 
         started = time.monotonic()
-        self.store.put_check(
-            {
-                "check_id": check_id,
-                "post_id": post_id,
-                "status": "running",
-                "progress": {"stage": "reading", "typical_seconds": self.typical_seconds()},
-            }
-        )
         try:
-            record = self._score_new(request, post_id, stored)
+            record = self._score_new(request, post_id, stored, check_id)
             self._durations = (self._durations + [time.monotonic() - started])[-50:]
             return 200, self._done(check_id, post_id, record, identity, from_cache=False)
         except ApiError as error:
@@ -135,8 +187,7 @@ class Service:
             )
             raise
         finally:
-            with self._running_lock:
-                self._running.pop(post_id, None)
+            self._release(key, check_id)
 
     def typical_seconds(self) -> float | None:
         return round(statistics.median(self._durations), 1) if len(self._durations) >= 5 else None
@@ -146,6 +197,17 @@ class Service:
         if check is None:
             raise ApiError(404, "not_found", "No such check.")
         return check
+
+    def _progress(self, check_id: str, post_id: str, stage: str) -> None:
+        """What a client polling GET /checks/{id} sees while the check runs (FR-CL-6)."""
+        self.store.put_check(
+            {
+                "check_id": check_id,
+                "post_id": post_id,
+                "status": "running",
+                "progress": {"stage": stage, "typical_seconds": self.typical_seconds()},
+            }
+        )
 
     def _done(self, check_id, post_id, record, identity, from_cache) -> dict:
         check = {
@@ -158,24 +220,51 @@ class Service:
         self.store.put_check({**check, "result": self.result_for(record, None, None)})
         return check
 
-    def _read(self, request, post_id: str) -> ReadPost:
+    def _read(self, request) -> ReadPost:
+        """Step 1 of table 4.9: oEmbed under N seconds; a miss is `unavailable`, which says nothing
+        about the post.
+        """
         if request.text is not None:
             return ReadPost("text", "pasted", None, None, None, request.text.strip())
         try:
-            return self.pipeline.reader.read(request.url)
-        except Unreadable as unreadable:
-            if request.page_text:
-                return ReadPost(
-                    "x", "page_text", request.url, None, None, request.page_text.strip()
-                )
-            raise ApiError(
-                422, "post_unreadable", "The link can't be read.", reason=unreadable.reason
-            ) from unreadable
+            return self.budgets.run(
+                "reader",
+                lambda: self.pipeline.reader.read(request.url),
+                self.settings.external_timeout_s,
+            )
+        except StepFailed as error:
+            if isinstance(error.cause, Unreadable):
+                reason = error.cause.reason  # private or deleted: a normal result, not a failure
+            else:
+                reason = "unavailable"
+                self.metrics.event("external_failure", dependency="oembed", kind="error")
+        except StepTimeout:
+            reason = "unavailable"
+            self.metrics.event("external_failure", dependency="oembed", kind="timeout")
+        if request.page_text:
+            return ReadPost("x", "page_text", request.url, None, None, request.page_text.strip())
+        raise ApiError(422, "post_unreadable", "The link can't be read.", reason=reason)
 
-    def _score_new(self, request, post_id: str, stored: PostRecord | None) -> PostRecord:
+    def _gate(self, text: str) -> tuple[GateResult, bool]:
+        """The relevance gate under its budget; a miss counts as pass, and the result is marked
+        overridden.
+        """
+        try:
+            result = self.budgets.run(
+                "gate", lambda: self.pipeline.gate.check(text), self.settings.gate_timeout_s
+            )
+            return result, False
+        except (StepTimeout, StepFailed) as error:
+            self.metrics.event("degraded_check", kind="gate_failed", cause=failure_kind(error))
+            return GateResult("pass", None), True
+
+    def _score_new(
+        self, request, post_id: str, stored: PostRecord | None, check_id: str
+    ) -> PostRecord:
         now = self.now()
-        read = self._read(request, post_id)
-        gate = self.pipeline.gate.check(read.text)
+        read = self._read(request)
+        self._progress(check_id, post_id, "checking_claim")
+        gate, gate_failed = self._gate(read.text)
         first_checked = stored.post["first_checked_at"] if stored else iso(now)
         post = {
             "post_id": post_id,
@@ -190,13 +279,32 @@ class Service:
         overridden = gate.status != "pass" and request.override_gate
         record = PostRecord(
             post=post,
-            gate={"status": gate.status, "reason": gate.reason, "overridden": overridden},
+            gate={
+                "status": gate.status,
+                "reason": gate.reason,
+                "overridden": overridden or gate_failed,
+            },
         )
         if gate.status != "pass" and not overridden:
             self.store.put_post(record)
             return record
 
-        machine = self.pipeline.machine.score(read)
+        # The lookup and the model run side by side, so step 5 takes the longer of the two, not
+        # their sum (4.2.4).
+        self._progress(check_id, post_id, "scoring")
+        machine_future = self.budgets.submit(lambda: self.pipeline.machine.score(read))
+        facts_future = self.budgets.submit(lambda: self.pipeline.fact_checks.lookup(read))
+        try:
+            machine = self.budgets.wait("machine", machine_future, self.settings.external_timeout_s)
+        except (StepTimeout, StepFailed) as error:
+            # A score cannot be missing: the check fails and the client tries again.
+            self.metrics.event("check_failed", step="machine", kind=failure_kind(error))
+            raise ApiError(
+                503,
+                "service_unavailable",
+                "The model did not answer.",
+                retry_after=self.settings.service_retry_after_s,
+            ) from error
         record.machine = {
             "m": machine.m,
             "c": machine.c,
@@ -204,11 +312,22 @@ class Service:
             "author": machine.author,
             "website_rating": machine.website_rating,
         }
-        record.items = machine.items
+        explain_future = self.budgets.submit(lambda: self.pipeline.explainer.explain(read, machine))
+
         until = (
             datetime.fromisoformat(first_checked) + timedelta(days=self.settings.recheck_days)
         ).date()
-        found = self.pipeline.fact_checks.lookup(read)
+        try:
+            found = self.budgets.wait("fact_checks", facts_future, self.settings.external_timeout_s)
+            searched = True
+        except (StepTimeout, StepFailed) as error:
+            # Only the fact-check evidence is lost: the post keeps its blended score and is searched
+            # again tomorrow.
+            found, searched = None, False
+            self.metrics.event(
+                "external_failure", dependency="fact_check_tools", kind=failure_kind(error)
+            )
+            self.metrics.event("degraded_check", kind="searched_false")
         record.fact_check = {
             "found": False,
             "applies": False,
@@ -223,14 +342,55 @@ class Service:
             "review_date": None,
             "next_recheck_at": iso(now + timedelta(days=1)),
             "recheck_until": until.isoformat(),
-            "searched": True,
-            "last_searched_at": iso(now),
+            "searched": searched,
+            "last_searched_at": iso(now) if searched else None,
             **(found or {}),
         }
+
+        pending = False
+        try:
+            record.items = self.budgets.wait(
+                "explain", explain_future, self.settings.explain_timeout_s
+            )
+            record.reasons_status = "ready"
+        except StepTimeout:
+            # The score goes out first; the reasons fill in when the explanation finishes (09b).
+            record.items, record.reasons_status, pending = [], "pending", True
+            self.metrics.event("reasons_pending")
+        except StepFailed:
+            record.items, record.reasons_status = [], "unavailable"
+            self.metrics.event("reasons_unavailable", kind="error")
+            self.metrics.event("degraded_check", kind="reasons_unavailable")
+
         with self.store.transaction():
             self._rescore(record, "first_check")
             self.store.put_post(record)
+        if pending:
+            self.budgets.later(lambda: self._fill_reasons(post_id, explain_future))
         return record
+
+    def _fill_reasons(self, post_id: str, future: Future) -> None:
+        """The background fill after a pending score: ready when the explanation arrives,
+        unavailable
+        past its time.
+        """
+        remaining = max(0.0, self.settings.explain_fill_timeout_s - self.settings.explain_timeout_s)
+        try:
+            items = self.budgets.wait("explain", future, remaining)
+            status = "ready"
+        except (StepTimeout, StepFailed) as error:
+            items, status = [], "unavailable"
+            self.metrics.event("reasons_unavailable", kind=failure_kind(error))
+            self.metrics.event("degraded_check", kind="reasons_unavailable")
+        with self.store.transaction():
+            record = self.store.get_post(post_id)
+            if record is None or record.reasons_status != "pending":
+                return
+            record.items = items
+            record.reasons_status = status
+            self.store.put_post(record)
+        if status == "ready":
+            self.metrics.event("reasons_filled")
 
     # ------------------------------------------------------------------ scoring
 
@@ -308,7 +468,8 @@ class Service:
         items = list(record.items)
         if shown:
             items.append({"factor": "crowd", "effect": crowd["effect"], "label": crowd["label"]})
-        result["reasons"] = {"baseline": 50, "items": items}
+        if record.reasons_status == "ready":
+            result["reasons"] = {"baseline": 50, "items": items}
         if identity is None:
             reason = "signed_out"
         elif closed:
@@ -455,3 +616,132 @@ class Service:
                 for r in posts[:limit]
             ]
         }
+
+    # ------------------------------------------------------------------ health and the scheduled
+    # jobs
+
+    def health(self) -> dict:
+        """GET /healthz: the startup probe and the uptime check (4.1.9, 4.2.5)."""
+        ready = getattr(self.pipeline.machine, "ready", lambda: True)()
+        return {
+            "status": "maintenance" if self.settings.maintenance_mode else "ok",
+            "version": self.settings.model_version,
+            "model_loaded": bool(ready),
+        }
+
+    def run_job(self, job: str) -> dict:
+        """One run of a scheduled job (UC-09, UC-10), under a lease the length of the scheduler's
+        attempt deadline.
+
+        A second trigger while a run holds the lease gets 409 already_running; the scheduler retries
+        later, and
+        the work already done is not repeated because every step is idempotent (4.2.2).
+        """
+        key = f"job:{job}"
+        run_id, running = self._claim(key, self.settings.task_lease_s)
+        if running is not None:
+            raise ApiError(409, "already_running", f"The previous {job} run has not finished.")
+        started = self.now()
+        try:
+            runner = {
+                "recheck": self._recheck,
+                "chain_batch": self._chain_batch,
+                "chain_daily": self._chain_daily,
+            }[job]
+            processed, failed, extra = runner()
+        finally:
+            self._release(key, run_id)
+        return {
+            "job": job,
+            "started_at": iso(started),
+            "finished_at": iso(self.now()),
+            "processed": processed,
+            "failed": failed,
+            **extra,
+        }
+
+    def _recheck_due(self, record: PostRecord, now: datetime) -> bool:
+        fc = record.fact_check
+        if not fc or fc.get("applies") or not fc.get("recheck_until"):
+            return False
+        if fc["recheck_until"] < now.date().isoformat():
+            return False
+        return not fc.get("searched") or (fc.get("next_recheck_at") or "") <= iso(now)
+
+    def _recheck(self) -> tuple[int, int, dict]:
+        """UC-09: posts without a verdict are searched again, oldest due first, `recheck_batch` at
+        most
+        per run.
+
+        A lookup that fails leaves the post not searched; five failures in a row end the run. A
+        verdict that
+        applies sets the Trust Index through the rating table (FR-FC-3); the reputation update that
+        follows
+        (FR-CR-4, FR-CR-5) is the crowd module's step and is not wired yet.
+        """
+        now = self.now()
+        due = [r for r in self.store.all_posts() if self._recheck_due(r, now)]
+        due.sort(key=lambda r: r.fact_check.get("next_recheck_at") or "")
+        processed = failed = in_a_row = 0
+        for record in due[: self.settings.recheck_batch]:
+            if in_a_row >= RECHECK_FAILURES_IN_A_ROW:
+                break
+            post = record.post
+            read = ReadPost(
+                post["source"],
+                post["read_via"],
+                post["url"],
+                post["author_handle"],
+                post["posted_at"],
+                post["text"],
+            )
+            try:
+                found = self.budgets.run(
+                    "fact_checks",
+                    lambda post=read: self.pipeline.fact_checks.lookup(post),
+                    self.settings.external_timeout_s,
+                )
+            except (StepTimeout, StepFailed) as error:
+                failed += 1
+                in_a_row += 1
+                self.metrics.event(
+                    "external_failure", dependency="fact_check_tools", kind=failure_kind(error)
+                )
+                continue
+            in_a_row = 0
+            with self.store.transaction():
+                record = self.store.get_post(post["post_id"]) or record
+                fc = {
+                    **record.fact_check,
+                    "searched": True,
+                    "last_searched_at": iso(self.now()),
+                    **(found or {}),
+                }
+                applies = bool(fc.get("applies")) and fc.get("mapped_score") is not None
+                if not applies:
+                    fc["next_recheck_at"] = iso(self.now() + timedelta(days=1))
+                record.fact_check = fc
+                if applies:
+                    self._rescore(record, "fact_check")
+                self.store.put_post(record)
+            processed += 1
+        left = max(0, len(due) - processed - failed)
+        return processed, failed + left, {}
+
+    def _pending_entries(self, causes: tuple[str, ...]) -> int:
+        return sum(
+            1
+            for record in self.store.all_posts()
+            for entry in record.history
+            if entry["chain_status"] == "pending" and entry["cause"] in causes
+        )
+
+    def _chain_batch(self) -> tuple[int, int, dict]:
+        """UC-10, skeleton: nothing is sent to Sepolia yet; the pending entries are counted for the
+        next run.
+        """
+        return 0, self._pending_entries(("first_check", "fact_check")), {"tx_hashes": []}
+
+    def _chain_daily(self) -> tuple[int, int, dict]:
+        """UC-10, skeleton: the day's vote entries and the Merkle root wait for the chain work."""
+        return 0, self._pending_entries(("votes",)), {"tx_hashes": [], "merkle_root": None}

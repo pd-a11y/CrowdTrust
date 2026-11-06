@@ -7,13 +7,8 @@ from .conftest import SPEC, FakeVerifier, auth, schema_errors
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 
 
-def test_routes_are_the_public_paths_of_the_spec():
-    spec = {
-        (method.upper(), path)
-        for path, item in SPEC["paths"].items()
-        for method, op in item.items()
-        if not op.get("x-internal")
-    }
+def test_routes_are_the_paths_of_the_spec():
+    spec = {(method.upper(), path) for path, item in SPEC["paths"].items() for method in item}
     app = create_app(verifier=FakeVerifier())
     routes = {(m, r.path) for r in app.routes if isinstance(r, APIRoute) for m in r.methods}
     assert routes == spec
@@ -47,6 +42,7 @@ def test_every_response_matches_its_schema(client):
         == []
     )
     assert schema_errors("Check", client.get(f"/checks/{check.json()['check_id']}").json()) == []
+    assert schema_errors("Health", client.get("/healthz").json()) == []
 
 
 def test_errors_match_the_error_schema(client):

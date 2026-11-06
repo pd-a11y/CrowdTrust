@@ -1,5 +1,9 @@
 """CrowdTrust API v1 (docs/api/openapi.yaml). Run: uvicorn backend.main:app --reload"""
 
+import json
+import logging
+import time
+import uuid
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request
@@ -12,9 +16,12 @@ from . import models
 from .auth import FirebaseVerifier, Identity, InvalidToken, Verifier
 from .errors import ApiError
 from .pipeline import Pipeline
+from .scheduler import GoogleOidcVerifier, SchedulerVerifier
 from .service import Service
 from .settings import Settings
-from .store import MemoryStore
+from .store import MemoryStore, StoreUnavailable
+
+log = logging.getLogger("crowdtrust")
 
 
 def create_app(
@@ -22,10 +29,15 @@ def create_app(
     verifier: Verifier | None = None,
     store: MemoryStore | None = None,
     pipeline: Pipeline | None = None,
+    scheduler: SchedulerVerifier | None = None,
+    clock=None,
 ) -> FastAPI:
     settings = settings or Settings()
     verifier = verifier or FirebaseVerifier(settings.firebase_project_id)
-    service = Service(settings, store or MemoryStore(), pipeline or Pipeline())
+    scheduler = scheduler or GoogleOidcVerifier(
+        settings.scheduler_audience, settings.scheduler_service_account
+    )
+    service = Service(settings, store or MemoryStore(), pipeline or Pipeline(), clock)
 
     app = FastAPI(title="CrowdTrust API", version="1.3.0")
     app.state.service = service
@@ -37,20 +49,85 @@ def create_app(
         expose_headers=["Location", "Retry-After"],
     )
 
-    @app.exception_handler(ApiError)
-    async def api_error(_: Request, error: ApiError):
+    def error_response(error: ApiError) -> JSONResponse:
         headers = {"Retry-After": str(error.retry_after)} if error.retry_after else None
         return JSONResponse(error.body(), status_code=error.status, headers=headers)
 
+    @app.exception_handler(ApiError)
+    async def api_error(_: Request, error: ApiError):
+        return error_response(error)
+
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, error: RequestValidationError):
-        return await api_error(_, ApiError(400, "invalid_request", "The request is malformed."))
+        return error_response(ApiError(400, "invalid_request", "The request is malformed."))
 
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, error: HTTPException):
         if error.status_code == 404:
-            return await api_error(_, ApiError(404, "not_found", "No such path."))
+            return error_response(ApiError(404, "not_found", "No such path."))
         return JSONResponse({"detail": error.detail}, status_code=error.status_code)
+
+    # Table 4.9: the store is the one dependency that never degrades; it answers 503 and the client
+    # retries.
+    @app.exception_handler(StoreUnavailable)
+    async def store_unavailable(_: Request, error: StoreUnavailable):
+        service.metrics.event("store_unavailable")
+        return error_response(
+            ApiError(
+                503,
+                "service_unavailable",
+                "The store did not answer.",
+                retry_after=settings.store_retry_after_s,
+            )
+        )
+
+    # FR-HS-9: anything a module throws becomes 503, never 500, and the process goes on.
+    @app.exception_handler(Exception)
+    async def anything_else(_: Request, error: Exception):
+        log.exception("unhandled error")
+        service.metrics.event("unhandled_error", kind=type(error).__name__)
+        return error_response(
+            ApiError(
+                503,
+                "service_unavailable",
+                "Something went wrong.",
+                retry_after=settings.service_retry_after_s,
+            )
+        )
+
+    @app.middleware("http")
+    async def guard_and_log(request: Request, call_next):
+        """Maintenance mode (4.2.5) in front of the public routes, and one JSON log line per request
+        (4.1.7).
+        """
+        started = time.monotonic()
+        path = request.url.path
+        public = not path.startswith("/internal") and path != "/healthz"
+        if settings.maintenance_mode and public and request.method != "OPTIONS":
+            service.metrics.event("maintenance_503")
+            response = error_response(
+                ApiError(
+                    503,
+                    "service_unavailable",
+                    "CrowdTrust is in maintenance.",
+                    retry_after=settings.maintenance_retry_after_s,
+                )
+            )
+        else:
+            response = await call_next(request)
+        trace = request.headers.get("X-Cloud-Trace-Context", "").split("/")[0]
+        log.info(
+            json.dumps(
+                {
+                    "request_id": trace or uuid.uuid4().hex[:16],
+                    "method": request.method,
+                    "path": path,
+                    "status": response.status_code,
+                    "ms": round((time.monotonic() - started) * 1000),
+                }
+            )
+        )
+        return response
 
     def identity(request: Request) -> Identity | None:
         header = request.headers.get("Authorization", "")
@@ -68,12 +145,27 @@ def create_app(
             raise ApiError(401, "unauthorized", "Sign in first.")
         return who
 
+    def scheduled(request: Request) -> None:
+        """NFR-SC-5: only Cloud Scheduler's OIDC token opens an internal route."""
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            raise ApiError(401, "unauthorized", "Cloud Scheduler's OIDC token is required.")
+        try:
+            scheduler.verify(header.removeprefix("Bearer ").strip())
+        except InvalidToken as error:
+            raise ApiError(401, "unauthorized", "The OIDC token is not valid.") from error
+
     Optional = Annotated[Identity | None, Depends(identity)]
     Required = Annotated[Identity, Depends(signed_in)]
+    Scheduled = Annotated[None, Depends(scheduled)]
 
     def client_ip(request: Request) -> str:
         forwarded = request.headers.get("X-Forwarded-For", "")
         return forwarded.split(",")[0].strip() or (request.client.host if request.client else "")
+
+    @app.get("/healthz", response_model=models.Health)
+    def healthz():
+        return service.health()
 
     @app.post("/checks", response_model=models.Check, response_model_exclude_unset=True)
     def create_check(
@@ -130,6 +222,28 @@ def create_app(
     @app.get("/needs-votes", response_model=models.NeedsVotesList)
     def needs_votes(who: Required, limit: Annotated[int, Query(ge=1, le=50)] = 20):
         return service.needs_votes(limit)
+
+    @app.post(
+        "/internal/recheck", response_model=models.RunSummary, response_model_exclude_unset=True
+    )
+    def run_recheck(_: Scheduled):
+        return service.run_job("recheck")
+
+    @app.post(
+        "/internal/chain/batch",
+        response_model=models.RunSummary,
+        response_model_exclude_unset=True,
+    )
+    def run_chain_batch(_: Scheduled):
+        return service.run_job("chain_batch")
+
+    @app.post(
+        "/internal/chain/daily",
+        response_model=models.RunSummary,
+        response_model_exclude_unset=True,
+    )
+    def run_chain_daily(_: Scheduled):
+        return service.run_job("chain_daily")
 
     return app
 

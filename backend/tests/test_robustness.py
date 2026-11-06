@@ -1,0 +1,453 @@
+"""4.3.4 of the system design: the failure matrix (table 4.9), concurrency, leases, replays, the 503
+handlers.
+
+The dependencies are fakes with a mode each; the budgets are shrunk through Settings, so a "hang" of
+a second is
+far over every budget and a test still runs in well under that.
+"""
+
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.auth import Identity, InvalidToken
+from backend.main import create_app
+from backend.pipeline import GateResult, MachineResult, Pipeline, ReadPost, Unreadable
+from backend.settings import Settings
+from backend.store import MemoryStore, StoreUnavailable
+
+from .conftest import FakeVerifier, auth, schema_errors
+
+BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
+FAST = Settings(
+    firebase_project_id="test",
+    external_timeout_s=0.05,
+    gate_timeout_s=0.03,
+    explain_timeout_s=0.05,
+    explain_fill_timeout_s=0.4,
+    check_lease_s=0.2,
+    task_lease_s=0.5,
+    new_account_days=0,
+)
+HANG = 1.0  # far over every budget above; a test waits for none of it
+SLOW = 0.15  # over the explanation's budget, under its fill
+
+
+class Mode:
+    """A dependency's behaviour: ok, slow, hang, error, or an HTTP failure from upstream."""
+
+    def __init__(self, mode="ok"):
+        self.mode = mode
+        self.calls = 0
+        self._lock = threading.Lock()
+
+    def act(self, value):
+        with self._lock:
+            self.calls += 1
+        if self.mode == "slow":
+            time.sleep(SLOW)
+        elif self.mode == "hang":
+            time.sleep(HANG)
+        elif self.mode == "error":
+            raise RuntimeError("boom")
+        elif self.mode in ("http_5xx", "http_429"):
+            raise RuntimeError(f"upstream answered {self.mode[5:]}")
+        return value
+
+
+class FakeReader(Mode):
+    def read(self, url):
+        if self.mode == "private":
+            raise Unreadable("private")
+        return self.act(
+            ReadPost(
+                "x", "oembed", url, "sample_city_news", "2026-10-12T08:30:00Z", "Buses are free."
+            )
+        )
+
+
+class FakeGate(Mode):
+    def check(self, text):
+        return self.act(GateResult("pass", None))
+
+
+class FakeFactChecks(Mode):
+    def __init__(self, mode="ok", found=None):
+        super().__init__(mode)
+        self.found = found
+
+    def lookup(self, post):
+        return self.act(self.found)
+
+
+class FakeMachine(Mode):
+    def score(self, post):
+        return self.act(MachineResult(m=54, c=54, s=None, author=None, website_rating=None))
+
+
+class FakeExplainer(Mode):
+    def explain(self, post, machine):
+        return self.act([{"factor": "content", "effect": 4, "label": "Reads like news."}])
+
+
+class FakeScheduler:
+    def verify(self, token):
+        if token != "sched-ok":
+            raise InvalidToken(token)
+
+
+class ManyUsers:
+    """tok-user-N is a verified account N; the three conftest users work too."""
+
+    def verify(self, token):
+        if token.startswith("tok-user-"):
+            n = token.removeprefix("tok-user-")
+            return Identity(f"user{n}", f"user{n}@example.com", True, False)
+        return FakeVerifier().verify(token)
+
+    def delete_user(self, uid):
+        pass
+
+
+FOUND_FALSE = {
+    "found": True,
+    "applies": True,
+    "stance": "supports",
+    "claim_text": "Buses are free",
+    "claimant": "sample_city_news",
+    "rating_text": "False",
+    "mapped_score": 10,
+    "publisher_name": "Sample Fact Desk",
+    "publisher_site": "factdesk.example",
+    "review_url": "https://factdesk.example/checks/buses",
+    "review_date": "2026-10-14",
+    "next_recheck_at": None,
+    "recheck_until": None,
+}
+
+
+def make(settings=FAST, store=None, verifier=None, **deps):
+    pipeline = Pipeline(
+        reader=deps.get("reader") or FakeReader(),
+        gate=deps.get("gate") or FakeGate(),
+        fact_checks=deps.get("fact_checks") or FakeFactChecks(),
+        machine=deps.get("machine") or FakeMachine(),
+        explainer=deps.get("explainer") or FakeExplainer(),
+    )
+    app = create_app(
+        settings,
+        verifier or FakeVerifier(),
+        store=store,
+        pipeline=pipeline,
+        scheduler=FakeScheduler(),
+    )
+    return TestClient(app, raise_server_exceptions=False), pipeline
+
+
+def wait_until(fn, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = fn()
+        if value:
+            return value
+        time.sleep(0.02)
+    return fn()
+
+
+SCHED = {"Authorization": "Bearer sched-ok"}
+
+
+# ------------------------------------------------------------------ table 4.9, the failure matrix
+
+
+@pytest.mark.parametrize(
+    "dependency, mode, page_text, status, expect",
+    [
+        ("reader", "hang", None, 422, {"reason": "unavailable"}),
+        ("reader", "error", None, 422, {"reason": "unavailable"}),
+        ("reader", "http_5xx", None, 422, {"reason": "unavailable"}),
+        ("reader", "private", None, 422, {"reason": "private"}),
+        ("reader", "hang", "Text the page shows.", 200, {"read_via": "page_text"}),
+        ("gate", "hang", None, 200, {"gate": ("pass", True)}),
+        ("gate", "error", None, 200, {"gate": ("pass", True)}),
+        ("fact_checks", "hang", None, 200, {"searched": False}),
+        ("fact_checks", "http_429", None, 200, {"searched": False}),
+        ("fact_checks", "error", None, 200, {"searched": False}),
+        ("machine", "hang", None, 503, {"code": "service_unavailable"}),
+        ("machine", "error", None, 503, {"code": "service_unavailable"}),
+        ("explainer", "slow", None, 200, {"reasons_status": "pending", "then": "ready"}),
+        ("explainer", "hang", None, 200, {"reasons_status": "pending", "then": "unavailable"}),
+        ("explainer", "error", None, 200, {"reasons_status": "unavailable"}),
+    ],
+)
+def test_a_failing_dependency_degrades_as_table_4_9_says(
+    dependency, mode, page_text, status, expect
+):
+    fakes = {
+        "reader": FakeReader(),
+        "gate": FakeGate(),
+        "fact_checks": FakeFactChecks(),
+        "machine": FakeMachine(),
+        "explainer": FakeExplainer(),
+    }
+    fakes[dependency].mode = mode
+    client, _ = make(**fakes)
+    body = {"url": BUSES}
+    if page_text:
+        body["page_text"] = page_text
+    started = time.monotonic()
+    response = client.post("/checks", json=body)
+    elapsed = time.monotonic() - started
+    assert response.status_code == status, response.text
+    assert elapsed < HANG / 2, "the budget was not kept"
+    data = response.json()
+    if status != 200:
+        assert schema_errors("Error", data) == []
+        for key, value in expect.items():
+            assert data[key] == value
+        assert data["code"] != "invalid_request" and status != 500
+        return
+    result = data["result"]
+    assert schema_errors("Result", result) == []
+    if "read_via" in expect:
+        assert result["post"]["read_via"] == expect["read_via"]
+        assert result["machine"]["s"] is None
+    if "gate" in expect:
+        assert (result["gate"]["status"], result["gate"]["overridden"]) == expect["gate"]
+        assert result["score"] is not None
+    if "searched" in expect:
+        fc = result["fact_check"]
+        assert fc["searched"] is False and fc["last_searched_at"] is None
+        assert fc["next_recheck_at"] is not None and result["score"]["basis"] == "blended"
+    if "reasons_status" in expect:
+        assert result["reasons_status"] == expect["reasons_status"]
+        assert result["reasons"] is None and result["score"]["trust_index"] == 54
+        if "then" in expect:
+            post_id = data["post_id"]
+            later = wait_until(
+                lambda: (lambda r: r if r["reasons_status"] != "pending" else None)(
+                    client.get(f"/posts/{post_id}").json()
+                )
+            )
+            assert later["reasons_status"] == expect["then"]
+            if expect["then"] == "ready":
+                items = later["reasons"]["items"]
+                assert sum(i["effect"] for i in items) + 50 == later["score"]["blended_index"]
+            else:
+                assert later["reasons"] is None
+
+
+def test_degraded_checks_are_counted_for_the_logs():
+    client, _ = make(fact_checks=FakeFactChecks("hang"), gate=FakeGate("error"))
+    client.post("/checks", json={"url": BUSES})
+    counts = client.app.state.service.metrics.snapshot()
+    assert counts["degraded_check:searched_false"] == 1
+    assert counts["degraded_check:gate_failed"] == 1
+    assert counts["external_failure:timeout"] == 1
+
+
+def test_the_store_never_degrades_it_answers_503_and_retry_after_1():
+    class FlakyStore(MemoryStore):
+        failures = 1
+
+        def get_post(self, post_id):
+            if self.failures:
+                self.failures -= 1
+                raise StoreUnavailable("unavailable")
+            return super().get_post(post_id)
+
+    client, _ = make(store=FlakyStore())
+    first = client.post("/checks", json={"url": BUSES})
+    assert first.status_code == 503 and first.headers["Retry-After"] == "1"
+    assert first.json() == {
+        "code": "service_unavailable",
+        "message": "The store did not answer.",
+        "reason": None,
+        "retry_after": 1,
+    }
+    assert client.post("/checks", json={"url": BUSES}).status_code == 200
+
+
+def test_anything_a_route_throws_is_503_never_500():
+    client, _ = make()
+    service = client.app.state.service
+    service.typical_seconds = lambda: 1 / 0
+    response = client.post("/checks", json={"url": BUSES})
+    assert response.status_code == 503
+    assert schema_errors("Error", response.json()) == []
+    assert response.json()["retry_after"] == FAST.service_retry_after_s
+    assert client.app.state.service.metrics.snapshot()["unhandled_error"] == 1
+
+
+# ------------------------------------------------------------------ 4.2.2, concurrency and leases
+
+
+def test_twenty_concurrent_checks_of_one_post_run_the_pipeline_once():
+    machine = FakeMachine("slow")
+    client, pipeline = make(
+        Settings(firebase_project_id="test", external_timeout_s=2.0), machine=machine
+    )
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        responses = list(pool.map(lambda _: client.post("/checks", json={"url": BUSES}), range(20)))
+    statuses = sorted(r.status_code for r in responses)
+    assert set(statuses) <= {200, 202} and statuses.count(200) >= 1
+    assert machine.calls == 1
+    for response in responses:
+        if response.status_code == 202:
+            body = response.json()
+            assert (
+                body["status"] == "running"
+                and response.headers["Location"] == f"/checks/{body['check_id']}"
+            )
+            assert response.headers["Retry-After"] == "1"
+    polled = client.get(
+        responses[0].json()["check_id"] and f"/checks/{responses[0].json()['check_id']}"
+    )
+    assert polled.json()["status"] == "done"
+    assert len(client.app.state.service.store.all_posts()) == 1
+
+
+def test_a_check_whose_lease_expired_is_taken_over():
+    machine = FakeMachine("hang")
+    client, _ = make(
+        Settings(firebase_project_id="test", external_timeout_s=2.0, check_lease_s=0.2),
+        machine=machine,
+    )
+    first = {}
+
+    def run_first():
+        first["response"] = client.post("/checks", json={"url": BUSES})
+
+    thread = threading.Thread(target=run_first)
+    thread.start()
+    time.sleep(0.05)
+    assert client.post("/checks", json={"url": BUSES}).status_code == 202
+    time.sleep(0.3)
+    second = client.post("/checks", json={"url": BUSES})
+    thread.join()
+    assert second.status_code == 200 and first["response"].status_code == 200
+    assert machine.calls == 2
+    assert client.app.state.service.metrics.snapshot()["lease_taken_over:check"] == 1
+
+
+def test_fifty_concurrent_votes_count_once_each_and_score_like_a_sequential_run():
+    def voted(concurrent):
+        client, _ = make(verifier=ManyUsers())
+        post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+        choices = [("real" if n % 2 else "fake", n) for n in range(50)]
+
+        def cast(choice_n):
+            choice, n = choice_n
+            return client.post(
+                f"/posts/{post_id}/vote", json={"vote": choice}, headers=auth(f"tok-user-{n}")
+            )
+
+        if concurrent:
+            with ThreadPoolExecutor(max_workers=50) as pool:
+                responses = list(pool.map(cast, choices))
+        else:
+            responses = [cast(c) for c in choices]
+        assert all(r.status_code == 200 for r in responses)
+        final = client.get(f"/posts/{post_id}", headers=auth("tok-user-0")).json()
+        return final
+
+    parallel, sequential = voted(True), voted(False)
+    assert (parallel["crowd"]["real_votes"], parallel["crowd"]["fake_votes"]) == (25, 25)
+    assert parallel["score"]["trust_index"] == sequential["score"]["trust_index"]
+    assert parallel["crowd"]["n_eff"] == sequential["crowd"]["n_eff"]
+
+
+def test_replaying_a_request_leaves_the_store_as_it_was():
+    client, pipeline = make()
+    first = client.post("/checks", json={"url": BUSES}).json()
+    again = client.post("/checks", json={"url": BUSES}).json()
+    assert again["from_cache"] is True and again["post_id"] == first["post_id"]
+    assert pipeline.machine.calls == 1
+    store = client.app.state.service.store
+    assert len(store.all_posts()) == 1
+    url = f"/posts/{first['post_id']}/vote"
+    assert client.post(url, json={"vote": "real"}, headers=auth("tok-alice")).status_code == 200
+    assert client.post(url, json={"vote": "real"}, headers=auth("tok-alice")).status_code == 409
+    assert len(store.get_post(first["post_id"]).votes) == 1
+
+
+# ------------------------------------------------------------------ health, maintenance, the
+# internal routes
+
+
+def test_healthz_answers_without_sign_in_and_validates():
+    client, _ = make()
+    response = client.get("/healthz")
+    assert response.status_code == 200
+    assert schema_errors("Health", response.json()) == []
+    assert response.json()["status"] == "ok" and response.json()["model_loaded"] is True
+
+
+def test_maintenance_mode_holds_the_public_routes_at_503_and_lets_the_rest_through():
+    client, _ = make(Settings(firebase_project_id="test", maintenance_mode=True))
+    held = client.post("/checks", json={"url": BUSES})
+    assert held.status_code == 503 and held.headers["Retry-After"] == "300"
+    assert held.json()["code"] == "service_unavailable" and held.json()["retry_after"] == 300
+    assert client.get("/healthz").json()["status"] == "maintenance"
+    run = client.post("/internal/recheck", headers=SCHED)
+    assert run.status_code == 200 and run.json()["job"] == "recheck"
+
+
+def test_internal_routes_take_only_the_schedulers_token():
+    client, _ = make()
+    assert client.post("/internal/recheck").status_code == 401
+    assert client.post("/internal/recheck", headers=auth("tok-alice")).status_code == 401
+    for path in ("/internal/recheck", "/internal/chain/batch", "/internal/chain/daily"):
+        response = client.post(path, headers=SCHED)
+        assert response.status_code == 200, path
+        assert schema_errors("RunSummary", response.json()) == []
+
+
+def test_the_recheck_searches_again_what_was_not_searched_and_applies_a_verdict():
+    facts = FakeFactChecks("hang")
+    client, _ = make(fact_checks=facts)
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    assert client.get(f"/posts/{post_id}").json()["fact_check"]["searched"] is False
+    facts.mode, facts.found = "ok", FOUND_FALSE
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert (summary["processed"], summary["failed"]) == (1, 0)
+    result = client.get(f"/posts/{post_id}").json()
+    assert result["fact_check"]["searched"] is True and result["fact_check"]["applies"] is True
+    assert result["score"]["trust_index"] == 10 and result["score"]["basis"] == "fact_check"
+    entries = client.get(f"/posts/{post_id}/history").json()["entries"]
+    assert [e["cause"] for e in entries] == ["fact_check", "first_check"]
+    assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 0
+
+
+def test_a_recheck_run_stops_after_five_failures_in_a_row_and_counts_the_rest():
+    facts = FakeFactChecks()
+    client, _ = make(fact_checks=facts)
+    for n in range(7):
+        client.post("/checks", json={"text": f"Claim number {n}."})
+    client.app.state.service.settings = Settings(**{**FAST.__dict__, "recheck_batch": 200})
+    for record in client.app.state.service.store.all_posts():
+        record.fact_check["searched"] = False
+    facts.mode = "error"
+    before = facts.calls
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert summary["processed"] == 0 and summary["failed"] == 7
+    assert facts.calls - before == 5
+
+
+def test_a_second_run_of_a_job_while_one_holds_the_lease_is_409():
+    facts = FakeFactChecks("slow")
+    client, _ = make(
+        Settings(firebase_project_id="test", external_timeout_s=2.0, task_lease_s=5.0),
+        fact_checks=facts,
+    )
+    client.post("/checks", json={"url": BUSES})
+    client.app.state.service.store.get_post("x:1845000000000000000").fact_check["searched"] = False
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(
+            pool.map(lambda _: client.post("/internal/recheck", headers=SCHED), range(2))
+        )
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    assert [r.json()["code"] for r in responses if r.status_code == 409] == ["already_running"]

@@ -232,3 +232,19 @@ class NeedsVotesItem(Model):
 
 class NeedsVotesList(Model):
     posts: list[NeedsVotesItem] = Field(max_length=50)
+
+
+class RunSummary(Model):
+    job: Literal["recheck", "chain_batch", "chain_daily"]
+    started_at: str
+    finished_at: str
+    processed: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    tx_hashes: list[str] | None = None
+    merkle_root: str | None = None
+
+
+class Health(Model):
+    status: Literal["ok", "maintenance"]
+    version: str
+    model_loaded: bool

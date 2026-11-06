@@ -18,9 +18,9 @@ The extension and the website show the same result panel, call the same API and 
 
 | Folder | Contents |
 |---|---|
-| `api/` | The API client, polling, errors and the generated types. `types.ts` also names the three API v1.3 values the Pass 7.6 screens show (`reasons_status`, `fact_check.searched`, the `unavailable` reason), read when present until the contract carries them |
+| `api/` | The API client, polling, errors and the generated types |
 | `auth/` | `AuthPort`, the vote flow (sheets, consent, pending vote, the Menu, Report a problem), the Firebase adapter's shared half and the fake sign-in used by tests and the mock |
-| `feedback.ts` | Where Was this explanation helpful? (FR-CL-7) and Report a problem (FR-CL-8) go: a port, with an implementation that keeps the answers on the device until the v1.3 routes exist |
+| `feedback.ts` | Where Was this explanation helpful? (FR-CL-7) and Report a problem (FR-CL-8) go: a port; `apiFeedback` sends them to the API and keeps the reader's own answer on the device, so the thumb stays pressed; `localFeedback` is device-only, for a host without the API |
 | `model/` | Input parsing and the copy rules computed on the client: band lines, the calibration note, signed values, dates |
 | `ui/` | `h()` (creates nodes and sets `textContent`, never `innerHTML` with data), icons, parts, sheets |
 | `panel/` | The result panel's controller and views, used by the side panel and the website |

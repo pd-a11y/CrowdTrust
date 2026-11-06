@@ -1,8 +1,8 @@
-"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.1)."""
+"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.3)."""
 
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 Score100 = Field(ge=0, le=100)
 Band = Literal["fake", "uncertain", "real"]
@@ -32,6 +32,15 @@ class VoteRequest(Model):
     vote: Vote
 
 
+class HelpfulRequest(Model):
+    helpful: StrictBool
+
+
+class ReportRequest(Model):
+    problem: Literal["fact_check", "link", "other"]
+    details: str = Field(default="", max_length=1000)
+
+
 class Error(Model):
     code: Literal[
         "invalid_request",
@@ -46,7 +55,7 @@ class Error(Model):
         "already_running",
     ]
     message: str
-    reason: Literal["private", "deleted", "unsupported_link"] | None = None
+    reason: Literal["private", "deleted", "unsupported_link", "unavailable"] | None = None
     retry_after: int | None = Field(default=None, ge=1)
 
 
@@ -116,6 +125,8 @@ class FactCheck(Model):
     review_date: str | None
     next_recheck_at: str | None
     recheck_until: str | None
+    searched: bool
+    last_searched_at: str | None
 
 
 class Crowd(Model):
@@ -144,6 +155,7 @@ class Result(Model):
     machine: Machine | None
     fact_check: FactCheck | None
     crowd: Crowd | None
+    reasons_status: Literal["ready", "pending", "unavailable"] = "ready"
 
 
 class Progress(Model):

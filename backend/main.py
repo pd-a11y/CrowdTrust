@@ -27,7 +27,7 @@ def create_app(
     verifier = verifier or FirebaseVerifier(settings.firebase_project_id)
     service = Service(settings, store or MemoryStore(), pipeline or Pipeline())
 
-    app = FastAPI(title="CrowdTrust API", version="1.1.0")
+    app = FastAPI(title="CrowdTrust API", version="1.3.0")
     app.state.service = service
     app.add_middleware(
         CORSMiddleware,
@@ -101,6 +101,18 @@ def create_app(
     @app.post("/posts/{post_id}/vote", response_model=models.VoteResult)
     def vote(post_id: str, body: models.VoteRequest, who: Required):
         return service.vote(post_id, body.vote, who)
+
+    @app.post("/posts/{post_id}/helpful", status_code=204)
+    def rate_explanation(
+        post_id: str, body: models.HelpfulRequest, who: Optional, request: Request
+    ):
+        service.rate_explanation(post_id, body.helpful, client_ip(request))
+        return Response(status_code=204)
+
+    @app.post("/posts/{post_id}/report", status_code=204)
+    def report_problem(post_id: str, body: models.ReportRequest, who: Optional, request: Request):
+        service.report_problem(post_id, body.problem, body.details, client_ip(request))
+        return Response(status_code=204)
 
     @app.get("/me", response_model=models.User)
     def get_me(who: Required):

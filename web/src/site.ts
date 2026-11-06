@@ -8,7 +8,7 @@ import { VoteFlow, type FlowView } from '@shared/auth/flow';
 import type { Sheet } from '@shared/ui/sheets';
 import type { AuthPort, AuthUser } from '@shared/auth/port';
 import { config } from '@shared/config';
-import { localFeedback, webStorage } from '@shared/feedback';
+import { apiFeedback, webStorage } from '@shared/feedback';
 import { h, s } from '@shared/ui/h';
 import { icon } from '@shared/ui/icons';
 import { tip } from '@shared/ui/parts';
@@ -20,8 +20,8 @@ export const auth: AuthPort =
 
 export const api = createApi({ baseUrl: config.apiBaseUrl, token: () => auth.token() });
 
-/** Was this explanation helpful? and Report a problem stay in this browser until the v1.3 routes exist (shared/src/feedback.ts). */
-export const feedback = localFeedback(webStorage(localStorage));
+/** Was this explanation helpful? and Report a problem go to the API; the reader's own answer stays in this browser (shared/src/feedback.ts). */
+export const feedback = apiFeedback(api, webStorage(localStorage));
 
 /** The home page hands its input to the result page. */
 export const PENDING = 'ct:check';

@@ -126,6 +126,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/posts/{post_id}/helpful": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Was this explanation helpful?
+         * @description The answer to the question under a result's explanation (FR-CL-7). It is kept only as an
+         *     evaluation measure, as two counts per post, with no account, IP address or time of day
+         *     (NFR-PR-1), and it never changes a score. The client keeps the reader's own answer, so a
+         *     second choice replaces the first on the panel; the server counts every answer it receives,
+         *     so the counts read as a tendency, not a tally.
+         *
+         *     Limits: 30 answers per minute per IP. Kept until the project ends.
+         */
+        post: operations["rateExplanation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/posts/{post_id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report a problem with a result
+         * @description Report a problem from the Menu, or from the website's result page (FR-CL-8): the fact-check
+         *     is about a different claim, a link doesn't work, or something else, with optional details.
+         *     Reports go to the team (UC-14) and never change a score. Kept with the post ID, the choice,
+         *     the details and the time, with no account or IP address, for 90 days.
+         *
+         *     Limits: 10 reports per minute per IP.
+         */
+        post: operations["reportProblem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/needs-votes": {
         parameters: {
             query?: never;
@@ -329,6 +380,15 @@ export interface components {
             machine: components["schemas"]["Machine"] | null;
             fact_check: components["schemas"]["FactCheck"] | null;
             crowd: components["schemas"]["Crowd"] | null;
+            /**
+             * @description `ready` when `reasons` is complete. `pending` when the score came back before its reasons, because
+             *     the explanation ran over its budget and finishes in the background: `reasons` is null and the client
+             *     asks again every 2 seconds for up to 30 seconds (FR-MS-5, system design 4.2.3). `unavailable` when
+             *     the reasons could not be worked out for this check; the score is not affected. When the gate stops
+             *     a check it is `ready`.
+             * @enum {string}
+             */
+            reasons_status: "ready" | "pending" | "unavailable";
         };
         Post: {
             post_id: components["schemas"]["PostId"];
@@ -456,6 +516,17 @@ export interface components {
              * @description The last day of the 30-day recheck period.
              */
             recheck_until: string | null;
+            /**
+             * @description False when the fact-check lookup failed or timed out (system design, table 4.9): the post is marked
+             *     not searched, keeps its blended score and is searched again at `next_recheck_at`, bypassing the
+             *     cache (UC-01 7b, UC-09). The panel then says "Fact-checks not searched yet. Trying again tomorrow."
+             */
+            searched: boolean;
+            /**
+             * Format: date-time
+             * @description When the lookup last completed; null until it has.
+             */
+            last_searched_at: string | null;
         };
         /**
          * @description Before the user votes, only `weight_level`, `low_weight_reason`, `user_vote`, `can_vote` and
@@ -523,6 +594,19 @@ export interface components {
         VoteRequest: {
             /** @enum {string} */
             vote: "real" | "fake";
+        };
+        HelpfulRequest: {
+            /** @description True for Helpful, false for Not helpful. */
+            helpful: boolean;
+        };
+        ReportRequest: {
+            /**
+             * @description `fact_check`: the fact-check is about a different claim; `link`: a link doesn't work; `other`: something else.
+             * @enum {string}
+             */
+            problem: "fact_check" | "link" | "other";
+            /** @description Optional free text from the reader. */
+            details?: string;
         };
         VoteResult: {
             post_id: components["schemas"]["PostId"];
@@ -604,10 +688,12 @@ export interface components {
             /** @description One English sentence for logs; clients show their own text for each code. */
             message: string;
             /**
-             * @description Only with `post_unreadable`.
+             * @description Only with `post_unreadable`. `private` and `deleted` are normal results. `unavailable` means X did
+             *     not answer in time (a timeout, 5xx or 429 from oEmbed), which says nothing about the post, so the
+             *     client keeps the link and offers to try again (NFR-FT-1, system design 4.2.3).
              * @enum {string|null}
              */
-            reason?: "private" | "deleted" | "unsupported_link" | null;
+            reason?: "private" | "deleted" | "unsupported_link" | "unavailable" | null;
             /** @description Seconds, with `rate_limited` and `service_unavailable`. */
             retry_after?: number | null;
         };
@@ -622,7 +708,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description The link cannot be read (`post_unreadable`), for example a private or deleted post. The web version asks the user to paste the text. */
+        /** @description The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond (`reason` is `unavailable`). The web version asks the user to paste the text, or to try again. */
         PostUnreadable: {
             headers: {
                 [name: string]: unknown;
@@ -859,6 +945,62 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            429: components["responses"]["RateLimited"];
+        };
+    };
+    rateExplanation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
+                post_id: components["parameters"]["PostId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HelpfulRequest"];
+            };
+        };
+        responses: {
+            /** @description The answer is counted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+        };
+    };
+    reportProblem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
+                post_id: components["parameters"]["PostId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportRequest"];
+            };
+        };
+        responses: {
+            /** @description The report is kept. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["RateLimited"];
         };
     };

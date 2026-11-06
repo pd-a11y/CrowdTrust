@@ -49,9 +49,11 @@ test('22b passes axe, fits at 360 px, and Check this post starts a check', async
   await expect(page.locator('#paste-error')).toHaveText('Couldn’t read this post. It may be private or deleted. Paste the text instead.');
 });
 
-test('a thumb under the explanation stays pressed on the next visit (FR-CL-7)', async ({ page }) => {
+test('a thumb under the explanation goes to the API and stays pressed on the next visit (FR-CL-7)', async ({ page }) => {
   await pasteBuses(page);
+  const rated = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/helpful'));
   await page.getByRole('button', { name: 'Helpful', exact: true }).click();
+  expect((await rated).postDataJSON()).toEqual({ helpful: true });
   await expect(page.getByRole('button', { name: 'Helpful', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Helpful', exact: true })).toBeFocused();
   await expect(page.locator('.ct-helpful [role="status"]')).toHaveText('Feedback sent.');
@@ -63,7 +65,7 @@ test('a thumb under the explanation stays pressed on the next visit (FR-CL-7)', 
   await expect(page.getByRole('button', { name: 'Helpful', exact: true })).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Report a problem opens the sheet, and the report waits in this browser (FR-CL-8)', async ({ page }) => {
+test('Report a problem opens the sheet, and the report goes to the API (FR-CL-8)', async ({ page }) => {
   await pasteBuses(page);
   await page.getByRole('link', { name: 'Report a problem' }).click();
   const dialog = page.getByRole('dialog', { name: 'Report a problem' });
@@ -72,12 +74,13 @@ test('Report a problem opens the sheet, and the report waits in this browser (FR
   await expect(dialog.getByRole('radio', { name: 'A link doesn’t work' })).toBeChecked();
   await dialog.getByRole('radio', { name: 'Something else' }).check();
   await dialog.locator('#report-details').fill('The date is wrong.');
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/report'));
   await dialog.getByRole('button', { name: 'Send report' }).click();
+  expect((await sent).postDataJSON()).toEqual({ problem: 'other', details: 'The date is wrong.' });
   await expect(page.getByRole('dialog', { name: 'Report sent' })).toBeVisible();
   await page.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Report a problem' })).toBeFocused();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('reports') ?? '[]'))).toMatchObject([{ problem: 'other', details: 'The date is wrong.' }]);
 });
 
 test('an icon button names itself on hover and on focus, and Escape hides the tip (WCAG 2.2, 1.4.13)', async ({ page }) => {

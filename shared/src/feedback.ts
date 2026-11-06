@@ -1,13 +1,14 @@
 // Was this explanation helpful? (FR-CL-7) and Report a problem (FR-CL-8): where the answers go.
-// Their API routes are settled with the v1.3 contract (system design, 4.1.3). Until then each host keeps them on the
-// device: a thumb stays pressed on the next visit, a second choice replaces the first, and reports wait to be sent.
+// `apiFeedback` sends them to the API (v1.3, `POST /posts/{id}/helpful` and `/report`), which keeps no account or IP
+// (NFR-PR-1); the reader's own helpful answer is also kept on the device, so the thumb stays pressed on the next visit
+// and a second choice replaces the first. `localFeedback` is the device-only implementation, for a host without the API.
 
-export type Problem = 'fact_check' | 'link' | 'other';
+import type { Api } from './api/client';
+import type { ReportRequest } from './api/types';
 
-export interface ProblemReport {
-  problem: Problem;
-  details: string;
-}
+export type Problem = ReportRequest['problem'];
+
+export type ProblemReport = ReportRequest;
 
 export interface Feedback {
   /** The answer kept for a post, or null. */
@@ -38,6 +39,18 @@ export function localFeedback(store: KeyValue): Feedback {
       const list = Array.isArray(kept) ? (kept as unknown[]) : [];
       await store.set(REPORTS_KEY, [...list, { post_id: postId, ...report, at: new Date().toISOString() }].slice(-MAX_REPORTS));
     },
+  };
+}
+
+export function apiFeedback(api: Pick<Api, 'helpful' | 'report'>, store: KeyValue): Feedback {
+  const own = localFeedback(store);
+  return {
+    helpful: (postId) => own.helpful(postId),
+    async rate(postId, helpful) {
+      await own.rate(postId, helpful);
+      await api.helpful(postId, helpful).catch(() => undefined);
+    },
+    report: (postId, report) => api.report(postId, report),
   };
 }
 

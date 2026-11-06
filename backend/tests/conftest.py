@@ -12,7 +12,9 @@ from backend.main import create_app
 from backend.pipeline import Pipeline, ReadPost
 from backend.settings import Settings
 
-SPEC = yaml.safe_load((pathlib.Path(__file__).parents[2] / "docs/api/openapi.yaml").read_text())
+SPEC = yaml.safe_load(
+    (pathlib.Path(__file__).parents[2] / "docs/api/openapi.yaml").read_text(encoding="utf-8")
+)
 REGISTRY = Registry().with_resource("urn:api", Resource(contents=SPEC, specification=DRAFT202012))
 
 USERS = {

@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.2.0
+  version: 1.3.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
-    API v1: eight public paths for the Chrome extension and the web version, which both use this one
+    API v1: ten public paths for the Chrome extension and the web version, which both use this one
     API (FR-CL-4), and three internal routes that only Cloud Scheduler calls.
 
     This file is the contract. Every API change starts here, then the code (NFR-MT-1).
@@ -16,6 +16,9 @@ info:
     - Before a user votes on a post, `crowd` carries only `weight_level` (FR-VT-5). Vote counts,
       shares, `n_eff` and the crowd's reason item come back after that user has voted or once voting
       has closed.
+    - Degradation is expressed in the API, never hidden (system design 4.2.3): `fact_check.searched`,
+      `reasons_status` and the `unavailable` reason of `post_unreadable`. Clients choose what to show
+      from these values.
     - Post IDs are `x:<status id>` for X posts and `text:<SHA-256 of the normalised text>` for pasted
       text. The `PostId` schema gives the exact rule.
     - Scores are integers from 0 to 100. Times are UTC in ISO 8601.
@@ -231,6 +234,75 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /posts/{post_id}/helpful:
+    post:
+      tags: [posts]
+      operationId: rateExplanation
+      summary: Was this explanation helpful?
+      description: |
+        The answer to the question under a result's explanation (FR-CL-7). It is kept only as an
+        evaluation measure, as two counts per post, with no account, IP address or time of day
+        (NFR-PR-1), and it never changes a score. The client keeps the reader's own answer, so a
+        second choice replaces the first on the panel; the server counts every answer it receives,
+        so the counts read as a tendency, not a tally.
+
+        Limits: 30 answers per minute per IP. Kept until the project ends.
+      x-requirements: [FR-CL-7, NFR-PR-1]
+      security:
+        - {}
+        - firebaseIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HelpfulRequest'
+      responses:
+        '204':
+          description: The answer is counted.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /posts/{post_id}/report:
+    post:
+      tags: [posts]
+      operationId: reportProblem
+      summary: Report a problem with a result
+      description: |
+        Report a problem from the Menu, or from the website's result page (FR-CL-8): the fact-check
+        is about a different claim, a link doesn't work, or something else, with optional details.
+        Reports go to the team (UC-14) and never change a score. Kept with the post ID, the choice,
+        the details and the time, with no account or IP address, for 90 days.
+
+        Limits: 10 reports per minute per IP.
+      x-requirements: [FR-CL-8, UC-14, NFR-PR-1]
+      security:
+        - {}
+        - firebaseIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportRequest'
+      responses:
+        '204':
+          description: The report is kept.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /needs-votes:
     get:
       tags: [posts]
@@ -418,7 +490,9 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     PostUnreadable:
-      description: The link cannot be read (`post_unreadable`), for example a private or deleted post. The web version asks the user to paste the text.
+      description: >-
+        The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond
+        (`reason` is `unavailable`). The web version asks the user to paste the text, or to try again.
       content:
         application/json:
           schema:
@@ -583,7 +657,7 @@ components:
       description: |
         Everything the panel shows for one post. When the gate stops a check, `score`, `reasons`,
         `machine`, `fact_check` and `crowd` are null.
-      required: [post, gate, score, reasons, machine, fact_check, crowd]
+      required: [post, gate, score, reasons, machine, fact_check, crowd, reasons_status]
       properties:
         post:
           $ref: '#/components/schemas/Post'
@@ -609,6 +683,15 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Crowd'
             - type: 'null'
+        reasons_status:
+          type: string
+          enum: [ready, pending, unavailable]
+          description: |
+            `ready` when `reasons` is complete. `pending` when the score came back before its reasons, because
+            the explanation ran over its budget and finishes in the background: `reasons` is null and the client
+            asks again every 2 seconds for up to 30 seconds (FR-MS-5, system design 4.2.3). `unavailable` when
+            the reasons could not be worked out for this check; the score is not affected. When the gate stops
+            a check it is `ready`.
 
     Post:
       type: object
@@ -759,7 +842,7 @@ components:
     FactCheck:
       type: object
       description: Published fact-checks from the Google Fact Check Tools API (FR-FC-1).
-      required: [found, applies, stance, claim_text, claimant, rating_text, mapped_score, publisher_name, publisher_site, review_url, review_date, next_recheck_at, recheck_until]
+      required: [found, applies, stance, claim_text, claimant, rating_text, mapped_score, publisher_name, publisher_site, review_url, review_date, next_recheck_at, recheck_until, searched, last_searched_at]
       properties:
         found:
           type: boolean
@@ -802,6 +885,16 @@ components:
           type: [string, 'null']
           format: date
           description: The last day of the 30-day recheck period.
+        searched:
+          type: boolean
+          description: |
+            False when the fact-check lookup failed or timed out (system design, table 4.9): the post is marked
+            not searched, keeps its blended score and is searched again at `next_recheck_at`, bypassing the
+            cache (UC-01 7b, UC-09). The panel then says "Fact-checks not searched yet. Trying again tomorrow."
+        last_searched_at:
+          type: [string, 'null']
+          format: date-time
+          description: When the lookup last completed; null until it has.
 
     Crowd:
       type: object
@@ -900,6 +993,29 @@ components:
         vote:
           type: string
           enum: [real, fake]
+      additionalProperties: false
+
+    HelpfulRequest:
+      type: object
+      required: [helpful]
+      properties:
+        helpful:
+          type: boolean
+          description: True for Helpful, false for Not helpful.
+      additionalProperties: false
+
+    ReportRequest:
+      type: object
+      required: [problem]
+      properties:
+        problem:
+          type: string
+          enum: [fact_check, link, other]
+          description: "`fact_check`: the fact-check is about a different claim; `link`: a link doesn't work; `other`: something else."
+        details:
+          type: string
+          maxLength: 1000
+          description: Optional free text from the reader.
       additionalProperties: false
 
     VoteResult:
@@ -1053,8 +1169,11 @@ components:
           description: One English sentence for logs; clients show their own text for each code.
         reason:
           type: [string, 'null']
-          enum: [private, deleted, unsupported_link, null]
-          description: Only with `post_unreadable`.
+          enum: [private, deleted, unsupported_link, unavailable, null]
+          description: |
+            Only with `post_unreadable`. `private` and `deleted` are normal results. `unavailable` means X did
+            not answer in time (a timeout, 5xx or 429 from oEmbed), which says nothing about the post, so the
+            client keeps the link and offers to try again (NFR-FT-1, system design 4.2.3).
         retry_after:
           type: [integer, 'null']
           minimum: 1
@@ -1125,6 +1244,8 @@ components:
             review_date: '2026-10-14'
             next_recheck_at: null
             recheck_until: null
+            searched: true
+            last_searched_at: '2026-10-14T09:15:00Z'
           crowd:
             weight_level: low
             low_weight_reason: few_votes
@@ -1136,6 +1257,7 @@ components:
             user_vote: null
             can_vote: false
             cannot_vote_reason: verdict_published
+          reasons_status: ready
     CheckRunning:
       summary: Another request is already checking the same post
       value:

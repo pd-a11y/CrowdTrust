@@ -56,7 +56,7 @@ const posts = {
 
 const gatePass = { status: 'pass', reason: null, overridden: false } as const;
 
-const noFactCheck = (recheckUntil: string): FactCheck => ({
+const noFactCheck = (recheckUntil: string, searchedAt: string): FactCheck => ({
   found: false,
   applies: false,
   stance: null,
@@ -70,9 +70,11 @@ const noFactCheck = (recheckUntil: string): FactCheck => ({
   review_date: null,
   next_recheck_at: '2026-10-14T12:00:00Z',
   recheck_until: recheckUntil,
+  searched: true,
+  last_searched_at: searchedAt,
 });
 
-const appliedFalse = (claim: string, reviewDate: string, url: string, claimant: string): FactCheck => ({
+const appliedFalse = (claim: string, reviewDate: string, url: string, claimant: string, searchedAt: string): FactCheck => ({
   found: true,
   applies: true,
   stance: 'supports',
@@ -86,6 +88,8 @@ const appliedFalse = (claim: string, reviewDate: string, url: string, claimant: 
   review_date: reviewDate,
   next_recheck_at: null,
   recheck_until: null,
+  searched: true,
+  last_searched_at: searchedAt,
 });
 
 const hidden = (level: Crowd['weight_level'], reason: Crowd['low_weight_reason'], signedIn: boolean): Crowd => ({
@@ -141,11 +145,12 @@ export const b12 = (signedIn = false): Result => ({
   score: score(48, 'uncertain', 48, '2026-10-12'),
   reasons: { baseline: 50, items: [bSource, bContent] },
   machine: bMachine,
-  fact_check: noFactCheck('2026-11-11'),
+  fact_check: noFactCheck('2026-11-11', '2026-10-12T12:00:00Z'),
   crowd: hidden('low', 'no_votes', signedIn),
+  reasons_status: 'ready',
 });
 
-/** Sample B, 12 Oct: the score came back before its reasons (09b), or without them (09c). API v1.3's `reasons_status`. */
+/** Sample B, 12 Oct: the score came back before its reasons (09b), or without them (09c). */
 export const b12Pending = (signedIn = false): Result => ({ ...b12(signedIn), reasons: null, reasons_status: 'pending' });
 export const b12Unavailable = (signedIn = false): Result => ({ ...b12(signedIn), reasons: null, reasons_status: 'unavailable' });
 
@@ -156,17 +161,17 @@ export const b13 = (signedIn = false): Result => ({
   crowd: hidden('low', 'few_votes', signedIn),
 });
 
-/** Sample B, 13 Oct, signed in, after the search for fact-checks timed out (12b). API v1.3's `fact_check.searched`. */
+/** Sample B, 13 Oct, signed in, after the search for fact-checks timed out (12b). */
 export const b13NotSearched = (signedIn = true): Result => ({
   ...b13(signedIn),
-  fact_check: { ...noFactCheck('2026-11-11'), searched: false },
+  fact_check: { ...noFactCheck('2026-11-11', '2026-10-13T12:00:00Z'), searched: false, last_searched_at: null },
 });
 
 /** Sample B, 13 Oct, with a related fact-check that doesn't apply (08). */
 export const b13Related = (): Result => ({
   ...b13(),
   fact_check: {
-    ...noFactCheck('2026-11-11'),
+    ...noFactCheck('2026-11-11', '2026-10-13T12:00:00Z'),
     found: true,
     stance: 'unclear',
     claim_text: 'City buses will be free for students from November',
@@ -196,8 +201,9 @@ export const b14 = (): Result => ({
   score: score(10, 'fake', 51, '2026-10-14'),
   reasons: { baseline: 50, items: [bSource, bContent, bCrowd] },
   machine: bMachine,
-  fact_check: appliedFalse('The council is making all city buses free on weekends from November', '2026-10-14', 'https://factdesk.example/checks/city-buses', 'sample_city_news'),
+  fact_check: appliedFalse('The council is making all city buses free on weekends from November', '2026-10-14', 'https://factdesk.example/checks/city-buses', 'sample_city_news', '2026-10-14T12:00:00Z'),
   crowd: { ...bVoted, cannot_vote_reason: 'verdict_published' },
+  reasons_status: 'ready',
 });
 
 /** Sample A, after the 13 Oct recheck (07, 07d, 25d, 25e). */
@@ -214,7 +220,7 @@ export const a13 = (): Result => ({
     ],
   },
   machine: { m: 24, c: 31, s: 16, author: { handle: 'sample_health_tips', reputation: 0.17, true_count: 0, false_count: 4 }, website_rating: null },
-  fact_check: appliedFalse('Lemon water cures diabetes', '2026-09-28', 'https://factdesk.example/checks/lemon-water', 'sample_health_tips'),
+  fact_check: appliedFalse('Lemon water cures diabetes', '2026-09-28', 'https://factdesk.example/checks/lemon-water', 'sample_health_tips', '2026-10-13T12:00:00Z'),
   crowd: {
     weight_level: 'medium',
     low_weight_reason: null,
@@ -227,6 +233,7 @@ export const a13 = (): Result => ({
     can_vote: false,
     cannot_vote_reason: 'verdict_published',
   },
+  reasons_status: 'ready',
 });
 
 /** Sample C: no checkable claim (05). */
@@ -238,6 +245,7 @@ export const c13 = (): Result => ({
   machine: null,
   fact_check: null,
   crowd: null,
+  reasons_status: 'ready',
 });
 
 /** Sample C after Check anyway (05b). */
@@ -253,8 +261,9 @@ export const c13Anyway = (): Result => ({
     ],
   },
   machine: { m: 52, c: 52, s: 50, author: { handle: 'sample_reader', reputation: 0.5, true_count: 0, false_count: 0 }, website_rating: null },
-  fact_check: noFactCheck('2026-11-12'),
+  fact_check: noFactCheck('2026-11-12', '2026-10-13T12:00:00Z'),
   crowd: hidden('low', 'no_votes', false),
+  reasons_status: 'ready',
 });
 
 /** Sample D: voters at medium weight, before you vote (10). */
@@ -270,8 +279,9 @@ export const d13 = (): Result => ({
     ],
   },
   machine: { m: 51, c: 47, s: 56, author: { handle: 'sample_ferry_news', reputation: 0.75, true_count: 2, false_count: 0 }, website_rating: null },
-  fact_check: noFactCheck('2026-11-12'),
+  fact_check: noFactCheck('2026-11-12', '2026-10-13T12:00:00Z'),
   crowd: hidden('medium', null, false),
+  reasons_status: 'ready',
 });
 
 /** Sample D earlier on 13 Oct, while its voters were divided, before you vote (10b). */
@@ -288,8 +298,9 @@ export const pasted13 = (): Result => ({
   score: score(54, 'uncertain', 54, '2026-10-13'),
   reasons: { baseline: 50, items: [bContent] },
   machine: { m: 54, c: 54, s: null, author: null, website_rating: null },
-  fact_check: noFactCheck('2026-11-12'),
+  fact_check: noFactCheck('2026-11-12', '2026-10-13T12:00:00Z'),
   crowd: hidden('low', 'no_votes', false),
+  reasons_status: 'ready',
 });
 
 const entry = (day: string, before: number | null, after: number, cause: HistoryEntry['cause'], onChain: boolean): HistoryEntry => ({

@@ -1,33 +1,54 @@
 import { config } from '@shared/config';
+import { MAX_TEXT, toRequest } from '@shared/model/input';
+import { ALERTS } from '@shared/panel/view';
 import { h } from '@shared/ui/h';
 import { draftOf, verdict } from '@shared/ui/parts';
 import { icon } from '@shared/ui/icons';
 import { api, PENDING, startSite } from '../site';
-import { HOME_ERROR, webPostHeader } from '../view';
+import { HOME_ERROR, webPostHeader, type HomeMessage } from '../view';
 
 startSite('home');
 
-/** 21b: the input stays in the field, with the message under it. */
-const error = sessionStorage.getItem(HOME_ERROR);
-if (error) {
-  sessionStorage.removeItem(HOME_ERROR);
-  const { text, key, rest } = JSON.parse(error) as { text: string; key?: string; rest?: string };
-  const box = document.querySelector<HTMLTextAreaElement>('#paste')!;
-  box.value = text;
-  if (key) showError(box, key, rest ?? '');
-}
+const box = document.querySelector<HTMLTextAreaElement>('#paste')!;
+const form = document.querySelector<HTMLFormElement>('form.ct-hero__card')!;
 
-function showError(box: HTMLTextAreaElement, key: string, rest: string) {
+/** 21b, and 01b and 01c on the website: the input stays in the field, with the message under it. */
+function showError({ key, rest }: HomeMessage) {
+  clearError();
   box.setAttribute('aria-invalid', 'true');
   box.setAttribute('aria-describedby', 'paste-error');
   box.after(h('p', { class: 'ct-alert', id: 'paste-error', role: 'alert' }, icon('info-fill'), h('span', null, h('span', { class: 'ct-status__key' }, key), ` ${rest}`)));
 }
 
-document.querySelector('form.ct-hero__card')?.addEventListener('submit', (e) => {
+/** Editing the box clears the message about it. */
+function clearError() {
+  box.removeAttribute('aria-invalid');
+  box.removeAttribute('aria-describedby');
+  document.getElementById('paste-error')?.remove();
+}
+
+const error = sessionStorage.getItem(HOME_ERROR);
+if (error) {
+  sessionStorage.removeItem(HOME_ERROR);
+  const { text, key, rest } = JSON.parse(error) as { text: string; key?: string; rest?: string };
+  box.value = text;
+  if (key) showError({ key, rest: rest ?? '' });
+}
+
+box.addEventListener('input', clearError);
+// Ctrl+Enter (Cmd+Enter on a Mac) checks from inside the box; Enter alone keeps adding lines to pasted text.
+box.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
   e.preventDefault();
-  const text = (document.querySelector<HTMLTextAreaElement>('#paste')?.value ?? '').trim();
-  if (!text) return;
-  sessionStorage.setItem(PENDING, text);
+  form.requestSubmit();
+});
+
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const request = toRequest(box.value);
+  if (!request) return showError(ALERTS.empty);
+  if (request.text && request.text.length > MAX_TEXT) return showError(ALERTS.too_long);
+  sessionStorage.setItem(PENDING, box.value.trim());
   location.assign('result.html');
 });
 
@@ -35,14 +56,14 @@ document.querySelector('form.ct-hero__card')?.addEventListener('submit', (e) => 
 async function example() {
   if (!config.examplePostId) return;
   const result = await api.getPost(config.examplePostId).catch(() => null);
-  const box = document.querySelector('.ct-example');
-  if (!result?.score || !box) return;
-  box.append(
+  const example = document.querySelector('.ct-example');
+  if (!result?.score || !example) return;
+  example.append(
     webPostHeader(draftOf(result.post), false),
     h('div', { class: 'ct-example__result' }, verdict(result, null, 'h3'), h('button', { class: 'ct-button', type: 'button', onclick: () => location.assign(`result.html?post=${encodeURIComponent(result.post.post_id)}`) }, 'Try this example')),
   );
-  box.closest('section')?.removeAttribute('hidden');
-  window.CT.glide(box.querySelector('.ct-strip'));
+  example.closest('section')?.removeAttribute('hidden');
+  window.CT.glide(example.querySelector('.ct-strip'));
 }
 
 void example();

@@ -1,7 +1,8 @@
-// Sign-in, voting and account sheets (14–14h, 16, 17, 19, 19b, 25–25c). A vote is sent only after a verified sign-in.
+// Sign-in, voting, account and report sheets (14–14h, 16, 17, 19, 19b, 25–25e). A vote is sent only after a verified sign-in.
 import type { Api } from '../api/client';
 import { ApiError } from '../api/errors';
 import type { Result, User, Vote, VoteList } from '../api/types';
+import type { Feedback, ProblemReport } from '../feedback';
 import type { Notice } from '../ui/parts';
 import { openSheet, renderSheet, type Sheet, type SheetHandlers, type SheetLinks } from '../ui/sheets';
 import { AuthError, type AuthPort, type AuthUser, type ConsentStore } from './port';
@@ -23,6 +24,8 @@ export interface FlowOptions {
   auth: AuthPort;
   consent: ConsentStore;
   links: SheetLinks;
+  /** Where Report a problem goes (FR-CL-8). */
+  feedback?: Feedback;
   /** The website names its dialogs by their own ids (26b, 27, 27b). */
   titleId?: (sheet: Sheet) => string;
 }
@@ -52,12 +55,12 @@ export class VoteFlow {
     await this.send();
   }
 
-  /** Menu in the post header (25, 25b). */
+  /** Menu in the post header (25, 25b). Over a result it starts with Check another post and ends with Report a problem. */
   menu(): void {
     this.drop();
     this.open();
     const user = this.o.auth.current();
-    this.show({ kind: 'menu', email: user?.emailVerified ? user.email : null });
+    this.show({ kind: 'menu', email: user?.emailVerified ? user.email : null, overResult: this.o.panel.currentResult !== null });
   }
 
   /** Sign in in the website header (27). */
@@ -81,6 +84,13 @@ export class VoteFlow {
     this.show({ kind: 'reset', email: '', error: null });
   }
 
+  /** Report a problem from the website's result page (22); the panel's Menu opens the same sheet. */
+  report(): void {
+    this.drop();
+    this.open();
+    this.show(this.reportSheet());
+  }
+
   readonly account = {
     myVotes: async () => this.o.panel.showVotes(await this.o.api.listMyVotes()),
     signOut: async () => {
@@ -98,19 +108,20 @@ export class VoteFlow {
   private handlers: SheetHandlers = {
     close: () => this.dismiss(),
     back: () => this.back(),
-    google: () => void this.consented('google'),
+    google: () => void this.busy(() => this.consented('google')),
     email: () => {
       const from = this.sheet?.kind;
       if (from === 'choose') this.show({ kind: 'sign_in', email: '', error: null });
       else void this.consented('email');
     },
-    agree: async () => {
-      await this.o.consent.set();
-      const next = this.sheet?.kind === 'privacy' ? this.sheet.next : 'email';
-      this.sheets.pop();
-      if (next === 'google') await this.google();
-      else this.show({ kind: 'sign_up', email: '', error: null });
-    },
+    agree: () =>
+      void this.busy(async () => {
+        await this.o.consent.set();
+        const next = this.sheet?.kind === 'privacy' ? this.sheet.next : 'email';
+        this.sheets.pop();
+        if (next === 'google') await this.google();
+        else this.show({ kind: 'sign_up', email: '', error: null });
+      }),
     signIn: () => {
       const sheet = this.sheet;
       if (sheet?.kind === 'menu') return this.show({ kind: 'choose', from: 'menu' });
@@ -127,18 +138,24 @@ export class VoteFlow {
       this.finish();
       if (user) this.o.panel.showAccount(user.email, user.provider);
     },
-    submit: (fields) => void this.submit(fields),
+    submit: (fields) => void this.busy(() => this.submit(fields)),
     resendReset: () => {
       if (this.sheet?.kind === 'reset_sent') void this.o.auth.sendPasswordReset(this.sheet.email).catch(() => undefined);
     },
-    verified: () => void this.verified(),
+    verified: () => void this.busy(() => this.verified()),
     resend: () => void this.o.auth.resendVerification(),
     differentEmail: async () => {
       const email = this.o.auth.current()?.email ?? '';
       await this.o.auth.signOut();
       this.show({ kind: 'sign_up', email, error: null });
     },
-    confirmDelete: () => void this.deleteAccount(),
+    confirmDelete: () => void this.busy(() => this.deleteAccount()),
+    newCheck: () => {
+      this.finish();
+      this.o.panel.newCheck();
+    },
+    report: () => this.show(this.reportSheet()),
+    sendReport: (report) => void this.busy(() => this.sendReport(report)),
   };
 
   private open(): void {
@@ -188,6 +205,36 @@ export class VoteFlow {
   private dismiss(): void {
     this.finish();
     this.vote = null;
+  }
+
+  /** The control that started a request is marked busy and disabled until it settles, so a second press can't repeat it. */
+  private async busy(run: () => Promise<void>): Promise<void> {
+    const control = document.activeElement;
+    const button = control instanceof HTMLButtonElement && this.dialog?.contains(control) ? control : null;
+    button?.setAttribute('aria-busy', 'true');
+    if (button) button.disabled = true;
+    try {
+      await run();
+    } finally {
+      button?.removeAttribute('aria-busy');
+      if (button) button.disabled = false;
+    }
+  }
+
+  private reportSheet(): Sheet {
+    return { kind: 'report', factCheck: this.o.panel.currentResult?.fact_check?.found === true, error: null };
+  }
+
+  private async sendReport(report: ProblemReport): Promise<void> {
+    const result = this.o.panel.currentResult;
+    const sheet = this.sheet;
+    if (!result || sheet?.kind !== 'report') return;
+    try {
+      await this.o.feedback?.report(result.post.post_id, report);
+      this.show({ kind: 'report_sent' }, true);
+    } catch {
+      this.show({ ...sheet, error: 'failed' }, true);
+    }
   }
 
   private async consented(next: 'google' | 'email'): Promise<void> {

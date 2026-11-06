@@ -1,4 +1,4 @@
-import { barWidth, calibration, day, leaning, signed, votersSentence } from './format';
+import { bandLine, barWidth, calibrationNote, day, leaning, signed, votersSentence } from './format';
 
 test('dates read like the screens, with "Sep"', () => {
   expect(day('2026-09-28')).toEqual({ iso: '2026-09-28', text: '28 Sep 2026' });
@@ -15,10 +15,18 @@ test.each([
   [84, 'Likely true'], [85, 'Very likely true'],
 ])('score %i leans %s', (score, word) => expect(leaning(score)).toBe(word));
 
-test('calibration lines match the screens', () => {
-  expect(calibration(51)).toBe('Evenly balanced. About half of posts scored near 50 turned out true.');
-  expect(calibration(57)).toBe('Leans true. About 6 in 10 posts scored near 60 turned out true.');
-  expect(calibration(82)).toBe('Likely true. About 8 in 10 posts scored near 80 turned out true.');
+test('the line under the number is the band’s definition', () => {
+  expect(bandLine.fake).toBe('The evidence points to the claim being false.');
+  expect(bandLine.uncertain).toBe('The evidence doesn’t point clearly either way yet.');
+  expect(bandLine.real).toBe('The evidence points to the claim being true.');
+});
+
+test('the calibration note matches the handover copy', () => {
+  expect(calibrationNote(51)).toBe('About half of posts scored near 50 turned out true.');
+  expect(calibrationNote(57)).toBe('About 6 in 10 posts scored near 60 turned out true.');
+  expect(calibrationNote(82)).toBe('About 8 in 10 posts scored near 80 turned out true.');
+  expect(calibrationNote(3)).toBe('Fewer than 1 in 10 posts scored under 5 turned out true.');
+  expect(calibrationNote(97)).toBe('More than 9 in 10 posts scored over 95 turned out true.');
 });
 
 test('bars are 4 px a point, at most 40 px', () => {

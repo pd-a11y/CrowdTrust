@@ -1,4 +1,4 @@
-/* CrowdTrust design tokens
+/* CrowdTrust design tokens, Pass 7.1, with two tooltip tokens from Pass 7.6
    Colours, type, spacing, corners, sizes and motion. Every component reads these custom properties.
    The same values, with descriptions, are in tokens.json. */
 
@@ -29,8 +29,8 @@
   --ct-color-quiet: #eef0f3;          /* tonal buttons, zones that aren't current, progress track */
   --ct-color-line: #e3e6ea;           /* dividers and card outlines */
   --ct-color-line-strong: #8b929c;    /* field borders, the zero line, ruler ticks (3.1:1 on paper) */
-  --ct-color-ink-muted: #59616c;      /* secondary text (6.3:1 on paper, 5.5:1 on quiet) */
-  --ct-color-ink: #15181c;            /* text, marker, reason bars, destructive button */
+  --ct-color-ink-muted: #59616c;      /* secondary text, reason bars (6.3:1 on paper, 5.5:1 on quiet) */
+  --ct-color-ink: #15181c;            /* text, marker, destructive button, tooltips */
   --ct-color-ink-hover: #2c3138;      /* destructive button, hover */
   --ct-color-on-ink: #ffffff;         /* text on the destructive button: 17.8:1 */
 
@@ -93,6 +93,7 @@
   --ct-radius-strip: 4px;             /* the two ends of the band strip */
   --ct-radius-bar: 2px;               /* reason bars */
   --ct-radius-track: 3px;             /* progress bar */
+  --ct-radius-tip: 4px;               /* tooltips */
 
   /* ---------------------------------------------------------------- sizes */
   --ct-icon: 20px;                    /* Material Symbols Rounded, weight 500, optical size 24 */
@@ -120,4 +121,5 @@
   --ct-progress-cap: 90%;             /* ... and holds here until the result arrives */
   --ct-progress-hint-after: 3s;       /* "Usually about 10 seconds" */
   --ct-progress-slow-after: 20s;      /* "Taking longer than usual" and Cancel */
+  --ct-tip-delay: 400ms;              /* a tooltip shows once the pointer has rested this long; at once on keyboard focus */
 }

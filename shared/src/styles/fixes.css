@@ -4,3 +4,42 @@
 dialog.ct-sheet { top: auto; width: auto; height: auto; max-width: none; margin: 0; border: 0; color: inherit; }
 dialog.ct-sheet::backdrop { background: var(--ct-color-scrim, rgb(21 24 28 / 45%)); }
 .ct-sheet form { display: contents; }
+
+/* ---- Interaction, beyond the package. Nothing below changes how a screen looks at rest, so the package's renders
+   stay the reference. With reduced motion only the marker and the progress bar move, as the package says. */
+
+/* A pressed control gives way by a pixel; a control busy with a request says so to the pointer; no tap flash on touch. */
+.ct .ct-button:active:not(:disabled), .ct .ct-iconbutton:active { transform: translateY(1px); }
+.ct [aria-busy="true"] { cursor: progress; }
+.ct button, .ct a { -webkit-tap-highlight-color: transparent; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Hover and press states change over 120 ms instead of at once. */
+  .ct .ct-button, .ct .ct-iconbutton, .ct .ct-menu__item, .ct .ct-link, .ct .ct-choice__mark, .ct .ct-field__input {
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  }
+
+  /* The result reveal (ui/reveal.ts): as the marker glides and the number counts up, the reason bars draw out from the
+     zero line and their values follow, so the three parts of the verdict arrive as one movement. */
+  .ct-reasons__grid.is-revealing .ct-reason__fill { animation: ct-bar-in 420ms cubic-bezier(0.2, 0.7, 0.3, 1) 120ms both; }
+  .ct-reasons__grid.is-revealing .ct-reason__fill[style^="left"] { transform-origin: left center; }
+  .ct-reasons__grid.is-revealing .ct-reason__fill[style^="right"] { transform-origin: right center; }
+  .ct-reasons__grid.is-revealing .ct-reason__value { animation: ct-fade-in 300ms ease-out 240ms both; }
+  @keyframes ct-bar-in { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+  @keyframes ct-fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+  /* The chosen thumb gives a small nod. */
+  .ct-helpful .ct-iconbutton.is-just-pressed > .ct-icon { animation: ct-pop 240ms cubic-bezier(0.2, 0.7, 0.3, 1); }
+  @keyframes ct-pop { 40% { transform: scale(1.25); } }
+
+  /* A sheet rises from the bottom edge and its backdrop fades in over 180 ms, as a bottom sheet is expected to. */
+  dialog.ct-sheet[open] { animation: ct-sheet-in 180ms cubic-bezier(0.2, 0.7, 0.3, 1); }
+  dialog.ct-sheet[open]::backdrop { animation: ct-fade-in 180ms ease-out; }
+  @keyframes ct-sheet-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+}
+
+/* On the wide website a dialog sits in the middle (package: translate(-50%, -50%)), so it fades in and settles in place. */
+@media (prefers-reduced-motion: no-preference) and (min-width: 720px) {
+  .ct-web dialog.ct-sheet[open] { animation-name: ct-dialog-in; }
+  @keyframes ct-dialog-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); } to { opacity: 1; transform: translate(-50%, -50%); } }
+}

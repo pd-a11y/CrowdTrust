@@ -1,5 +1,6 @@
 // Sample data from the UI package README, one timeline per post.
 import type { Crowd, FactCheck, History, HistoryEntry, NeedsVotesList, Post, Result, User, VoteList, VoteResult } from '../src/api/types.ts';
+import { ARTICLE } from './article.ts';
 
 const TX = 'https://sepolia.etherscan.io/tx/0x5a1e0c7d3f2b9e8a4c6d1f0b7e2a9c3d5f8b1e4a7c0d2f6b9e3a8c1d4f7b0e2a';
 const TX_HASH = '0x5a1e0c7d3f2b9e8a4c6d1f0b7e2a9c3d5f8b1e4a7c0d2f6b9e3a8c1d4f7b0e2a';
@@ -19,9 +20,11 @@ export const urls = {
   c: 'https://x.com/sample_reader/status/1845000000000000002',
   d: 'https://x.com/sample_ferry_news/status/1845000000000000003',
   unreadable: 'https://x.com/sample_city_news/status/1845123456789012345',
+  /** Sample D's link, pasted while X wasn't responding (04b). */
+  unavailable: 'https://x.com/sample_ferry_news/status/1845567890123456789',
 } as const;
 
-export const texts = { buses: BUSES } as const;
+export const texts = { buses: BUSES, article: ARTICLE } as const;
 
 const post = (id: string, url: string, handle: string, day: string, text: string): Post => ({
   post_id: id,
@@ -142,11 +145,21 @@ export const b12 = (signedIn = false): Result => ({
   crowd: hidden('low', 'no_votes', signedIn),
 });
 
+/** Sample B, 12 Oct: the score came back before its reasons (09b), or without them (09c). API v1.3's `reasons_status`. */
+export const b12Pending = (signedIn = false): Result => ({ ...b12(signedIn), reasons: null, reasons_status: 'pending' });
+export const b12Unavailable = (signedIn = false): Result => ({ ...b12(signedIn), reasons: null, reasons_status: 'unavailable' });
+
 /** Sample B, 13 Oct, before this user votes (12, 14–15, 17, 21). */
 export const b13 = (signedIn = false): Result => ({
   ...b12(signedIn),
   score: score(51, 'uncertain', 51, '2026-10-13'),
   crowd: hidden('low', 'few_votes', signedIn),
+});
+
+/** Sample B, 13 Oct, signed in, after the search for fact-checks timed out (12b). API v1.3's `fact_check.searched`. */
+export const b13NotSearched = (signedIn = true): Result => ({
+  ...b13(signedIn),
+  fact_check: { ...noFactCheck('2026-11-11'), searched: false },
 });
 
 /** Sample B, 13 Oct, with a related fact-check that doesn't apply (08). */
@@ -187,7 +200,7 @@ export const b14 = (): Result => ({
   crowd: { ...bVoted, cannot_vote_reason: 'verdict_published' },
 });
 
-/** Sample A, after the 13 Oct recheck (07, 07d). */
+/** Sample A, after the 13 Oct recheck (07, 07d, 25d, 25e). */
 export const a13 = (): Result => ({
   post: posts.a,
   gate: gatePass,
@@ -259,6 +272,13 @@ export const d13 = (): Result => ({
   machine: { m: 51, c: 47, s: 56, author: { handle: 'sample_ferry_news', reputation: 0.75, true_count: 2, false_count: 0 }, website_rating: null },
   fact_check: noFactCheck('2026-11-12'),
   crowd: hidden('medium', null, false),
+});
+
+/** Sample D earlier on 13 Oct, while its voters were divided, before you vote (10b). */
+export const d13Split = (): Result => ({
+  ...d13(),
+  score: score(51, 'uncertain', 51, '2026-10-13'),
+  crowd: hidden('low', 'split_votes', false),
 });
 
 /** Sample B's wording, pasted on 13 Oct (11, 11d, 22). */

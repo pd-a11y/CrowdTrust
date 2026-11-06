@@ -1,7 +1,7 @@
-// The panel's views laid out as website pages: 22 for results, the 21 hero for the paste box.
-import type { Result } from '@shared/api/types';
+// The panel's views laid out as website pages: 22 for results, the 21 hero for the paste box, 22b for a link with no result.
+import type { Result, UnreadableReason } from '@shared/api/types';
 import { day } from '@shared/model/format';
-import { renderView, type Alert, type Handlers, type Links, type View } from '@shared/panel/view';
+import { ALERTS, renderView, type Handlers, type Links, type View } from '@shared/panel/view';
 import { h, type Child } from '@shared/ui/h';
 import { icon } from '@shared/ui/icons';
 import { act, draftOf, gateMessage, progressBlock, reasons, verdict, why, type Draft } from '@shared/ui/parts';
@@ -9,16 +9,20 @@ import { act, draftOf, gateMessage, progressBlock, reasons, verdict, why, type D
 /** Errors go back to the home page, with the input kept and the message under it (21b). */
 export const HOME_ERROR = 'ct:home-error';
 
-const ALERTS: Record<Alert | 'unreadable', { key: string; rest: string }> = {
-  busy: { key: 'CrowdTrust is busy right now.', rest: 'Your text is kept. Try again in a moment.' },
-  rate_limited: { key: 'Too many checks in a short time.', rest: 'Try again in a few minutes.' },
-  too_long: { key: 'This text is too long.', rest: 'Paste up to 5,000 characters.' },
-  unreadable: { key: 'Couldn\u2019t read this post.', rest: 'It may be private or deleted. Paste the text instead.' },
-};
+export interface HomeMessage {
+  key: string;
+  rest: string;
+}
 
-function backHome(text: string, alert: Alert | 'unreadable' | null) {
-  if (!text && !alert) return h('main');
-  sessionStorage.setItem(HOME_ERROR, JSON.stringify({ text, ...(alert ? ALERTS[alert] : {}) }));
+/** 21b: a link that can't be read; 04b on the website: X didn't respond, so the link stays and Check tries again. */
+export const unreadableMessage = (reason: UnreadableReason | null): HomeMessage => ({
+  key: 'Couldn’t read this post.',
+  rest: reason === 'unavailable' ? 'X didn’t respond. Check again in a moment.' : 'It may be private or deleted. Paste the text instead.',
+});
+
+function backHome(text: string, message: HomeMessage | null) {
+  if (!text && !message) return h('main');
+  sessionStorage.setItem(HOME_ERROR, JSON.stringify({ text, ...message }));
   location.replace('./');
   return h('main');
 }
@@ -45,6 +49,9 @@ export function webPostHeader(draft: Draft, boxed: boolean) {
 
 const checkAnother = () => h('p', { class: 'ct-status' }, icon('add'), h('span', null, h('span', { class: 'ct-status__key' }, h('a', { class: 'ct-link', href: './' }, 'Check another post'))));
 
+/** Report a problem sits under Check another post on the result page and opens the panel's sheet as a dialog (FR-CL-8). */
+const reportLine = (onReport: EventListener) => h('p', { class: 'ct-status' }, icon('flag'), h('span', null, h('a', { class: 'ct-link', href: '#', onclick: onReport }, 'Report a problem')));
+
 function resultLayout(post: Draft, left: Child[], right: Node | null) {
   return h(
     'main',
@@ -63,9 +70,24 @@ function resultPage(result: Result, view: Extract<View, { kind: 'result' }>, on:
   if (!result.score) return resultLayout(draft, [gateMessage(result, prevent(on.checkAnyway))], null);
   const nav = { details: prevent(on.details), history: prevent(on.history) };
   const applied = result.score.basis === 'fact_check' && result.fact_check?.applies;
+  const helpful = { answer: view.helpful, onAnswer: on.helpful };
   const actEl = act(result, { notice: view.notice, isNewAccount: view.isNewAccount, onVote: on.vote });
-  actEl.append(checkAnother());
-  return resultLayout(draft, [verdict(result, view.change), applied ? why(result, nav) : reasons(result, nav)], actEl);
+  actEl.append(checkAnother(), reportLine(prevent(on.report)));
+  return resultLayout(draft, [verdict(result, view.change), applied ? why(result, nav, helpful) : reasons(result, nav, helpful)], actEl);
+}
+
+/** 22b: a result link with no result behind it, because the post was never checked or its record was deleted (UC-12). */
+export function notChecked(onCheck: () => void) {
+  return h(
+    'main',
+    { class: 'ct-page' },
+    h(
+      'div',
+      { class: 'ct-page__col ct-page__col--form ct-webnote' },
+      h('div', { class: 'ct-article' }, h('h1', null, 'Not checked yet'), h('p', { class: 'ct-article__lead' }, 'There’s no result for this post yet. Check it now to see its Trust Index.')),
+      h('a', { class: 'ct-button ct-button--primary', href: '#', onclick: prevent(onCheck) }, 'Check this post'),
+    ),
+  );
 }
 
 /** Sub-pages (details, history, account, votes): the panel's markup in the page column. */
@@ -83,9 +105,9 @@ function inColumn(view: View, on: Handlers, links: Links) {
 export function renderWebView(view: View, on: Handlers, links: Links): HTMLElement {
   switch (view.kind) {
     case 'start':
-      return backHome(view.text, view.alert);
+      return backHome(view.text, view.alert && ALERTS[view.alert]);
     case 'unreadable':
-      return backHome(view.text, 'unreadable');
+      return backHome(view.text, unreadableMessage(view.reason));
     case 'checking':
       return resultLayout(view.draft, [progressBlock(view.elapsed, view.typical, prevent(on.cancel))], null);
     case 'result':

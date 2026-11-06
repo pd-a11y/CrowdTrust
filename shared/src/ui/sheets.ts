@@ -1,14 +1,16 @@
-// Sheets as native dialogs (package README, Accessibility): 14–14h, 19b, 25–25c; on the website 26b, 27, 27b.
+// Sheets as native dialogs (package README, Accessibility): 14–14h, 19b, 25–25e; on the website 26b, 27, 27b and Report a problem.
 import type { Vote } from '../api/types';
 import type { AuthErrorCode } from '../auth/port';
+import type { Problem, ProblemReport } from '../feedback';
 import { h, type Child } from './h';
 import { icon } from './icons';
-import { iconButton, link } from './parts';
+import { backButton, iconButton, link } from './parts';
 
 export type Sheet =
   | { kind: 'vote_sign_in'; vote: Vote }
   | { kind: 'choose'; from: 'menu' | 'page' }
-  | { kind: 'menu'; email: string | null }
+  /** Over a result the Menu starts with Check another post and ends with Report a problem (FR-CL-8). */
+  | { kind: 'menu'; email: string | null; overResult: boolean }
   | { kind: 'privacy'; next: 'google' | 'email' }
   | { kind: 'sign_up'; email: string; error: AuthErrorCode | null }
   | { kind: 'sign_in'; email: string; error: AuthErrorCode | null }
@@ -16,7 +18,10 @@ export type Sheet =
   | { kind: 'reset_sent'; email: string }
   | { kind: 'verify'; email: string; vote: Vote | null; notYet: boolean }
   | { kind: 'failed'; vote: Vote | null }
-  | { kind: 'delete' };
+  | { kind: 'delete' }
+  /** 25d: the fact-check choice shows only when the result shows a fact-check, applied or related. */
+  | { kind: 'report'; factCheck: boolean; error: 'failed' | null }
+  | { kind: 'report_sent' };
 
 export interface SheetHandlers {
   close(): void;
@@ -34,6 +39,9 @@ export interface SheetHandlers {
   resend(): void;
   differentEmail(): void;
   confirmDelete(): void;
+  newCheck(): void;
+  report(): void;
+  sendReport(report: ProblemReport): void;
 }
 
 export interface SheetLinks {
@@ -52,6 +60,13 @@ const ERRORS: Record<AuthErrorCode, string> = {
   invalid_email: 'Check the email address.',
   link_expired: 'This link no longer works.',
 };
+
+/** The choices of Report a problem, in order; `id` is what the markup carries, `problem` what is kept. */
+const PROBLEMS: { id: string; problem: Problem; text: string }[] = [
+  { id: 'factcheck', problem: 'fact_check', text: 'The fact-check is about a different claim' },
+  { id: 'link', problem: 'link', text: 'A link doesn’t work' },
+  { id: 'other', problem: 'other', text: 'Something else' },
+];
 
 const prevent = (fn: () => void) => (e: Event) => {
   e.preventDefault();
@@ -77,15 +92,16 @@ function field(name: 'email' | 'password', label: string, value: string, autocom
   return h('div', { class: 'ct-field' }, h('label', { class: 'ct-field__label', for: name }, label), input, hint && h('p', { class: 'ct-field__hint', id: `${name}-hint` }, hint));
 }
 
-const errorLine = (code: AuthErrorCode | null) => code && h('p', { class: 'ct-alert', role: 'alert' }, icon('info-fill'), h('span', null, ERRORS[code]));
+const alertLine = (text: string | null) => text && h('p', { class: 'ct-alert', role: 'alert' }, icon('info-fill'), h('span', null, text));
+const errorLine = (code: AuthErrorCode | null) => alertLine(code && ERRORS[code]);
 
 export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, titleId = 'sheet-title'): HTMLDialogElement {
   const dialog = (title: string, head: 'close' | 'back', ...body: Child[]) => {
     const titleEl = h('h2', { class: 'ct-sheet__title', id: titleId }, title);
     const headEl =
       head === 'close'
-        ? h('div', { class: 'ct-sheet__head' }, titleEl, iconButton('Close', 'close', prevent(on.close)))
-        : h('div', { class: 'ct-sheet__head' }, h('a', { class: 'ct-iconbutton', href: '#', 'aria-label': 'Back', onclick: prevent(on.back) }, icon('arrow_back')), titleEl);
+        ? h('div', { class: 'ct-sheet__head' }, titleEl, iconButton('Close', 'close', prevent(on.close), 'end'))
+        : h('div', { class: 'ct-sheet__head' }, backButton(prevent(on.back)), titleEl);
     return h('dialog', { class: 'ct-sheet', 'aria-labelledby': titleId }, headEl, ...body);
   };
 
@@ -126,9 +142,11 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
         h(
           'ul',
           { class: 'ct-menu' },
+          sheet.overResult && h('li', null, action('Check another post', on.newCheck, 'ct-menu__item')),
           h('li', null, sheet.email ? action('Account', on.account, 'ct-menu__item') : action('Sign in', on.signIn, 'ct-menu__item')),
           h('li', null, newTab('How it works', links.howItWorks, 'ct-menu__item')),
           h('li', null, newTab('Privacy', links.privacy, 'ct-menu__item')),
+          sheet.overResult && h('li', null, action('Report a problem', on.report, 'ct-menu__item')),
         ),
       );
     case 'privacy':
@@ -217,10 +235,46 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
         h('button', { class: 'ct-button ct-button--ink ct-button--block', type: 'button', onclick: prevent(on.confirmDelete) }, 'Delete account'),
         secondary('Cancel', on.close),
       );
+    case 'report': {
+      const choices = PROBLEMS.filter((p) => sheet.factCheck || p.problem !== 'fact_check');
+      const form = h(
+        'form',
+        { class: 'ct-report' },
+        h(
+          'fieldset',
+          { class: 'ct-choices' },
+          h('legend', { class: 'ct-choices__legend' }, 'What’s wrong with this result?'),
+          ...choices.map((p, i) =>
+            h(
+              'label',
+              { class: 'ct-choice', for: `problem-${p.id}` },
+              h('input', { class: 'ct-choice__input', type: 'radio', id: `problem-${p.id}`, name: 'problem', value: p.id, checked: i === 0 }),
+              h('span', { class: 'ct-choice__mark', 'aria-hidden': 'true' }),
+              h('span', null, p.text),
+            ),
+          ),
+        ),
+        h('div', { class: 'ct-field' }, h('label', { class: 'ct-field__label', for: 'report-details' }, 'Details (optional)'), h('textarea', { class: 'ct-field__input ct-field__input--area', id: 'report-details', name: 'details' })),
+        alertLine(sheet.error && 'Couldn’t send the report. Try again.'),
+        h('p', { class: 'ct-sheet__meta' }, 'Reports go to the CrowdTrust team. They don’t change the score.'),
+        submit('Send report'),
+      );
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const chosen = form.querySelector<HTMLInputElement>('input[name="problem"]:checked')?.value;
+        on.sendReport({
+          problem: PROBLEMS.find((p) => p.id === chosen)?.problem ?? 'other',
+          details: (form.querySelector<HTMLTextAreaElement>('[name="details"]')?.value ?? '').trim(),
+        });
+      });
+      return dialog('Report a problem', 'close', form);
+    }
+    case 'report_sent':
+      return dialog('Report sent', 'close', h('p', { class: 'ct-sheet__text' }, 'The CrowdTrust team will look into it.'), secondary('Done', on.close));
   }
 }
 
-/** Opens a sheet modally; Tab wraps inside it and Escape calls `onDismiss`. */
+/** Opens a sheet modally; Tab wraps inside it, the arrow keys move through the Menu, and Escape calls `onDismiss`. */
 export function openSheet(container: Element, sheet: HTMLDialogElement, onDismiss: () => void): HTMLDialogElement {
   container.append(sheet);
   sheet.addEventListener('cancel', (e) => {
@@ -228,6 +282,7 @@ export function openSheet(container: Element, sheet: HTMLDialogElement, onDismis
     onDismiss();
   });
   sheet.addEventListener('keydown', (e) => {
+    if (moveInMenu(sheet, e)) return;
     if (e.key !== 'Tab') return;
     const items = Array.from(sheet.querySelectorAll<HTMLElement>('a[href], button:not([hidden]), input, textarea'));
     const first = items[0];
@@ -241,4 +296,16 @@ export function openSheet(container: Element, sheet: HTMLDialogElement, onDismis
   });
   sheet.showModal();
   return sheet;
+}
+
+/** In the Menu, ArrowDown and ArrowUp move through the rows and wrap; Home and End go to the first and last. */
+function moveInMenu(sheet: HTMLDialogElement, e: KeyboardEvent): boolean {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return false;
+  const rows = Array.from(sheet.querySelectorAll<HTMLElement>('.ct-menu__item'));
+  if (!rows.length) return false;
+  const at = rows.indexOf(document.activeElement as HTMLElement);
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 : e.key === 'ArrowDown' ? (at + 1) % rows.length : (at <= 0 ? rows.length : at) - 1;
+  e.preventDefault();
+  rows[next]?.focus();
+  return true;
 }

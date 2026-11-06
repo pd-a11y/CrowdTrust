@@ -1,4 +1,4 @@
-// Shared by every website page: styles, header, sign-in and the vote flow.
+// Shared by every website page: styles, header, sign-in, the vote flow and where feedback goes.
 import '@ui/tokens.css';
 import '@ui/components.css';
 import '@ui/js/ct.js';
@@ -8,8 +8,10 @@ import { VoteFlow, type FlowView } from '@shared/auth/flow';
 import type { Sheet } from '@shared/ui/sheets';
 import type { AuthPort, AuthUser } from '@shared/auth/port';
 import { config } from '@shared/config';
+import { localFeedback, webStorage } from '@shared/feedback';
 import { h, s } from '@shared/ui/h';
 import { icon } from '@shared/ui/icons';
+import { tip } from '@shared/ui/parts';
 
 export const auth: AuthPort =
   import.meta.env.VITE_AUTH_MODE === 'fake'
@@ -17,6 +19,9 @@ export const auth: AuthPort =
     : (await import('./auth/firebase')).webAuth();
 
 export const api = createApi({ baseUrl: config.apiBaseUrl, token: () => auth.token() });
+
+/** Was this explanation helpful? and Report a problem stay in this browser until the v1.3 routes exist (shared/src/feedback.ts). */
+export const feedback = localFeedback(webStorage(localStorage));
 
 /** The home page hands its input to the result page. */
 export const PENDING = 'ct:check';
@@ -73,13 +78,13 @@ function header(user: AuthUser | null, page: PageName, signIn: () => void) {
     { class: 'ct-site ct-site--signed-in' },
     lockup(),
     h('nav', { class: 'ct-site__nav', 'aria-label': 'Main' }, h('a', { href: 'how-it-works.html', 'aria-current': current('how') }, 'How it works'), h('a', { href: 'needs-votes.html', 'aria-current': current('needs') }, 'Needs votes')),
-    h('a', { class: 'ct-iconbutton ct-site__account', href: 'account.html', 'aria-label': 'Account', 'aria-current': current('account') }, icon('account_circle')),
+    h('a', { class: 'ct-iconbutton ct-site__account', href: 'account.html', 'aria-label': 'Account', 'aria-current': current('account') }, icon('account_circle'), tip('Account', 'end')),
   );
 }
 
-/** Navigation stands in for the panel's sub-pages. */
-export function pageView(view?: Partial<FlowView>): FlowView {
-  return {
+/** Navigation stands in for the panel's sub-pages. A getter in `view` (the result page's `currentResult`) stays a getter. */
+export function pageView(view: Partial<FlowView> = {}): FlowView {
+  const base: FlowView = {
     root: document.body,
     currentResult: null,
     update: () => {},
@@ -87,8 +92,8 @@ export function pageView(view?: Partial<FlowView>): FlowView {
     showVotes: () => location.assign('account.html'),
     leaveAccount: () => location.assign('./'),
     newCheck: () => location.assign('./'),
-    ...view,
   };
+  return Object.defineProperties(base, Object.getOwnPropertyDescriptors(view));
 }
 
 /** 26b, 27 and 27b name their dialogs by their own ids. */
@@ -96,7 +101,7 @@ const titleId = (sheet: Sheet) =>
   sheet.kind === 'delete' ? 'delete-title' : sheet.kind === 'choose' || sheet.kind === 'sign_in' ? 'signin-title' : 'sheet-title';
 
 export function startSite(page: PageName, view: FlowView = pageView()) {
-  const flow = new VoteFlow({ panel: view, api, auth, consent, links: { howItWorks: links.howItWorks, privacy: links.privacy }, titleId });
+  const flow = new VoteFlow({ panel: view, api, auth, consent, feedback, links: { howItWorks: links.howItWorks, privacy: links.privacy }, titleId });
   const draw = () => document.querySelector('header.ct-site')?.replaceWith(header(auth.current(), page, () => flow.signIn()));
   draw();
   auth.onChange(draw);

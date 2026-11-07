@@ -2,3 +2,5 @@
 httpx2==2.16.0
 jsonschema==4.26.0
 PyYAML==6.0.3
+# Property-based tests of the audit trail (system design 4.3.6).
+hypothesis==6.170.15

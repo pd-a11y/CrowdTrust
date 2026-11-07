@@ -70,3 +70,23 @@ class Settings:
     scheduler_service_account: str = field(
         default_factory=lambda: os.environ.get("SCHEDULER_SERVICE_ACCOUNT", "")
     )
+
+    # 4.1.8: the key behind every post's pseudonym, post_key = HMAC-SHA256(key, post_id ‖ k_post);
+    # in Secret Manager in production. Empty: a development key, so a laptop still gets stable
+    # pseudonyms.
+    audit_hmac_key: str = field(default_factory=lambda: os.environ.get("AUDIT_HMAC_KEY", ""))
+    # UC-10: Sepolia. No RPC URL means no chain: the jobs run, nothing is sent, entries stay
+    # pending.
+    chain_rpc_url: str = field(default_factory=lambda: os.environ.get("CHAIN_RPC_URL", ""))
+    chain_id: int = 11155111
+    chain_contract_address: str = field(
+        default_factory=lambda: os.environ.get("CHAIN_CONTRACT_ADDRESS", "")
+    )
+    chain_private_key: str = field(default_factory=lambda: os.environ.get("CHAIN_PRIVATE_KEY", ""))
+    chain_explorer: str = "https://sepolia.etherscan.io/tx/"
+    # Records per recordBatch transaction (table 4.7), and after how long an unmined transaction
+    # is replaced by one with the same nonce and a higher fee (table 4.9).
+    chain_batch_size: int = 100
+    chain_stuck_minutes: int = 30
+    # The cap on one RPC call; the chain jobs are off the waiting path (NFR-PF-6).
+    chain_timeout_s: float = 10.0

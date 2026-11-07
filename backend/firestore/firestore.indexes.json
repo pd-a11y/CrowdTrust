@@ -32,6 +32,14 @@
         { "fieldPath": "chain_status", "order": "ASCENDING" },
         { "fieldPath": "cause", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "history",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "day", "order": "ASCENDING" },
+        { "fieldPath": "cause", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

@@ -1,6 +1,9 @@
+from datetime import UTC, datetime
+
 from fastapi.routing import APIRoute
 
 from backend.main import create_app
+from backend.service import day_of
 
 from .conftest import SPEC, FakeVerifier, auth, schema_errors
 
@@ -43,6 +46,13 @@ def test_every_response_matches_its_schema(client):
     )
     assert schema_errors("Check", client.get(f"/checks/{check.json()['check_id']}").json()) == []
     assert schema_errors("Health", client.get("/healthz").json()) == []
+    today = day_of(datetime.now(UTC))
+    scheduler = {"Authorization": "Bearer sched-ok"}
+    daily = client.post(f"/internal/chain/daily?day={today}", headers=scheduler)
+    assert daily.status_code == 200 and schema_errors("RunSummary", daily.json()) == []
+    audit = client.get(f"/audit/{today}")
+    assert audit.status_code == 200, audit.text
+    assert schema_errors("AuditDay", audit.json()) == []
 
 
 def test_errors_match_the_error_schema(client):
@@ -52,5 +62,7 @@ def test_errors_match_the_error_schema(client):
         client.get("/posts/x%3A1"),
         client.post("/posts/x%3A1/vote", json={"vote": "real"}),
         client.get("/nowhere"),
+        client.get("/audit/yesterday"),
+        client.get("/audit/2026-01-01"),
     ):
         assert schema_errors("Error", response.json()) == [], response.text

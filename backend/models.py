@@ -1,4 +1,4 @@
-"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.3)."""
+"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.4)."""
 
 from typing import Literal, Self
 
@@ -174,10 +174,16 @@ class Check(Model):
 
 
 class HistoryEntry(Model):
+    v: int
+    seq: int = Field(ge=1)
     at: str
+    day: str
     before: int | None = Field(ge=0, le=100)
     after: int = Score100
     cause: Literal["first_check", "fact_check", "votes"]
+    machine: int = Score100
+    prev_hash: str
+    entry_hash: str | None
     chain_status: Literal["pending", "on_chain"]
     recorded_at: str | None
     tx_hash: str | None
@@ -186,7 +192,26 @@ class HistoryEntry(Model):
 
 class History(Model):
     post_id: str
+    post_key: str
     entries: list[HistoryEntry]
+
+
+class AuditLeaf(Model):
+    post_key: str
+    seq: int = Field(ge=1)
+    entry_hash: str
+
+
+class AuditDay(Model):
+    day: str
+    leaves_before: int = Field(ge=0)
+    entry_count: int = Field(ge=0)
+    leaves: list[AuditLeaf]
+    merkle_root: str
+    chain_status: Literal["pending", "on_chain"]
+    recorded_at: str | None
+    tx_hash: str | None
+    explorer_url: str | None
 
 
 class VoteResult(Model):

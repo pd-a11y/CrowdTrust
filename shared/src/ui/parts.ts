@@ -479,7 +479,7 @@ export function historyList(history: History, howItWorksUrl: string) {
           ? h('p', { class: 'ct-history__change' }, e.after)
           : h('p', { class: 'ct-history__change' }, h('span', { 'aria-hidden': 'true' }, e.before), icon('arrow_forward'), h('span', { 'aria-hidden': 'true' }, e.after), h('span', { class: 'ct-sr' }, `From ${e.before} to ${e.after}`)),
         h('p', { class: 'ct-history__cause' }, causeLabel[e.cause]),
-        recordLine({ post_id: history.post_id, entries: [e] }, 'ct-status ct-history__record', false),
+        recordLine({ post_id: history.post_id, post_key: history.post_key, entries: [e] }, 'ct-status ct-history__record', false),
       ),
     );
   return h(

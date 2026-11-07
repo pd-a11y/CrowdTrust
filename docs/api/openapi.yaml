@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.3.0
+  version: 1.4.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
-    API v1: ten public paths for the Chrome extension and the web version, which both use this one
+    API v1: eleven public paths for the Chrome extension and the web version, which both use this one
     API (FR-CL-4), a health check, and three internal routes that only Cloud Scheduler calls.
 
     This file is the contract. Every API change starts here, then the code (NFR-MT-1).
@@ -34,6 +34,8 @@ tags:
     description: Vote Real or Fake. Needs a verified Firebase account.
   - name: account
     description: The signed-in user's account, votes and deletion.
+  - name: audit
+    description: "The audit trail (system design 4.1.8): what an outsider needs to check the chain's records."
   - name: internal
     description: Called only by Cloud Scheduler, never by the clients.
   - name: ops
@@ -167,6 +169,11 @@ paths:
         Every change to the Trust Index, newest first, with its cause and its on-chain status
         (FR-HS-1, FR-HS-8). Changes caused by votes appear as one entry per post per day, without
         counts (FR-HS-2). No sign-in needed.
+
+        Each entry carries the fields of its canonical form (system design 4.1.8, table 4.7) except
+        the vote counts, which the chain's `ScoreRecorded` event gives, plus `prev_hash` and
+        `entry_hash`; `post_key` is the post's pseudonym on the chain. Anyone can recompute each
+        hash and the chain of hashes from this response and the chain (v1.4).
       x-requirements: [FR-HS-1, FR-HS-2, FR-HS-8]
       security:
         - {}
@@ -385,6 +392,32 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /audit/{day}:
+    get:
+      tags: [audit]
+      operationId: getAuditDay
+      summary: The leaves a day added to the Merkle log, and the day's root
+      description: |
+        Step four of the outsider's check (system design 4.1.8): the hashes of the entries closed on
+        that day, in the log's order (by closing day, then `post_key` and `seq`), the number of leaves
+        before them, and the root and leaf count recorded for the day. Rebuilding the RFC 6962 tree
+        day by day from the first day gives each day's root. 404 until the day has been closed by the
+        daily task. No sign-in needed.
+      x-requirements: [FR-HS-7, NFR-PR-6]
+      security:
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/Day'
+      responses:
+        '200':
+          description: The day's leaves and anchor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditDay'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /healthz:
     get:
       tags: [ops]
@@ -411,7 +444,7 @@ paths:
       operationId: runDailyRecheck
       summary: Daily fact-check recheck
       description: |
-        Skeleton. Cloud Scheduler calls this once a day (UC-09). It searches again for fact-checks on
+        Cloud Scheduler calls this once a day (UC-09). It searches again for fact-checks on
         posts that had none, for 30 days after their first check (FR-FC-5). A new verdict that applies
         sets the Trust Index and updates the author's and the voters' reputation; only votes cast
         before the verdict was published count (FR-CR-4, FR-CR-5).
@@ -433,10 +466,12 @@ paths:
       operationId: runChainBatch
       summary: Record first scores and fact-check changes on Sepolia
       description: |
-        Skeleton. Cloud Scheduler calls this about every 15 minutes (UC-10). It writes the pending
-        first scores and fact-check changes to Sepolia in one transaction (FR-HS-6) and saves the
-        transaction hash on each history entry. Entries from a failed transaction stay pending for the
-        next run. Checks and votes never wait for it (NFR-PF-6).
+        Cloud Scheduler calls this about every 15 minutes (UC-10). It writes the pending first
+        scores and fact-check changes to Sepolia in batches of 100 records (FR-HS-6) and saves the
+        transaction hash on each history entry; a later run marks the entries on chain once the
+        transaction is mined. Entries from a failed transaction stay pending for the next run, a
+        transaction not mined within 30 minutes is replaced with the same nonce, and a batch already
+        sent is never sent again (system design 4.2.2). Checks and votes never wait for it (NFR-PF-6).
       x-internal: true
       x-requirements: [FR-HS-6, FR-HS-8, NFR-PF-6, NFR-SC-5, NFR-SC-6, NFR-PR-6]
       security:
@@ -455,13 +490,23 @@ paths:
       operationId: runChainDaily
       summary: Record the day's vote changes and the daily Merkle root on Sepolia
       description: |
-        Skeleton. Cloud Scheduler calls this once a day (UC-10). It writes one record per post for
-        the day's vote changes, with the score and vote counts at that time (FR-HS-6), and a Merkle
-        root of the whole score history (FR-HS-7).
+        Cloud Scheduler calls this once a day, at 00:10 Asia/Kuala_Lumpur (UC-10). It closes the
+        previous day's vote entries, writes one record per post for them, with the score and vote
+        counts at that time (FR-HS-6), and records the Merkle root of every entry closed so far
+        (FR-HS-7, system design 4.1.8). The day is a parameter, yesterday by default, and a run is
+        safe to repeat: the root of a day is determined by its entries.
       x-internal: true
       x-requirements: [FR-HS-6, FR-HS-7, NFR-PF-6, NFR-SC-5, NFR-SC-6, NFR-PR-6]
       security:
         - schedulerOidc: []
+      parameters:
+        - name: day
+          in: query
+          required: false
+          description: The Malaysian calendar day to close and anchor, `YYYY-MM-DD`. Default yesterday.
+          schema:
+            type: string
+            pattern: '^\d{4}-\d{2}-\d{2}$'
       responses:
         '200':
           $ref: '#/components/responses/RunDone'
@@ -483,6 +528,14 @@ components:
       description: Google-signed OIDC token that Cloud Scheduler attaches, with this service's URL as the audience. Only the scheduler's service account is accepted (NFR-SC-5).
 
   parameters:
+    Day:
+      name: day
+      in: path
+      required: true
+      description: A Malaysian calendar day, `YYYY-MM-DD`.
+      schema:
+        type: string
+        pattern: '^\d{4}-\d{2}-\d{2}$'
     PostId:
       name: post_id
       in: path
@@ -966,10 +1019,12 @@ components:
 
     History:
       type: object
-      required: [post_id, entries]
+      required: [post_id, post_key, entries]
       properties:
         post_id:
           $ref: '#/components/schemas/PostId'
+        post_key:
+          $ref: '#/components/schemas/Hex64'
         entries:
           type: array
           items:
@@ -977,12 +1032,27 @@ components:
 
     HistoryEntry:
       type: object
-      description: One change to the Trust Index (FR-HS-1).
-      required: [at, before, after, cause, chain_status, recorded_at, tx_hash, explorer_url]
+      description: |
+        One change to the Trust Index (FR-HS-1). `v`, `seq`, `cause`, `before`, `after`, `machine`,
+        `at` (as whole UTC seconds), `day` and `prev_hash`, with the history's `post_key` and the
+        vote counts from the chain, are the twelve fields whose RFC 8785 canonical JSON hashes to
+        `entry_hash` (system design 4.1.8, table 4.7).
+      required: [v, seq, at, day, before, after, cause, machine, prev_hash, entry_hash, chain_status, recorded_at, tx_hash, explorer_url]
       properties:
+        v:
+          type: integer
+          description: The version of the canonical form. 1.
+        seq:
+          type: integer
+          minimum: 1
+          description: The entry's number within the post's history, from 1.
         at:
           type: string
           format: date-time
+        day:
+          type: string
+          format: date
+          description: The Malaysian calendar day (Asia/Kuala_Lumpur) the entry belongs to.
         before:
           type: [integer, 'null']
           minimum: 0
@@ -993,6 +1063,15 @@ components:
         cause:
           type: string
           enum: [first_check, fact_check, votes]
+        machine:
+          $ref: '#/components/schemas/Score100'
+        prev_hash:
+          $ref: '#/components/schemas/Hex64'
+        entry_hash:
+          oneOf:
+            - $ref: '#/components/schemas/Hex64'
+            - type: 'null'
+          description: SHA-256 of the canonical form. Null while the day's votes entry is still open.
         chain_status:
           type: string
           enum: [pending, on_chain]
@@ -1162,9 +1241,61 @@ components:
           type: boolean
           description: False while the model is still loading; the startup probe waits for true.
 
+    Hex64:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: 32 bytes as 64 lowercase hex characters.
+
+    AuditLeaf:
+      type: object
+      required: [post_key, seq, entry_hash]
+      properties:
+        post_key:
+          $ref: '#/components/schemas/Hex64'
+        seq:
+          type: integer
+          minimum: 1
+        entry_hash:
+          $ref: '#/components/schemas/Hex64'
+
+    AuditDay:
+      type: object
+      description: What a day added to the Merkle log of closed history entries, and the day's anchor (FR-HS-7).
+      required: [day, leaves_before, entry_count, leaves, merkle_root, chain_status, recorded_at, tx_hash, explorer_url]
+      properties:
+        day:
+          type: string
+          format: date
+        leaves_before:
+          type: integer
+          minimum: 0
+          description: How many leaves the log held before this day.
+        entry_count:
+          type: integer
+          minimum: 0
+          description: How many leaves the log holds after this day; the `entryCount` of the day's `DayRecorded` event.
+        leaves:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLeaf'
+          description: The day's leaves in the log's order. A leaf is SHA-256(0x00 ‖ entry_hash).
+        merkle_root:
+          $ref: '#/components/schemas/Hex64'
+        chain_status:
+          type: string
+          enum: [pending, on_chain]
+        recorded_at:
+          type: [string, 'null']
+          format: date-time
+        tx_hash:
+          type: [string, 'null']
+        explorer_url:
+          type: [string, 'null']
+          format: uri
+
     RunSummary:
       type: object
-      description: Skeleton. What one scheduled run did.
+      description: What one scheduled run did.
       required: [job, started_at, finished_at, processed, failed]
       properties:
         job:

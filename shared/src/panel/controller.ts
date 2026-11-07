@@ -5,7 +5,6 @@ import type { CheckRequest, History, Result, Vote, VoteList } from '../api/types
 import type { Feedback } from '../feedback';
 import { MAX_TEXT, toRequest } from '../model/input';
 import type { Change, Draft, Notice } from '../ui/parts';
-import { revealResult } from '../ui/reveal';
 import { renderView, type Links, type View } from './view';
 
 export type Renderer = typeof renderView;
@@ -125,7 +124,6 @@ export class Panel {
     this.show({ kind: 'result', result, change, notice, isNewAccount, helpful });
     this.host.onResult?.(result);
     window.CT?.glide(this.root.querySelector('.ct-strip'));
-    revealResult(this.root);
     this.watchReasons(result);
   }
 
@@ -168,9 +166,7 @@ export class Panel {
   private rate(helpful: boolean): void {
     if (this.view.kind !== 'result' || !this.result) return;
     this.show({ ...this.view, helpful });
-    const pressed = this.root.querySelector<HTMLElement>('.ct-helpful [aria-pressed="true"]');
-    pressed?.classList.add('is-just-pressed');
-    pressed?.focus();
+    this.root.querySelector<HTMLElement>('.ct-helpful [aria-pressed="true"]')?.focus();
     void this.host.feedback?.rate(this.result.post.post_id, helpful).catch(() => undefined);
   }
 

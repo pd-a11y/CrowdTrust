@@ -24,7 +24,7 @@ The extension and the website show the same result panel, call the same API and 
 | `model/` | Input parsing and the copy rules computed on the client: band lines, the calibration note, signed values, dates |
 | `ui/` | `h()` (creates nodes and sets `textContent`, never `innerHTML` with data), icons, parts, sheets |
 | `panel/` | The result panel's controller and views, used by the side panel and the website |
-| `styles/fixes.css` | Additions to the UI package: sheets as native `<dialog>`, and the interaction details beyond it (sheet motion, hover and press transitions, busy controls), none of which change a screen at rest |
+| `styles/fixes.css` | Additions to the UI package: sheets as native `<dialog>`, and the interaction details beyond it (the sheet's slide-in, hover and press transitions), none of which change a screen at rest |
 | `test/` | Markup parity with the screen files, and the states each fixture renders |
 
 The markup the panel renders is compared one-to-one with the screen files in `ui/screens/`. The differences the app makes on purpose are listed in `src/test/parity.ts`: landmark fixes, sheets as `<dialog>`, and demo-only attributes removed.

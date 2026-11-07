@@ -168,3 +168,57 @@ def test_a_transaction_that_fails_writes_nothing(store):
 
     assert store.run(ok) == "done"
     assert store.get_post("x:9") is not None
+
+
+def test_the_days_queries_and_the_chain_documents(store):
+    closed = {"closed_day": "2026-10-11", "post_key": "b" * 64, "entry_hash": "1" * 64}
+    store.put_history_entry({**entry("x:1", 1, "first_check"), **closed})
+    store.put_history_entry({**entry("x:2", 1, "votes"), "closed_day": None, "post_key": "a" * 64})
+    store.put_history_entry(
+        {**entry("x:3", 1, "votes"), **closed, "post_key": "a" * 64, "entry_hash": "3" * 64}
+    )
+    assert [e["post_id"] for e in store.history_on_day("2026-10-11", "votes")] == ["x:2", "x:3"]
+    assert [e["post_id"] for e in store.history_closed_on("2026-10-11")] == ["x:3", "x:1"]
+    assert store.history_closed_on("2026-10-12") == []
+    assert store.first_history_day() == "2026-10-11"
+
+    anchor = {
+        "day": "2026-10-11",
+        "days": ["2026-10-11"],
+        "leaves_before": 0,
+        "entry_count": 2,
+        "merkle_root": "f" * 64,
+        "subtree_hashes": ["e" * 64],
+        "computed_at": "2026-10-12T00:10:00Z",
+        "batch_id": None,
+        "tx_hash": None,
+        "recorded_at": None,
+    }
+    store.put_day_anchor(anchor)
+    store.put_day_anchor({**anchor, "day": "2026-10-13"})
+    assert store.get_day_anchor("2026-10-11") == anchor
+    assert store.get_day_anchor("2026-10-12") is None
+    assert store.latest_anchor_before("2026-10-13")["day"] == "2026-10-11"
+    assert store.latest_anchor_before("2026-10-14")["day"] == "2026-10-13"
+    assert store.latest_anchor_before("2026-10-11") is None
+
+    batch = {
+        "batch_id": "b_1",
+        "kind": "batch",
+        "payload": {"kind": "batch", "records": [], "keys": [{"post_id": "x:1", "seq": 1}]},
+        "nonce": 0,
+        "created_at": "2026-10-11T00:10:00Z",
+        "replaced": [],
+        "tx_hash": "0xab",
+        "raw": "{}",
+        "bump": 0,
+        "status": "sent",
+        "sent_at": "2026-10-11T00:10:01Z",
+    }
+    store.put_chain_batch(batch)
+    store.put_chain_batch({**batch, "batch_id": "b_2", "status": "mined"})
+    store.put_chain_batch(
+        {**batch, "batch_id": "b_0", "status": "signed", "created_at": "2026-10-11T00:09:00Z"}
+    )
+    assert store.get_chain_batch("b_1") == batch
+    assert [b["batch_id"] for b in store.unfinished_chain_batches()] == ["b_0", "b_1"]

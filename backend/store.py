@@ -133,6 +133,10 @@ class Transaction(Protocol):
     def get_registration(self, key: str) -> dict | None: ...
     def put_registration(self, key: str, registration: dict) -> None: ...
     def delete_registration(self, key: str) -> None: ...
+    def get_day_anchor(self, day: str) -> dict | None: ...
+    def put_day_anchor(self, anchor: dict) -> None: ...
+    def get_chain_batch(self, batch_id: str) -> dict | None: ...
+    def put_chain_batch(self, batch: dict) -> None: ...
 
 
 class Store(Transaction, Protocol):
@@ -146,6 +150,11 @@ class Store(Transaction, Protocol):
     def posts_needing_votes(self, limit: int) -> list[PostRecord]: ...
     def posts_due_for_recheck(self, today: str, limit: int) -> list[PostRecord]: ...
     def pending_history(self, causes: tuple[str, ...]) -> list[dict]: ...
+    def history_on_day(self, day: str, cause: str) -> list[dict]: ...
+    def history_closed_on(self, day: str) -> list[dict]: ...
+    def unfinished_chain_batches(self) -> list[dict]: ...
+    def latest_anchor_before(self, day: str) -> dict | None: ...
+    def first_history_day(self) -> str | None: ...
     def all_posts(self) -> list[PostRecord]: ...
 
 
@@ -186,6 +195,8 @@ class MemoryStore:
         self.history: dict[str, dict] = {}
         self.checks: dict[str, dict] = {}
         self.registrations: dict[str, dict] = {}
+        self.day_anchors: dict[str, dict] = {}
+        self.chain_batches: dict[str, dict] = {}
         self._lock = threading.RLock()
 
     def run(self, fn: Callable[[Transaction], T]) -> T:
@@ -308,6 +319,53 @@ class MemoryStore:
                 for e in self.history.values()
                 if e["chain_status"] == "pending" and e["cause"] in causes
             ]
+
+    def history_on_day(self, day: str, cause: str) -> list[dict]:
+        with self._lock:
+            found = [e for e in self.history.values() if e["day"] == day and e["cause"] == cause]
+            return sorted((copy.deepcopy(e) for e in found), key=lambda e: (e["post_id"], e["seq"]))
+
+    def history_closed_on(self, day: str) -> list[dict]:
+        """The leaves a day adds to the Merkle log, in its order: (post_key, seq) (4.2.4)."""
+        with self._lock:
+            found = [e for e in self.history.values() if e.get("closed_day") == day]
+            return sorted(
+                (copy.deepcopy(e) for e in found), key=lambda e: (e["post_key"], e["seq"])
+            )
+
+    # ---- the chain: day anchors and batches
+
+    def get_day_anchor(self, day: str) -> dict | None:
+        with self._lock:
+            anchor = self.day_anchors.get(day)
+            return copy.deepcopy(anchor) if anchor else None
+
+    def put_day_anchor(self, anchor: dict) -> None:
+        with self._lock:
+            self.day_anchors[anchor["day"]] = copy.deepcopy(anchor)
+
+    def get_chain_batch(self, batch_id: str) -> dict | None:
+        with self._lock:
+            batch = self.chain_batches.get(batch_id)
+            return copy.deepcopy(batch) if batch else None
+
+    def put_chain_batch(self, batch: dict) -> None:
+        with self._lock:
+            self.chain_batches[batch["batch_id"]] = copy.deepcopy(batch)
+
+    def unfinished_chain_batches(self) -> list[dict]:
+        with self._lock:
+            found = [b for b in self.chain_batches.values() if b["status"] in ("signed", "sent")]
+            return sorted((copy.deepcopy(b) for b in found), key=lambda b: b["created_at"])
+
+    def latest_anchor_before(self, day: str) -> dict | None:
+        with self._lock:
+            days = [d for d in self.day_anchors if d < day]
+            return copy.deepcopy(self.day_anchors[max(days)]) if days else None
+
+    def first_history_day(self) -> str | None:
+        with self._lock:
+            return min((e["day"] for e in self.history.values()), default=None)
 
     # ---- checks and registrations
 

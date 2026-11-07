@@ -88,6 +88,11 @@ export interface paths {
          * @description Every change to the Trust Index, newest first, with its cause and its on-chain status
          *     (FR-HS-1, FR-HS-8). Changes caused by votes appear as one entry per post per day, without
          *     counts (FR-HS-2). No sign-in needed.
+         *
+         *     Each entry carries the fields of its canonical form (system design 4.1.8, table 4.7) except
+         *     the vote counts, which the chain's `ScoreRecorded` event gives, plus `prev_hash` and
+         *     `entry_hash`; `post_key` is the post's pseudonym on the chain. Anyone can recompute each
+         *     hash and the chain of hashes from this response and the chain (v1.4).
          */
         get: operations["getPostHistory"];
         put?: never;
@@ -237,6 +242,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/{day}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The leaves a day added to the Merkle log, and the day's root
+         * @description Step four of the outsider's check (system design 4.1.8): the hashes of the entries closed on
+         *     that day, in the log's order (by closing day, then `post_key` and `seq`), the number of leaves
+         *     before them, and the root and leaf count recorded for the day. Rebuilding the RFC 6962 tree
+         *     day by day from the first day gives each day's root. 404 until the day has been closed by the
+         *     daily task. No sign-in needed.
+         */
+        get: operations["getAuditDay"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -270,7 +299,7 @@ export interface paths {
         put?: never;
         /**
          * Daily fact-check recheck
-         * @description Skeleton. Cloud Scheduler calls this once a day (UC-09). It searches again for fact-checks on
+         * @description Cloud Scheduler calls this once a day (UC-09). It searches again for fact-checks on
          *     posts that had none, for 30 days after their first check (FR-FC-5). A new verdict that applies
          *     sets the Trust Index and updates the author's and the voters' reputation; only votes cast
          *     before the verdict was published count (FR-CR-4, FR-CR-5).
@@ -293,10 +322,12 @@ export interface paths {
         put?: never;
         /**
          * Record first scores and fact-check changes on Sepolia
-         * @description Skeleton. Cloud Scheduler calls this about every 15 minutes (UC-10). It writes the pending
-         *     first scores and fact-check changes to Sepolia in one transaction (FR-HS-6) and saves the
-         *     transaction hash on each history entry. Entries from a failed transaction stay pending for the
-         *     next run. Checks and votes never wait for it (NFR-PF-6).
+         * @description Cloud Scheduler calls this about every 15 minutes (UC-10). It writes the pending first
+         *     scores and fact-check changes to Sepolia in batches of 100 records (FR-HS-6) and saves the
+         *     transaction hash on each history entry; a later run marks the entries on chain once the
+         *     transaction is mined. Entries from a failed transaction stay pending for the next run, a
+         *     transaction not mined within 30 minutes is replaced with the same nonce, and a batch already
+         *     sent is never sent again (system design 4.2.2). Checks and votes never wait for it (NFR-PF-6).
          */
         post: operations["runChainBatch"];
         delete?: never;
@@ -316,9 +347,11 @@ export interface paths {
         put?: never;
         /**
          * Record the day's vote changes and the daily Merkle root on Sepolia
-         * @description Skeleton. Cloud Scheduler calls this once a day (UC-10). It writes one record per post for
-         *     the day's vote changes, with the score and vote counts at that time (FR-HS-6), and a Merkle
-         *     root of the whole score history (FR-HS-7).
+         * @description Cloud Scheduler calls this once a day, at 00:10 Asia/Kuala_Lumpur (UC-10). It closes the
+         *     previous day's vote entries, writes one record per post for them, with the score and vote
+         *     counts at that time (FR-HS-6), and records the Merkle root of every entry closed so far
+         *     (FR-HS-7, system design 4.1.8). The day is a parameter, yesterday by default, and a run is
+         *     safe to repeat: the root of a day is determined by its entries.
          */
         post: operations["runChainDaily"];
         delete?: never;
@@ -585,17 +618,36 @@ export interface components {
         };
         History: {
             post_id: components["schemas"]["PostId"];
+            post_key: components["schemas"]["Hex64"];
             entries: components["schemas"]["HistoryEntry"][];
         };
-        /** @description One change to the Trust Index (FR-HS-1). */
+        /**
+         * @description One change to the Trust Index (FR-HS-1). `v`, `seq`, `cause`, `before`, `after`, `machine`,
+         *     `at` (as whole UTC seconds), `day` and `prev_hash`, with the history's `post_key` and the
+         *     vote counts from the chain, are the twelve fields whose RFC 8785 canonical JSON hashes to
+         *     `entry_hash` (system design 4.1.8, table 4.7).
+         */
         HistoryEntry: {
+            /** @description The version of the canonical form. 1. */
+            v: number;
+            /** @description The entry's number within the post's history, from 1. */
+            seq: number;
             /** Format: date-time */
             at: string;
+            /**
+             * Format: date
+             * @description The Malaysian calendar day (Asia/Kuala_Lumpur) the entry belongs to.
+             */
+            day: string;
             /** @description Null for a post's first score. */
             before: number | null;
             after: components["schemas"]["Score100"];
             /** @enum {string} */
             cause: "first_check" | "fact_check" | "votes";
+            machine: components["schemas"]["Score100"];
+            prev_hash: components["schemas"]["Hex64"];
+            /** @description SHA-256 of the canonical form. Null while the day's votes entry is still open. */
+            entry_hash: components["schemas"]["Hex64"] | null;
             /**
              * @description Whether the entry is recorded on Sepolia yet (FR-HS-8). First scores and fact-check changes go in about every 15 minutes; vote changes once a day.
              * @enum {string}
@@ -695,7 +747,33 @@ export interface components {
             /** @description False while the model is still loading; the startup probe waits for true. */
             model_loaded: boolean;
         };
-        /** @description Skeleton. What one scheduled run did. */
+        /** @description 32 bytes as 64 lowercase hex characters. */
+        Hex64: string;
+        AuditLeaf: {
+            post_key: components["schemas"]["Hex64"];
+            seq: number;
+            entry_hash: components["schemas"]["Hex64"];
+        };
+        /** @description What a day added to the Merkle log of closed history entries, and the day's anchor (FR-HS-7). */
+        AuditDay: {
+            /** Format: date */
+            day: string;
+            /** @description How many leaves the log held before this day. */
+            leaves_before: number;
+            /** @description How many leaves the log holds after this day; the `entryCount` of the day's `DayRecorded` event. */
+            entry_count: number;
+            /** @description The day's leaves in the log's order. A leaf is SHA-256(0x00 ‖ entry_hash). */
+            leaves: components["schemas"]["AuditLeaf"][];
+            merkle_root: components["schemas"]["Hex64"];
+            /** @enum {string} */
+            chain_status: "pending" | "on_chain";
+            /** Format: date-time */
+            recorded_at: string | null;
+            tx_hash: string | null;
+            /** Format: uri */
+            explorer_url: string | null;
+        };
+        /** @description What one scheduled run did. */
         RunSummary: {
             /** @enum {string} */
             job: "recheck" | "chain_batch" | "chain_daily";
@@ -805,6 +883,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @description A Malaysian calendar day, `YYYY-MM-DD`. */
+        Day: string;
         /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
         PostId: components["schemas"]["PostId"];
         CheckId: string;
@@ -1118,6 +1198,30 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
         };
     };
+    getAuditDay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A Malaysian calendar day, `YYYY-MM-DD`. */
+                day: components["parameters"]["Day"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The day's leaves and anchor. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditDay"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
     health: {
         parameters: {
             query?: never;
@@ -1168,7 +1272,10 @@ export interface operations {
     };
     runChainDaily: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The Malaysian calendar day to close and anchor, `YYYY-MM-DD`. Default yesterday. */
+                day?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;

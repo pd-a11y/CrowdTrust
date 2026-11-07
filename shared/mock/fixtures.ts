@@ -303,11 +303,19 @@ export const pasted13 = (): Result => ({
   reasons_status: 'ready',
 });
 
-const entry = (day: string, before: number | null, after: number, cause: HistoryEntry['cause'], onChain: boolean): HistoryEntry => ({
+const ZERO_HASH = '0'.repeat(64);
+const sampleHash = (n: number): string => n.toString(16).padStart(64, 'f');
+const entry = (seq: number, day: string, before: number | null, after: number, machine: number, cause: HistoryEntry['cause'], onChain: boolean): HistoryEntry => ({
+  v: 1,
+  seq,
   at: `${day}T12:00:00Z`,
+  day,
   before,
   after,
   cause,
+  machine,
+  prev_hash: seq === 1 ? ZERO_HASH : sampleHash(seq - 1),
+  entry_hash: cause === 'votes' && !onChain ? null : sampleHash(seq),
   chain_status: onChain ? 'on_chain' : 'pending',
   recorded_at: onChain ? `${day}T12:15:00Z` : null,
   tx_hash: onChain ? TX_HASH : null,
@@ -315,13 +323,14 @@ const entry = (day: string, before: number | null, after: number, cause: History
 });
 
 export const history = {
-  b13: { post_id: ids.b, entries: [entry('2026-10-13', 48, 51, 'votes', true), entry('2026-10-12', null, 48, 'first_check', true)] },
+  b13: { post_id: ids.b, post_key: 'b'.repeat(64), entries: [entry(2, '2026-10-13', 48, 51, 48, 'votes', true), entry(1, '2026-10-12', null, 48, 48, 'first_check', true)] },
   b14: {
     post_id: ids.b,
-    entries: [entry('2026-10-14', 51, 10, 'fact_check', false), entry('2026-10-13', 48, 51, 'votes', true), entry('2026-10-12', null, 48, 'first_check', true)],
+    post_key: 'b'.repeat(64),
+    entries: [entry(3, '2026-10-14', 51, 10, 48, 'fact_check', false), entry(2, '2026-10-13', 48, 51, 48, 'votes', true), entry(1, '2026-10-12', null, 48, 48, 'first_check', true)],
   },
-  a13: { post_id: ids.a, entries: [entry('2026-10-13', 21, 10, 'fact_check', true), entry('2026-10-12', null, 21, 'first_check', true)] },
-  pasted13: { post_id: ids.pasted, entries: [entry('2026-10-13', null, 54, 'first_check', true)] },
+  a13: { post_id: ids.a, post_key: 'a'.repeat(64), entries: [entry(2, '2026-10-13', 21, 10, 21, 'fact_check', true), entry(1, '2026-10-12', null, 21, 21, 'first_check', true)] },
+  pasted13: { post_id: ids.pasted, post_key: 'c'.repeat(64), entries: [entry(1, '2026-10-13', null, 54, 54, 'first_check', true)] },
 } satisfies Record<string, History>;
 
 export const user = (provider: 'password' | 'google' = 'password'): User => ({

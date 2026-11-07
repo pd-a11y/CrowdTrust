@@ -6,7 +6,7 @@ import time
 import uuid
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -14,6 +14,7 @@ from starlette.exceptions import HTTPException
 
 from . import models
 from .auth import FirebaseVerifier, Identity, InvalidToken, Verifier
+from .chain import Chain, NoChain
 from .errors import ApiError
 from .pipeline import Pipeline
 from .scheduler import GoogleOidcVerifier, SchedulerVerifier
@@ -39,15 +40,22 @@ def create_app(
     pipeline: Pipeline | None = None,
     scheduler: SchedulerVerifier | None = None,
     clock=None,
+    chain: Chain | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     verifier = verifier or FirebaseVerifier(settings.firebase_project_id)
     scheduler = scheduler or GoogleOidcVerifier(
         settings.scheduler_audience, settings.scheduler_service_account
     )
-    service = Service(settings, store or default_store(settings), pipeline or Pipeline(), clock)
+    service = Service(
+        settings,
+        store or default_store(settings),
+        pipeline or Pipeline(),
+        clock,
+        chain or NoChain(),
+    )
 
-    app = FastAPI(title="CrowdTrust API", version="1.3.0")
+    app = FastAPI(title="CrowdTrust API", version="1.4.0")
     app.state.service = service
     app.add_middleware(
         CORSMiddleware,
@@ -198,6 +206,10 @@ def create_app(
     def get_history(post_id: str):
         return service.history(post_id)
 
+    @app.get("/audit/{day}", response_model=models.AuditDay)
+    def audit_day(day: Annotated[str, Path(pattern=r"^\d{4}-\d{2}-\d{2}$")]):
+        return service.audit_day(day)
+
     @app.post("/posts/{post_id}/vote", response_model=models.VoteResult)
     def vote(post_id: str, body: models.VoteRequest, who: Required):
         return service.vote(post_id, body.vote, who)
@@ -250,8 +262,10 @@ def create_app(
         response_model=models.RunSummary,
         response_model_exclude_unset=True,
     )
-    def run_chain_daily(_: Scheduled):
-        return service.run_job("chain_daily")
+    def run_chain_daily(
+        _: Scheduled, day: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None
+    ):
+        return service.run_job("chain_daily", day=day)
 
     return app
 

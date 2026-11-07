@@ -66,6 +66,10 @@ DIRECT = (
     "get_registration",
     "put_registration",
     "delete_registration",
+    "get_day_anchor",
+    "put_day_anchor",
+    "get_chain_batch",
+    "put_chain_batch",
 )
 
 
@@ -180,6 +184,18 @@ class _Access:
 
     def delete_registration(self, key):
         self._delete("checks", REGISTRATION + key)
+
+    def get_day_anchor(self, day):
+        return self._get("day_anchors", day)
+
+    def put_day_anchor(self, anchor):
+        self._set("day_anchors", anchor["day"], anchor)
+
+    def get_chain_batch(self, batch_id):
+        return self._get("chain_batches", batch_id)
+
+    def put_chain_batch(self, batch):
+        self._set("chain_batches", batch["batch_id"], batch)
 
 
 class FirestoreStore:
@@ -304,6 +320,42 @@ class FirestoreStore:
             .where(filter=self._field("cause", "in", list(causes)))
         )
         return [_from_doc(d.to_dict()) for d in self._stream(query)]
+
+    def history_on_day(self, day, cause):
+        query = (
+            self._col("history")
+            .where(filter=self._field("day", "==", day))
+            .where(filter=self._field("cause", "==", cause))
+        )
+        entries = [_from_doc(d.to_dict()) for d in self._stream(query)]
+        return sorted(entries, key=lambda e: (e["post_id"], e["seq"]))
+
+    def history_closed_on(self, day):
+        query = self._col("history").where(filter=self._field("closed_day", "==", day))
+        entries = [_from_doc(d.to_dict()) for d in self._stream(query)]
+        return sorted(entries, key=lambda e: (e["post_key"], e["seq"]))
+
+    def unfinished_chain_batches(self):
+        query = self._col("chain_batches").where(
+            filter=self._field("status", "in", ["signed", "sent"])
+        )
+        batches = [_from_doc(d.to_dict()) for d in self._stream(query)]
+        return sorted(batches, key=lambda b: b["created_at"])
+
+    def latest_anchor_before(self, day):
+        query = (
+            self._col("day_anchors")
+            .where(filter=self._field("day", "<", day))
+            .order_by("day", direction="DESCENDING")
+            .limit(1)
+        )
+        found = [_from_doc(d.to_dict()) for d in self._stream(query)]
+        return found[0] if found else None
+
+    def first_history_day(self):
+        query = self._col("history").order_by("day").limit(1)
+        found = [d.to_dict()["day"] for d in self._stream(query)]
+        return found[0] if found else None
 
     def all_posts(self):
         return [PostRecord(**_from_doc(d.to_dict())) for d in self._stream(self._col("posts"))]

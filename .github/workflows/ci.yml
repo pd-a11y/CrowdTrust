@@ -61,6 +61,23 @@ jobs:
         run: ruff format --check .
       - name: Fast tests (tests marked slow need TensorFlow, network or large data)
         run: pytest -m "not slow"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Keep the emulator's jar between runs
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ runner.os }}-firestore
+      - name: The backend tests again, on the Firestore emulator (system design 4.1.4, 4.3.1)
+        env:
+          CROWDTRUST_TEST_STORE: firestore
+          GOOGLE_CLOUD_PROJECT: demo-crowdtrust
+        run: npx --yes firebase-tools@14 emulators:exec --only firestore --project demo-crowdtrust "python -m pytest backend -q"
 
   node:
     name: node

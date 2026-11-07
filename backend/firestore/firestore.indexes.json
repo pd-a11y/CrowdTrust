@@ -1,0 +1,38 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "posts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "needs_votes", "order": "ASCENDING" },
+        { "fieldPath": "crowd.n_eff", "order": "ASCENDING" },
+        { "fieldPath": "post.first_checked_at", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "posts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "recheck_active", "order": "ASCENDING" },
+        { "fieldPath": "recheck_due", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "history",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "post_id", "order": "ASCENDING" },
+        { "fieldPath": "seq", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "history",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "chain_status", "order": "ASCENDING" },
+        { "fieldPath": "cause", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

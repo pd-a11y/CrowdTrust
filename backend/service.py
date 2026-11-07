@@ -2,21 +2,22 @@
 
 The server hides the crowd numbers (FR-VT-5), keeps one running check per post and one run per job
 under a lease
-(4.2.2), calls every module and external service under a time budget, and degrades as table 4.9 of
-the system
-design says, expressing it in the API rather than hiding it (4.2.3).
+in the store (4.2.2), calls every module and external service under a time budget, and degrades as
+table 4.9
+of the system design says, expressing it in the API rather than hiding it (4.2.3). Every transaction
+is a
+function that reads first and writes last, so the store can retry it on contention.
 """
 
 import statistics
-import threading
 import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import Future
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 from crowd.blend import blend
-from crowd.reputation import reputation
+from crowd.reputation import judge_votes, reputation, update_author, verdict_from_score
 
 from .auth import Identity
 from .budget import Budgets, StepFailed, StepTimeout
@@ -26,17 +27,41 @@ from .metrics import Metrics
 from .pipeline import GateResult, Pipeline, ReadPost, Unreadable
 from .ratelimit import RateLimiter
 from .settings import Settings
-from .store import MemoryStore, PostRecord, UserRecord, VoteRecord
+from .store import (
+    AuthorRecord,
+    PostRecord,
+    Store,
+    Transaction,
+    UserRecord,
+    VoteRecord,
+    new_post_key,
+)
 
 # FR-CL-8: reports kept per post; older ones give way.
 MAX_REPORTS = 100
 # UC-09: a recheck run stops after this many failures in a row and leaves the rest to the next run.
 RECHECK_FAILURES_IN_A_ROW = 5
 JOBS = ("recheck", "chain_batch", "chain_daily")
+# A finished or failed check stays readable for this long (table 4.4), then the TTL policy removes
+# it.
+CHECK_KEEP_DAYS = 7
+# The "day" of a history entry and of a recheck: Asia/Kuala_Lumpur, UTC+8, no daylight saving
+# (4.1.4).
+MALAYSIA = timezone(timedelta(hours=8))
+EXPLORER = "https://sepolia.etherscan.io/tx/"
 
 
 def iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def stamp(moment: datetime) -> str:
+    """ISO with a fixed six-digit fraction, so that two stamps compare as strings."""
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def day_of(moment: datetime) -> str:
+    return moment.astimezone(MALAYSIA).date().isoformat()
 
 
 def band(score: int) -> str:
@@ -57,8 +82,13 @@ def failure_kind(error: Exception) -> str:
     return "timeout" if isinstance(error, StepTimeout) else "error"
 
 
+def public(check: dict) -> dict:
+    """A check as the API returns it: without the TTL field the store keeps on it (4.1.4)."""
+    return {key: value for key, value in check.items() if key != "expires_at"}
+
+
 class Service:
-    def __init__(self, settings: Settings, store: MemoryStore, pipeline: Pipeline, clock=None):
+    def __init__(self, settings: Settings, store: Store, pipeline: Pipeline, clock=None):
         self.settings = settings
         self.store = store
         self.pipeline = pipeline
@@ -66,9 +96,6 @@ class Service:
         self.limits = RateLimiter()
         self.budgets = Budgets()
         self.metrics = Metrics()
-        # I3: one running check per post, and one run per job, each under a lease (4.2.2).
-        self._running: dict[str, tuple[str, float]] = {}
-        self._running_lock = threading.Lock()
         self._durations: list[float] = []
 
     # ------------------------------------------------------------------ users
@@ -108,42 +135,62 @@ class Service:
     # ------------------------------------------------------------------ leases (4.2.2)
 
     def _claim(
-        self, key: str, lease_s: float, on_new: Callable[[str], None] | None = None
+        self,
+        key: str,
+        lease_s: float,
+        on_new: Callable[[Transaction, str], None] | None = None,
     ) -> tuple[str, str | None]:
-        """Registers a run under `key`, unless one is running within its lease: then (its id, its
-        id).
+        """Registers a run under `key` in a transaction of its own; see `_lease`."""
+        return self.store.run(lambda tx: self._lease(tx, key, lease_s, on_new))
 
-        An expired lease is taken over (the instance that held it was recycled, 4.2.3). `on_new`
-        runs
-        inside the lock, so a second caller always finds what the first wrote.
+    def _lease(
+        self,
+        tx: Transaction,
+        key: str,
+        lease_s: float,
+        on_new: Callable[[Transaction, str], None] | None = None,
+    ) -> tuple[str, str | None]:
+        """Registers a run under `key` in the store, unless one is running within its lease: then
+        (its id, its id).
+
+        An expired lease is taken over (the instance that held it was recycled, 4.2.3). The
+        registration, the check it marks as interrupted and what `on_new` writes land in the
+        caller's transaction, so a second caller always finds what the first wrote.
         """
-        with self._running_lock:
-            running = self._running.get(key)
-            if running is not None and time.monotonic() - running[1] < lease_s:
-                return running[0], running[0]
-            if running is not None:
-                self.metrics.event("lease_taken_over", kind=key.split(":")[0])
-                if key.startswith("check:"):
-                    self.store.put_check(
-                        {
-                            "check_id": running[0],
-                            "post_id": key.removeprefix("check:"),
-                            "status": "failed",
-                            "error": ApiError(
-                                503, "service_unavailable", "The check was interrupted."
-                            ).body(),
-                        }
-                    )
-            run_id = f"{'chk' if key.startswith('check:') else 'run'}_{uuid.uuid4().hex[:12]}"
-            self._running[key] = (run_id, time.monotonic())
-            if on_new:
-                on_new(run_id)
-            return run_id, None
+        now = self.now()
+        running = tx.get_registration(key)
+        if running is not None and running["expires_at"] > stamp(now):
+            return running["run_id"], running["run_id"]
+        if running is not None:
+            self.metrics.event("lease_taken_over", kind=key.split(":")[0])
+            if key.startswith("check:"):
+                tx.put_check(
+                    {
+                        "check_id": running["run_id"],
+                        "post_id": key.removeprefix("check:"),
+                        "status": "failed",
+                        "error": ApiError(
+                            503, "service_unavailable", "The check was interrupted."
+                        ).body(),
+                        "expires_at": stamp(now + timedelta(days=CHECK_KEEP_DAYS)),
+                    }
+                )
+        run_id = f"{'chk' if key.startswith('check:') else 'run'}_{uuid.uuid4().hex[:12]}"
+        tx.put_registration(
+            key,
+            {"key": key, "run_id": run_id, "expires_at": stamp(now + timedelta(seconds=lease_s))},
+        )
+        if on_new:
+            on_new(tx, run_id)
+        return run_id, None
 
     def _release(self, key: str, run_id: str) -> None:
-        with self._running_lock:
-            if self._running.get(key, (None, 0.0))[0] == run_id:
-                self._running.pop(key, None)
+        def txn(tx: Transaction):
+            running = tx.get_registration(key)
+            if running is not None and running["run_id"] == run_id:
+                tx.delete_registration(key)
+
+        self.store.run(txn)
 
     # ------------------------------------------------------------------ checks
 
@@ -158,18 +205,36 @@ class Service:
         else:
             post_id = text_post_id(request.text)
 
-        stored = self.store.get_post(post_id)
-        rescore = request.override_gate and stored is not None and stored.score is None
-        if stored is not None and not rescore:
-            check_id = f"chk_{uuid.uuid4().hex[:12]}"
-            return 200, self._done(check_id, post_id, stored, identity, from_cache=True)
-
         key = f"check:{post_id}"
-        check_id, running = self._claim(
-            key, self.settings.check_lease_s, lambda new: self._progress(new, post_id, "reading")
-        )
-        if running is not None:
-            return 202, self.store.get_check(running)
+
+        def claim(tx: Transaction):
+            # 4.2.2: the post and its registration are read in one transaction, so a check that
+            # finished while this request waited is served from the cache, never run again (I3).
+            current = tx.get_post(post_id)
+            rescore = request.override_gate and current is not None and current.score is None
+            if current is not None and not rescore:
+                return "done", current, None
+            run_id, running = self._lease(
+                tx,
+                key,
+                self.settings.check_lease_s,
+                lambda t, new: self._progress(new, post_id, "reading", t),
+            )
+            return ("running" if running else "new"), current, running or run_id
+
+        state, stored, check_id = self.store.run(claim)
+        if state == "done":
+            fresh = f"chk_{uuid.uuid4().hex[:12]}"
+            return 200, self._done(fresh, post_id, stored, identity, from_cache=True)
+        if state == "running":
+            check = public(self.store.get_check(check_id))
+            if check["status"] != "done":
+                # Running: poll it (FR-CL-6). Failed: the poll shows the error.
+                return 202, check
+            # It finished between the two reads: the result, as from the cache.
+            fresh = f"chk_{uuid.uuid4().hex[:12]}"
+            finished = self.store.get_post(post_id)
+            return 200, self._done(fresh, post_id, finished, identity, from_cache=True)
 
         started = time.monotonic()
         try:
@@ -183,6 +248,7 @@ class Service:
                     "post_id": post_id,
                     "status": "failed",
                     "error": error.body(),
+                    "expires_at": stamp(self.now() + timedelta(days=CHECK_KEEP_DAYS)),
                 }
             )
             raise
@@ -196,18 +262,26 @@ class Service:
         check = self.store.get_check(check_id)
         if check is None:
             raise ApiError(404, "not_found", "No such check.")
-        return check
+        return public(check)
 
-    def _progress(self, check_id: str, post_id: str, stage: str) -> None:
+    def _progress(
+        self, check_id: str, post_id: str, stage: str, tx: Transaction | None = None
+    ) -> None:
         """What a client polling GET /checks/{id} sees while the check runs (FR-CL-6)."""
-        self.store.put_check(
+        (tx or self.store).put_check(
             {
                 "check_id": check_id,
                 "post_id": post_id,
                 "status": "running",
                 "progress": {"stage": stage, "typical_seconds": self.typical_seconds()},
+                "expires_at": stamp(self.now() + timedelta(days=CHECK_KEEP_DAYS)),
             }
         )
+
+    def _own_vote(self, record: PostRecord, identity: Identity | None) -> VoteRecord | None:
+        if identity is None or record.score is None:
+            return None
+        return self.store.get_vote(record.post["post_id"], identity.uid)
 
     def _done(self, check_id, post_id, record, identity, from_cache) -> dict:
         check = {
@@ -215,9 +289,15 @@ class Service:
             "post_id": post_id,
             "status": "done",
             "from_cache": from_cache,
-            "result": self.result_for(record, self.user_for(identity), identity),
+            "result": self.result_for(record, identity, self._own_vote(record, identity)),
         }
-        self.store.put_check({**check, "result": self.result_for(record, None, None)})
+        self.store.put_check(
+            {
+                **check,
+                "result": self.result_for(record, None, None),
+                "expires_at": stamp(self.now() + timedelta(days=CHECK_KEEP_DAYS)),
+            }
+        )
         return check
 
     def _read(self, request) -> ReadPost:
@@ -284,13 +364,14 @@ class Service:
                 "reason": gate.reason,
                 "overridden": overridden or gate_failed,
             },
+            k_post=stored.k_post if stored and stored.k_post else new_post_key(),
+            history_seq=stored.history_seq if stored else 0,
         )
         if gate.status != "pass" and not overridden:
             self.store.put_post(record)
             return record
 
-        # The lookup and the model run side by side, so step 5 takes the longer of the two, not
-        # their sum (4.2.4).
+        # The lookup and the model run side by side, so step 5 takes the longer of the two (4.2.4).
         self._progress(check_id, post_id, "scoring")
         machine_future = self.budgets.submit(lambda: self.pipeline.machine.score(read))
         facts_future = self.budgets.submit(lambda: self.pipeline.fact_checks.lookup(read))
@@ -362,17 +443,18 @@ class Service:
             self.metrics.event("reasons_unavailable", kind="error")
             self.metrics.event("degraded_check", kind="reasons_unavailable")
 
-        with self.store.transaction():
-            self._rescore(record, "first_check")
-            self.store.put_post(record)
+        def first(tx: Transaction):
+            self._apply_score(tx, record, "first_check")
+            tx.put_post(record)
+
+        self.store.run(first)
         if pending:
             self.budgets.later(lambda: self._fill_reasons(post_id, explain_future))
         return record
 
     def _fill_reasons(self, post_id: str, future: Future) -> None:
         """The background fill after a pending score: ready when the explanation arrives,
-        unavailable
-        past its time.
+        unavailable past its time.
         """
         remaining = max(0.0, self.settings.explain_fill_timeout_s - self.settings.explain_timeout_s)
         try:
@@ -382,22 +464,38 @@ class Service:
             items, status = [], "unavailable"
             self.metrics.event("reasons_unavailable", kind=failure_kind(error))
             self.metrics.event("degraded_check", kind="reasons_unavailable")
-        with self.store.transaction():
-            record = self.store.get_post(post_id)
+
+        def fill(tx: Transaction):
+            record = tx.get_post(post_id)
             if record is None or record.reasons_status != "pending":
-                return
+                return False
             record.items = items
             record.reasons_status = status
-            self.store.put_post(record)
-        if status == "ready":
+            tx.put_post(record)
+            return True
+
+        if self.store.run(fill) and status == "ready":
             self.metrics.event("reasons_filled")
 
     # ------------------------------------------------------------------ scoring
 
-    def _rescore(self, record: PostRecord, cause: str) -> None:
-        """Blends M with the votes (F6) and logs a change in the history (FR-HS-1)."""
+    def _apply_score(
+        self, tx: Transaction, record: PostRecord, cause: str, last: dict | None = None
+    ) -> None:
+        """Blends M with the vote totals (F6), keeps the derived query fields, and logs a change in
+        the history (FR-HS-1), through `tx`.
+
+        `last` is the post's latest history entry, read by the caller before any write: a change
+        from votes on the same Malaysian day accumulates on it (FR-HS-2).
+        """
+        now = self.now()
         m = record.machine["m"]
-        votes = [(v.weight, v.choice) for v in record.votes.values()]
+        votes = [
+            (weight, choice)
+            for weight, choice in ((record.real_weight, "real"), (record.fake_weight, "fake"))
+            if weight > 0
+        ]
+        n_votes = record.real_votes + record.fake_votes
         mix = blend(machine_score=m, votes=votes)
         blended = max(0, min(100, round(mix["trust_index"])))
         fc = record.fact_check or {}
@@ -409,45 +507,74 @@ class Service:
             "band": band(trust),
             "basis": "fact_check" if applies else "blended",
             "blended_index": blended,
-            "updated_at": iso(self.now()),
+            "updated_at": iso(now),
             "model_version": self.settings.model_version,
         }
         record.crowd = {
             "weight_level": mix["weight_level"],
-            "low_weight_reason": "no_votes" if not votes else mix["low_weight_reason"],
+            "low_weight_reason": "no_votes" if n_votes == 0 else mix["low_weight_reason"],
             "weight": round(mix["weight"], 4),
             "real_share": round(mix["real_share"], 1),
             "n_eff": round(mix["n_eff"], 2),
-            "real_votes": sum(1 for v in record.votes.values() if v.choice == "real"),
-            "fake_votes": sum(1 for v in record.votes.values() if v.choice == "fake"),
+            "real_votes": record.real_votes,
+            "fake_votes": record.fake_votes,
             "effect": blended - m,
-            "label": crowd_label(mix["real_share"], len(votes)),
+            "label": crowd_label(mix["real_share"], n_votes),
         }
+        record.voting_open = not applies
+        record.needs_votes = not applies and band(trust) == "uncertain"
+        today = day_of(now)
+        record.recheck_active = (
+            bool(fc) and not applies and (fc.get("recheck_until") or "") >= today
+        )
+        # Not searched (the lookup failed): due at the next run; else on the day of next_recheck_at.
+        if not record.recheck_active:
+            record.recheck_due = None
+        elif not fc.get("searched") or not fc.get("next_recheck_at"):
+            record.recheck_due = today
+        else:
+            due = datetime.fromisoformat(fc["next_recheck_at"].replace("Z", "+00:00"))
+            record.recheck_due = day_of(due)
         if before == trust and cause != "first_check":
             return
-        today = self.now().date().isoformat()
-        last = record.history[-1] if record.history else None
-        if cause == "votes" and last and last["cause"] == "votes" and last["at"][:10] == today:
-            last["after"] = trust
-            last["at"] = iso(self.now())
+        if cause == "votes" and last and last["cause"] == "votes" and last["day"] == today:
+            last.update(
+                {
+                    "after": trust,
+                    "at": iso(now),
+                    "machine": m,
+                    "real_votes": record.real_votes,
+                    "fake_votes": record.fake_votes,
+                }
+            )
+            tx.put_history_entry(last)
             return
-        record.history.append(
+        record.history_seq += 1
+        tx.put_history_entry(
             {
-                "at": iso(self.now()),
+                "post_id": record.post["post_id"],
+                "seq": record.history_seq,
+                "at": iso(now),
+                "day": today,
                 "before": before,
                 "after": trust,
                 "cause": cause,
+                "machine": m,
+                "real_votes": record.real_votes,
+                "fake_votes": record.fake_votes,
                 "chain_status": "pending",
-                "recorded_at": None,
                 "tx_hash": None,
-                "explorer_url": None,
+                "recorded_at": None,
+                "batch_id": None,
+                "entry_hash": None,
+                "prev_hash": None,
             }
         )
 
     # ------------------------------------------------------------------ what a user sees
 
     def result_for(
-        self, record: PostRecord, user: UserRecord | None, identity: Identity | None
+        self, record: PostRecord, identity: Identity | None, own: VoteRecord | None
     ) -> dict:
         result = {
             "post": record.post,
@@ -462,7 +589,6 @@ class Service:
         if record.score is None:
             return result
         crowd = record.crowd
-        own = record.votes.get(user.uid) if user else None
         closed = record.score["basis"] == "fact_check"
         shown = own is not None or closed
         items = list(record.items)
@@ -500,7 +626,9 @@ class Service:
         return record
 
     def get_post(self, post_id: str, identity: Identity | None) -> dict:
-        return self.result_for(self._existing(post_id), self.user_for(identity), identity)
+        record = self._existing(post_id)
+        self.user_for(identity)
+        return self.result_for(record, identity, self._own_vote(record, identity))
 
     # ------------------------------------------------------------------ feedback (FR-CL-7, FR-CL-8)
 
@@ -509,27 +637,48 @@ class Service:
         wait = self.limits.hit(f"helpful:{ip}", 30, 60)
         if wait:
             raise ApiError(429, "rate_limited", "Too many answers.", retry_after=wait)
-        with self.store.transaction():
-            record = self._existing(post_id)
+
+        def txn(tx: Transaction):
+            record = tx.get_post(post_id)
+            if record is None:
+                raise ApiError(404, "not_found", "No such post.")
             record.helpful["helpful" if helpful else "not_helpful"] += 1
-            self.store.put_post(record)
+            tx.put_post(record)
+
+        self.store.run(txn)
 
     def report_problem(self, post_id: str, problem: str, details: str, ip: str) -> None:
         """Report a problem: kept with the post for the team (UC-14), MAX_REPORTS at most."""
         wait = self.limits.hit(f"reports:{ip}", 10, 60)
         if wait:
             raise ApiError(429, "rate_limited", "Too many reports.", retry_after=wait)
-        with self.store.transaction():
-            record = self._existing(post_id)
+
+        def txn(tx: Transaction):
+            record = tx.get_post(post_id)
+            if record is None:
+                raise ApiError(404, "not_found", "No such post.")
             record.reports.append({"problem": problem, "details": details, "at": iso(self.now())})
             del record.reports[:-MAX_REPORTS]
-            self.store.put_post(record)
+            tx.put_post(record)
+
+        self.store.run(txn)
 
     def history(self, post_id: str) -> dict:
-        record = self.store.get_post(post_id)
-        if record is None:
-            raise ApiError(404, "not_found", "No such post.")
-        return {"post_id": post_id, "entries": list(reversed(record.history))}
+        self._existing(post_id)
+        entries = [
+            {
+                "at": e["at"],
+                "before": e["before"],
+                "after": e["after"],
+                "cause": e["cause"],
+                "chain_status": e["chain_status"],
+                "recorded_at": e.get("recorded_at"),
+                "tx_hash": e.get("tx_hash"),
+                "explorer_url": EXPLORER + e["tx_hash"] if e.get("tx_hash") else None,
+            }
+            for e in reversed(self.store.history_of(post_id))
+        ]
+        return {"post_id": post_id, "entries": entries}
 
     # ------------------------------------------------------------------ votes
 
@@ -544,21 +693,34 @@ class Service:
             if wait:
                 raise ApiError(429, "rate_limited", "Too many votes.", retry_after=wait)
         user = self.user_for(identity)
-        with self.store.transaction():
-            record = self.store.get_post(post_id)
+
+        def txn(tx: Transaction):
+            # Three reads (the post, this account's vote, the day's entry), then three writes
+            # (4.1.4).
+            record = tx.get_post(post_id)
             if record is None or record.score is None:
                 raise ApiError(404, "not_found", "No such post.")
             if record.score["basis"] == "fact_check":
                 raise ApiError(409, "voting_closed", "A verdict is published.")
-            if user.uid in record.votes:
+            if tx.get_vote(post_id, user.uid) is not None:
                 raise ApiError(409, "already_voted", "One vote per post.")
-            weight = reputation(user.right, user.wrong)
-            if self.is_new(user):
-                weight = min(weight, self.settings.new_account_cap)
-            record.votes[user.uid] = VoteRecord(choice, weight, iso(self.now()))
-            self._rescore(record, "votes")
-            self.store.put_post(record)
-        result = self.result_for(record, user, identity)
+            last = tx.get_history_entry(post_id, record.history_seq) if record.history_seq else None
+            standing = reputation(user.right, user.wrong)
+            weight = min(standing, self.settings.new_account_cap) if self.is_new(user) else standing
+            vote = VoteRecord(post_id, user.uid, choice, weight, iso(self.now()), standing)
+            if choice == "real":
+                record.real_weight += weight
+                record.real_votes += 1
+            else:
+                record.fake_weight += weight
+                record.fake_votes += 1
+            self._apply_score(tx, record, "votes", last)
+            tx.put_vote(vote)
+            tx.put_post(record)
+            return record, vote
+
+        record, vote = self.store.run(txn)
+        result = self.result_for(record, identity, vote)
         return {
             "post_id": post_id,
             "vote": choice,
@@ -569,41 +731,35 @@ class Service:
 
     def my_votes(self, identity: Identity) -> dict:
         votes = []
-        for record in self.store.all_posts():
-            own = record.votes.get(identity.uid)
-            if own:
-                votes.append(
-                    {
-                        "post_id": record.post["post_id"],
-                        "vote": own.choice,
-                        "cast_at": own.cast_at,
-                        "author_handle": record.post["author_handle"],
-                        "text": record.post["text"],
-                        "trust_index": record.score["trust_index"],
-                        "band": record.score["band"],
-                    }
-                )
-        return {"votes": sorted(votes, key=lambda v: v["cast_at"], reverse=True)}
+        for own in sorted(
+            self.store.votes_of_user(identity.uid), key=lambda v: v.cast_at, reverse=True
+        ):
+            record = self.store.get_post(own.post_id)
+            if record is None or record.score is None:
+                continue
+            votes.append(
+                {
+                    "post_id": own.post_id,
+                    "vote": own.choice,
+                    "cast_at": own.cast_at,
+                    "author_handle": record.post["author_handle"],
+                    "text": record.post["text"],
+                    "trust_index": record.score["trust_index"],
+                    "band": record.score["band"],
+                }
+            )
+        return {"votes": votes}
 
     def delete_me(self, identity: Identity, delete_identity) -> None:
-        """FR-VT-6, FR-HS-5: personal data goes; votes stay, under an anonymous key."""
-        with self.store.transaction():
-            for record in self.store.all_posts():
-                own = record.votes.pop(identity.uid, None)
-                if own:
-                    record.votes[f"deleted:{uuid.uuid4().hex}"] = own
-                    self.store.put_post(record)
-            self.store.delete_user(identity.uid)
+        """FR-VT-6, FR-HS-5: personal data goes; votes stay, under an anonymous key, in this order:
+        the votes, the account's record, then the identity.
+        """
+        self.store.anonymise_votes(identity.uid)
+        self.store.delete_user(identity.uid)
         delete_identity(identity.uid)
 
     def needs_votes(self, limit: int) -> dict:
         """FR-OP-2: uncertain posts with few votes, fewest first, no published verdict."""
-        posts = [
-            r
-            for r in self.store.all_posts()
-            if r.score and r.score["band"] == "uncertain" and r.score["basis"] == "blended"
-        ]
-        posts.sort(key=lambda r: (len(r.votes), r.post["first_checked_at"]))
         return {
             "posts": [
                 {
@@ -613,7 +769,7 @@ class Service:
                     "trust_index": r.score["trust_index"],
                     "band": r.score["band"],
                 }
-                for r in posts[:limit]
+                for r in self.store.posts_needing_votes(limit)
             ]
         }
 
@@ -634,8 +790,7 @@ class Service:
         attempt deadline.
 
         A second trigger while a run holds the lease gets 409 already_running; the scheduler retries
-        later, and
-        the work already done is not repeated because every step is idempotent (4.2.2).
+        later, and the work already done is not repeated because every step is idempotent (4.2.2).
         """
         key = f"job:{job}"
         run_id, running = self._claim(key, self.settings.task_lease_s)
@@ -660,30 +815,18 @@ class Service:
             **extra,
         }
 
-    def _recheck_due(self, record: PostRecord, now: datetime) -> bool:
-        fc = record.fact_check
-        if not fc or fc.get("applies") or not fc.get("recheck_until"):
-            return False
-        if fc["recheck_until"] < now.date().isoformat():
-            return False
-        return not fc.get("searched") or (fc.get("next_recheck_at") or "") <= iso(now)
-
     def _recheck(self) -> tuple[int, int, dict]:
         """UC-09: posts without a verdict are searched again, oldest due first, `recheck_batch` at
-        most
-        per run.
+        most per run.
 
         A lookup that fails leaves the post not searched; five failures in a row end the run. A
-        verdict that
-        applies sets the Trust Index through the rating table (FR-FC-3); the reputation update that
-        follows
-        (FR-CR-4, FR-CR-5) is the crowd module's step and is not wired yet.
+        verdict that applies sets the Trust Index through the rating table (FR-FC-3) and updates
+        the author's and the voters' reputation, counting only votes cast before it (FR-CR-4,
+        FR-CR-5).
         """
-        now = self.now()
-        due = [r for r in self.store.all_posts() if self._recheck_due(r, now)]
-        due.sort(key=lambda r: r.fact_check.get("next_recheck_at") or "")
+        due = self.store.posts_due_for_recheck(day_of(self.now()), self.settings.recheck_batch)
         processed = failed = in_a_row = 0
-        for record in due[: self.settings.recheck_batch]:
+        for record in due:
             if in_a_row >= RECHECK_FAILURES_IN_A_ROW:
                 break
             post = record.post
@@ -709,8 +852,11 @@ class Service:
                 )
                 continue
             in_a_row = 0
-            with self.store.transaction():
-                record = self.store.get_post(post["post_id"]) or record
+
+            def apply(tx: Transaction, post_id=post["post_id"], found=found):
+                record = tx.get_post(post_id)
+                if record is None:
+                    return None
                 fc = {
                     **record.fact_check,
                     "searched": True,
@@ -721,27 +867,63 @@ class Service:
                 if not applies:
                     fc["next_recheck_at"] = iso(self.now() + timedelta(days=1))
                 record.fact_check = fc
-                if applies:
-                    self._rescore(record, "fact_check")
-                self.store.put_post(record)
+                self._apply_score(tx, record, "fact_check")
+                tx.put_post(record)
+                return record if applies else None
+
+            verdict_record = self.store.run(apply)
+            if verdict_record is not None:
+                self._reputation_after_verdict(verdict_record)
             processed += 1
         left = max(0, len(due) - processed - failed)
         return processed, failed + left, {}
 
-    def _pending_entries(self, causes: tuple[str, ...]) -> int:
-        return sum(
-            1
-            for record in self.store.all_posts()
-            for entry in record.history
-            if entry["chain_status"] == "pending" and entry["cause"] in causes
-        )
+    def _reputation_after_verdict(self, record: PostRecord) -> None:
+        """FR-CR-4, FR-CR-5 (F7): the voters who matched the verdict gain, the others lose, counting
+        only votes cast before it was published; the author's record takes the verdict too.
+        """
+        fc = record.fact_check or {}
+        verdict = verdict_from_score(fc.get("mapped_score"))
+        if verdict is None:
+            return
+        published = f"{fc['review_date']}T00:00:00Z" if fc.get("review_date") else iso(self.now())
+        votes = [
+            (v.uid, v.choice, v.cast_at)
+            for v in self.store.votes_of_post(record.post["post_id"])
+            if v.uid
+        ]
+        right, wrong = judge_votes(votes, verdict, published)
+        for uids, field in ((right, "right"), (wrong, "wrong")):
+            for uid in uids:
+
+                def bump(tx: Transaction, uid=uid, field=field):
+                    user = tx.get_user(uid)
+                    if user is not None:
+                        setattr(user, field, getattr(user, field) + 1)
+                        tx.put_user(user)
+
+                self.store.run(bump)
+        handle = record.post.get("author_handle")
+        if handle:
+
+            def author(tx: Transaction):
+                current = tx.get_author(handle) or AuthorRecord(handle)
+                true_count, false_count = update_author(
+                    current.true_count, current.false_count, verdict
+                )
+                current.true_count, current.false_count = true_count, false_count
+                current.right, current.wrong = true_count, false_count
+                tx.put_author(current)
+
+            self.store.run(author)
 
     def _chain_batch(self) -> tuple[int, int, dict]:
         """UC-10, skeleton: nothing is sent to Sepolia yet; the pending entries are counted for the
         next run.
         """
-        return 0, self._pending_entries(("first_check", "fact_check")), {"tx_hashes": []}
+        return 0, len(self.store.pending_history(("first_check", "fact_check"))), {"tx_hashes": []}
 
     def _chain_daily(self) -> tuple[int, int, dict]:
         """UC-10, skeleton: the day's vote entries and the Merkle root wait for the chain work."""
-        return 0, self._pending_entries(("votes",)), {"tx_hashes": [], "merkle_root": None}
+        pending = len(self.store.pending_history(("votes",)))
+        return 0, pending, {"tx_hashes": [], "merkle_root": None}

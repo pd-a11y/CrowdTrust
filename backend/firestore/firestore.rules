@@ -1,0 +1,11 @@
+rules_version = '2';
+
+// NFR-SC-3, system design 4.1.7: the clients never touch the database. The extension and the website call the
+// API, which reaches Firestore through the Admin SDK, outside these rules. Every client read and write is denied.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

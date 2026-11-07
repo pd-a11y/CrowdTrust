@@ -23,6 +23,12 @@ class Settings:
         default_factory=lambda: os.environ.get("FIREBASE_PROJECT_ID", "")
     )
     allowed_origins: list[str] = field(default_factory=lambda: _list("CROWDTRUST_ALLOWED_ORIGINS"))
+    # memory (development, tests) or firestore (4.1.4); Firestore takes the project from the
+    # environment.
+    store: str = field(default_factory=lambda: os.environ.get("CROWDTRUST_STORE", "memory"))
+    google_cloud_project: str = field(
+        default_factory=lambda: os.environ.get("GOOGLE_CLOUD_PROJECT", "")
+    )
     model_version: str = "stub-0"
     # FR-VT-3: a new account's vote weighs at most this much, for this many days.
     new_account_cap: float = 0.2

@@ -33,6 +33,20 @@ def default_store(settings: Settings) -> Store:
     return MemoryStore()
 
 
+def default_chain(settings: Settings) -> Chain:
+    if settings.chain_rpc_url:
+        from .ethereum import EthereumChain
+
+        return EthereumChain(
+            settings.chain_rpc_url,
+            settings.chain_id,
+            settings.chain_contract_address,
+            settings.chain_private_key,
+            settings.chain_timeout_s,
+        )
+    return NoChain()
+
+
 def create_app(
     settings: Settings | None = None,
     verifier: Verifier | None = None,
@@ -52,7 +66,7 @@ def create_app(
         store or default_store(settings),
         pipeline or Pipeline(),
         clock,
-        chain or NoChain(),
+        chain or default_chain(settings),
     )
 
     app = FastAPI(title="CrowdTrust API", version="1.4.0")

@@ -90,3 +90,5 @@ class Settings:
     chain_stuck_minutes: int = 30
     # The cap on one RPC call; the chain jobs are off the waiting path (NFR-PF-6).
     chain_timeout_s: float = 10.0
+    # Table 4.10: a warning in the log when the recorder's wallet holds less than this (0.05 ETH).
+    chain_low_balance_wei: int = 50_000_000_000_000_000

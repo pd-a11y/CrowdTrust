@@ -452,7 +452,10 @@ def test_a_second_run_of_a_job_while_one_holds_the_lease_is_409():
         fact_checks=facts,
     )
     client.post("/checks", json={"url": BUSES})
-    facts.mode = "slow"  # the run now takes long enough for the second trigger to find it
+    # The run now holds the lease for HANG (1 s, under the 2 s budget): longer than a contender's
+    # retry pause on the emulator, so the second trigger finds the registration whichever side
+    # of the first one's commit its read falls on.
+    facts.mode = "hang"
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(
             pool.map(lambda _: client.post("/internal/recheck", headers=SCHED), range(2))

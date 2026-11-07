@@ -23,6 +23,10 @@ class PostRecord:
     score: dict | None = None
     crowd: dict | None = None
     history: list[dict] = field(default_factory=list)
+    reasons_status: str = "ready"
+    # FR-CL-7, FR-CL-8: counts and reports, with no account or IP (NFR-PR-1).
+    helpful: dict[str, int] = field(default_factory=lambda: {"helpful": 0, "not_helpful": 0})
+    reports: list[dict] = field(default_factory=list)
 
 
 @dataclass

@@ -36,11 +36,14 @@ test('every response matches the spec', async () => {
   expect(validate('User', await signedIn().getMe())).toEqual([]);
   expect(validate('VoteList', await signedIn().listMyVotes())).toEqual([]);
   expect(validate('NeedsVotesList', await signedIn().listNeedsVotes())).toEqual([]);
+  await anon().helpful(f.ids.b, true);
+  await anon().report(f.ids.b, { problem: 'link', details: 'The fact-check link gives a 404.' });
 });
 
 test('every request body matches the spec', () => {
   for (const { path, body } of sent.filter((s) => s.body)) {
-    expect(validate(path === '/checks' ? 'CheckRequest' : 'VoteRequest', body)).toEqual([]);
+    const schema = path === '/checks' ? 'CheckRequest' : path.endsWith('/helpful') ? 'HelpfulRequest' : path.endsWith('/report') ? 'ReportRequest' : 'VoteRequest';
+    expect(validate(schema, body)).toEqual([]);
   }
 });
 
@@ -50,6 +53,10 @@ test('an unreadable link is a 422 with its reason', async () => {
 
 test('a link X didn’t answer for is a 422 with reason unavailable (04b, API v1.3)', async () => {
   await expect(anon().check({ url: f.urls.unavailable })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'unavailable' });
+});
+
+test('feedback on a post with no result is a 404', async () => {
+  await expect(anon().helpful('x:1845000000000000099', true)).rejects.toMatchObject({ status: 404, code: 'not_found' });
 });
 
 test('a post with no result is a 404 (22b)', async () => {

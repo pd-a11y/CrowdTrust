@@ -9,6 +9,8 @@ FastAPI, serving the public paths of `docs/api/openapi.yaml`. The contract comes
 - The crowd's numbers are hidden on the server until the user votes or voting closes (FR-VT-5).
 - One vote per post, a weight cap for new accounts and rate limits (FR-VT-2, -3, -4). The limits are per instance.
 - Votes are blended into the Trust Index with `crowd.blend` (F6).
+- Was this explanation helpful? and Report a problem (FR-CL-7, FR-CL-8) are counted and kept per post, with no account or IP address (NFR-PR-1); neither touches a score.
+- Degradation is expressed in the API (v1.3, system design 4.2.3): `fact_check.searched`, `reasons_status` and the `unavailable` reason of `post_unreadable`. The stubs never degrade; the failure handling itself comes with the robustness skeleton.
 
 The other steps of a check are stubs in `pipeline.py`, each replaced by passing a class to `Pipeline(...)` in `main.create_app`:
 
@@ -61,7 +63,7 @@ Checking works without signing in. Voting needs a real Firebase account, because
 | `store.py` | Stored posts, votes, users and checks |
 | `auth.py` | Firebase ID token check and account deletion |
 | `ids.py` | Post IDs: `x:<status id>` and `text:<SHA-256>` |
-| `ratelimit.py` | 30 checks a minute per IP; 10 votes a minute and 100 a day per account |
+| `ratelimit.py` | 30 checks, 30 helpful answers and 10 reports a minute per IP; 10 votes a minute and 100 a day per account |
 | `settings.py` | Values read from the environment, and the constants below |
 
 ## Constants

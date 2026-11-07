@@ -8,7 +8,7 @@ Checks an X post with one click on the toolbar icon or a right-click on the post
 - Sign-in uses Firebase Auth imported from `firebase/auth/web-extension`. Email and password work directly. Google sign-in gets an ID token with `chrome.identity.launchWebAuthFlow` and passes it to `signInWithCredential`.
 - The extension talks only to the CrowdTrust API. It never holds an admin key, a password or a database URL. Host access is X and the API origin only.
 - The toolbar icon shows the current post's band, with the score in its title, so the band is never colour alone.
-- The last score seen for each post is kept in `chrome.storage.local` (post IDs and scores only), so a changed score can be flagged without sign-in. The answers to Was this explanation helpful? and the reports from Report a problem wait there too until the API has routes for them. Clear data on this device, on the account page, forgets all of these and keeps the sign-in and the privacy consent.
+- The last score seen for each post is kept in `chrome.storage.local` (post IDs and scores only), so a changed score can be flagged without sign-in. The reader's own answers to Was this explanation helpful? are kept there too, so a thumb stays pressed; the API counts the answers and keeps the reports, with no account (NFR-PR-1). Clear data on this device, on the account page, forgets all of these and keeps the sign-in and the privacy consent.
 
 ## Run it
 

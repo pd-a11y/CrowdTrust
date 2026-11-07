@@ -1,5 +1,5 @@
 import { ApiError, errorFrom } from './errors';
-import type { Check, CheckRequest, History, NeedsVotesList, PostId, Progress, Result, User, Vote, VoteList, VoteResult } from './types';
+import type { Check, CheckRequest, HelpfulRequest, History, NeedsVotesList, PostId, Progress, ReportRequest, Result, User, Vote, VoteList, VoteResult } from './types';
 
 /** Current Firebase ID token, or null when signed out. */
 export type TokenSource = () => Promise<string | null>;
@@ -71,6 +71,10 @@ export function createApi({ baseUrl, token, fetch: f = globalThis.fetch.bind(glo
     getPost: async (id: PostId) => json<Result>(await request('GET', `/posts/${enc(id)}`, 'optional')),
     getHistory: async (id: PostId) => json<History>(await request('GET', `/posts/${enc(id)}/history`, 'none')),
     vote: async (id: PostId, vote: Vote) => json<VoteResult>(await request('POST', `/posts/${enc(id)}/vote`, 'required', { vote })),
+    /** FR-CL-7: Was this explanation helpful? Counted per post; it never changes a score. */
+    helpful: async (id: PostId, helpful: boolean) => void (await request('POST', `/posts/${enc(id)}/helpful`, 'optional', { helpful } satisfies HelpfulRequest)),
+    /** FR-CL-8: Report a problem, kept for the team. */
+    report: async (id: PostId, report: ReportRequest) => void (await request('POST', `/posts/${enc(id)}/report`, 'optional', report)),
     getMe: async () => json<User>(await request('GET', '/me', 'required')),
     deleteMe: async () => void (await request('DELETE', '/me', 'required')),
     listMyVotes: async () => json<VoteList>(await request('GET', '/me/votes', 'required')),

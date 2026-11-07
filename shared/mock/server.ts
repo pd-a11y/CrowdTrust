@@ -133,6 +133,13 @@ export const server = createServer(async (req, res) => {
       const voted = f.b13Voted();
       return send(res, 200, { ...voted, post_id: postId, vote, crowd: { ...voted.crowd, user_vote: vote } });
     }
+    case 'POST /posts/{id}/helpful':
+    case 'POST /posts/{id}/report': {
+      if (!byId(signedIn)[postId] && !checked.has(postId)) return error(res, 404, 'not_found');
+      const body = (await readJson(req)) as Record<string, unknown> | undefined;
+      const valid = route.endsWith('/helpful') ? typeof body?.helpful === 'boolean' : ['fact_check', 'link', 'other'].includes(String(body?.problem));
+      return valid ? send(res, 204) : error(res, 400, 'invalid_request');
+    }
     case 'GET /me':
       return signedIn ? send(res, 200, f.user()) : error(res, 401, 'unauthorized');
     case 'DELETE /me':

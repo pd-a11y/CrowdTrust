@@ -17,6 +17,9 @@ from .ratelimit import RateLimiter
 from .settings import Settings
 from .store import MemoryStore, PostRecord, UserRecord, VoteRecord
 
+# FR-CL-8: reports kept per post; older ones give way.
+MAX_REPORTS = 100
+
 
 def iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
@@ -205,7 +208,8 @@ class Service:
         until = (
             datetime.fromisoformat(first_checked) + timedelta(days=self.settings.recheck_days)
         ).date()
-        record.fact_check = self.pipeline.fact_checks.lookup(read) or {
+        found = self.pipeline.fact_checks.lookup(read)
+        record.fact_check = {
             "found": False,
             "applies": False,
             "stance": None,
@@ -219,6 +223,9 @@ class Service:
             "review_date": None,
             "next_recheck_at": iso(now + timedelta(days=1)),
             "recheck_until": until.isoformat(),
+            "searched": True,
+            "last_searched_at": iso(now),
+            **(found or {}),
         }
         with self.store.transaction():
             self._rescore(record, "first_check")
@@ -290,6 +297,7 @@ class Service:
             "machine": record.machine,
             "fact_check": record.fact_check,
             "crowd": None,
+            "reasons_status": record.reasons_status,
         }
         if record.score is None:
             return result
@@ -324,11 +332,37 @@ class Service:
         }
         return result
 
-    def get_post(self, post_id: str, identity: Identity | None) -> dict:
+    def _existing(self, post_id: str) -> PostRecord:
         record = self.store.get_post(post_id)
         if record is None:
             raise ApiError(404, "not_found", "No such post.")
-        return self.result_for(record, self.user_for(identity), identity)
+        return record
+
+    def get_post(self, post_id: str, identity: Identity | None) -> dict:
+        return self.result_for(self._existing(post_id), self.user_for(identity), identity)
+
+    # ------------------------------------------------------------------ feedback (FR-CL-7, FR-CL-8)
+
+    def rate_explanation(self, post_id: str, helpful: bool, ip: str) -> None:
+        """Was this explanation helpful? Two counts per post, nothing about who answered."""
+        wait = self.limits.hit(f"helpful:{ip}", 30, 60)
+        if wait:
+            raise ApiError(429, "rate_limited", "Too many answers.", retry_after=wait)
+        with self.store.transaction():
+            record = self._existing(post_id)
+            record.helpful["helpful" if helpful else "not_helpful"] += 1
+            self.store.put_post(record)
+
+    def report_problem(self, post_id: str, problem: str, details: str, ip: str) -> None:
+        """Report a problem: kept with the post for the team (UC-14), MAX_REPORTS at most."""
+        wait = self.limits.hit(f"reports:{ip}", 10, 60)
+        if wait:
+            raise ApiError(429, "rate_limited", "Too many reports.", retry_after=wait)
+        with self.store.transaction():
+            record = self._existing(post_id)
+            record.reports.append({"problem": problem, "details": details, "at": iso(self.now())})
+            del record.reports[:-MAX_REPORTS]
+            self.store.put_post(record)
 
     def history(self, post_id: str) -> dict:
         record = self.store.get_post(post_id)

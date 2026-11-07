@@ -6,7 +6,7 @@ import { createApi } from '@shared/api/client';
 import { VoteFlow } from '@shared/auth/flow';
 import type { AuthPort } from '@shared/auth/port';
 import { config } from '@shared/config';
-import { localFeedback } from '@shared/feedback';
+import { apiFeedback } from '@shared/feedback';
 import { isXPost } from '@shared/model/input';
 import { Panel, type CheckInput } from '@shared/panel/controller';
 import { PENDING_KEY, type Message, type PagePost, type PendingCheck } from '../shared/messages';
@@ -28,8 +28,8 @@ const consent = {
   set: () => chrome.storage.local.set({ privacyAgreed: true }),
 };
 
-/** Was this explanation helpful? and Report a problem stay on this device until the v1.3 routes exist (shared/src/feedback.ts). */
-const feedback = localFeedback({
+/** Was this explanation helpful? and Report a problem go to the API; the reader's own answer stays on this device (shared/src/feedback.ts). */
+const feedback = apiFeedback(api, {
   get: async (key) => (await chrome.storage.local.get(key))[key],
   set: (key, value) => chrome.storage.local.set({ [key]: value }),
 });

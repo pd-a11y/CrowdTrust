@@ -4,7 +4,7 @@ from backend.main import create_app
 from backend.pipeline import Pipeline
 from backend.settings import Settings
 
-from .conftest import ReadingStub, auth
+from .conftest import ReadingStub, auth, make_store
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 CROWD_NUMBERS = ("weight", "real_share", "n_eff", "real_votes", "fake_votes")
@@ -57,7 +57,10 @@ def test_a_new_accounts_weight_is_capped(client):
 
 def test_votes_change_the_score_and_log_one_entry_a_day(verifier):
     app = create_app(
-        Settings(new_account_days=0), verifier, pipeline=Pipeline(reader=ReadingStub())
+        Settings(new_account_days=0),
+        verifier,
+        store=make_store(),
+        pipeline=Pipeline(reader=ReadingStub()),
     )
     client = TestClient(app)
     post_id = checked(client)

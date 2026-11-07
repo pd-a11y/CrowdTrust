@@ -1,9 +1,8 @@
 """4.3.4 of the system design: the failure matrix (table 4.9), concurrency, leases, replays, the 503
 handlers.
 
-The dependencies are fakes with a mode each; the budgets are shrunk through Settings, so a "hang" of
-a second is
-far over every budget and a test still runs in well under that.
+The dependencies are fakes with a mode each; the budgets are shrunk through Settings, so a
+"hang" of a second is far over every budget and a test still runs in well under that.
 """
 
 import threading
@@ -13,13 +12,13 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.auth import Identity, InvalidToken
+from backend.auth import Identity
 from backend.main import create_app
 from backend.pipeline import GateResult, MachineResult, Pipeline, ReadPost, Unreadable
 from backend.settings import Settings
 from backend.store import MemoryStore, StoreUnavailable
 
-from .conftest import FakeVerifier, auth, schema_errors
+from .conftest import FakeScheduler, FakeVerifier, auth, make_store, schema_errors
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 FAST = Settings(
@@ -93,12 +92,6 @@ class FakeExplainer(Mode):
         return self.act([{"factor": "content", "effect": 4, "label": "Reads like news."}])
 
 
-class FakeScheduler:
-    def verify(self, token):
-        if token != "sched-ok":
-            raise InvalidToken(token)
-
-
 class ManyUsers:
     """tok-user-N is a verified account N; the three conftest users work too."""
 
@@ -140,7 +133,7 @@ def make(settings=FAST, store=None, verifier=None, **deps):
     app = create_app(
         settings,
         verifier or FakeVerifier(),
-        store=store,
+        store=store or make_store(),
         pipeline=pipeline,
         scheduler=FakeScheduler(),
     )
@@ -334,10 +327,15 @@ def test_a_check_whose_lease_expired_is_taken_over():
 
 
 def test_fifty_concurrent_votes_count_once_each_and_score_like_a_sequential_run():
-    def voted(concurrent):
+    """4.2.6 (1): after 50 simultaneous votes the vote count equals the number of successful
+    responses and the score equals a sequential run over the same votes (I1, I2). A vote the
+    store could not commit in five attempts (4.2.2) is a 503 with retry_after, neither lost nor
+    doubled; the memory store serialises them all, the emulator may refuse a few.
+    """
+
+    def voted(choices, concurrent):
         client, _ = make(verifier=ManyUsers())
         post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
-        choices = [("real" if n % 2 else "fake", n) for n in range(50)]
 
         def cast(choice_n):
             choice, n = choice_n
@@ -350,12 +348,24 @@ def test_fifty_concurrent_votes_count_once_each_and_score_like_a_sequential_run(
                 responses = list(pool.map(cast, choices))
         else:
             responses = [cast(c) for c in choices]
-        assert all(r.status_code == 200 for r in responses)
-        final = client.get(f"/posts/{post_id}", headers=auth("tok-user-0")).json()
-        return final
+        landed = []
+        for choice_n, response in zip(choices, responses, strict=True):
+            if response.status_code == 200:
+                landed.append(choice_n)
+                continue
+            assert response.status_code == 503, response.text
+            assert response.json()["code"] == "service_unavailable"
+            assert float(response.headers["Retry-After"]) >= 1
+        print(f"{len(landed)} of {len(choices)} votes landed")
+        viewer = auth(f"tok-user-{landed[0][1]}")
+        return landed, client.get(f"/posts/{post_id}", headers=viewer).json()
 
-    parallel, sequential = voted(True), voted(False)
-    assert (parallel["crowd"]["real_votes"], parallel["crowd"]["fake_votes"]) == (25, 25)
+    choices = [("real" if n % 2 else "fake", n) for n in range(50)]
+    landed, parallel = voted(choices, concurrent=True)
+    assert landed, "no vote landed"
+    _, sequential = voted(landed, concurrent=False)
+    counted = (parallel["crowd"]["real_votes"], parallel["crowd"]["fake_votes"])
+    assert counted == (sum(c == "real" for c, _ in landed), sum(c == "fake" for c, _ in landed))
     assert parallel["score"]["trust_index"] == sequential["score"]["trust_index"]
     assert parallel["crowd"]["n_eff"] == sequential["crowd"]["n_eff"]
 
@@ -371,7 +381,7 @@ def test_replaying_a_request_leaves_the_store_as_it_was():
     url = f"/posts/{first['post_id']}/vote"
     assert client.post(url, json={"vote": "real"}, headers=auth("tok-alice")).status_code == 200
     assert client.post(url, json={"vote": "real"}, headers=auth("tok-alice")).status_code == 409
-    assert len(store.get_post(first["post_id"]).votes) == 1
+    assert len(store.votes_of_post(first["post_id"])) == 1
 
 
 # ------------------------------------------------------------------ health, maintenance, the
@@ -423,14 +433,12 @@ def test_the_recheck_searches_again_what_was_not_searched_and_applies_a_verdict(
 
 
 def test_a_recheck_run_stops_after_five_failures_in_a_row_and_counts_the_rest():
-    facts = FakeFactChecks()
+    # Seven posts whose lookup failed at the first check: not searched, so all due at the next run.
+    facts = FakeFactChecks("error")
     client, _ = make(fact_checks=facts)
     for n in range(7):
         client.post("/checks", json={"text": f"Claim number {n}."})
     client.app.state.service.settings = Settings(**{**FAST.__dict__, "recheck_batch": 200})
-    for record in client.app.state.service.store.all_posts():
-        record.fact_check["searched"] = False
-    facts.mode = "error"
     before = facts.calls
     summary = client.post("/internal/recheck", headers=SCHED).json()
     assert summary["processed"] == 0 and summary["failed"] == 7
@@ -438,13 +446,13 @@ def test_a_recheck_run_stops_after_five_failures_in_a_row_and_counts_the_rest():
 
 
 def test_a_second_run_of_a_job_while_one_holds_the_lease_is_409():
-    facts = FakeFactChecks("slow")
+    facts = FakeFactChecks("error")  # the first lookup fails: the post is due at the next run
     client, _ = make(
         Settings(firebase_project_id="test", external_timeout_s=2.0, task_lease_s=5.0),
         fact_checks=facts,
     )
     client.post("/checks", json={"url": BUSES})
-    client.app.state.service.store.get_post("x:1845000000000000000").fact_check["searched"] = False
+    facts.mode = "slow"  # the run now takes long enough for the second trigger to find it
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(
             pool.map(lambda _: client.post("/internal/recheck", headers=SCHED), range(2))

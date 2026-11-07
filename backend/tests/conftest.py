@@ -1,4 +1,6 @@
+import os
 import pathlib
+import uuid
 
 import pytest
 import yaml
@@ -11,6 +13,7 @@ from backend.auth import Identity, InvalidToken
 from backend.main import create_app
 from backend.pipeline import Pipeline, ReadPost
 from backend.settings import Settings
+from backend.store import MemoryStore
 
 SPEC = yaml.safe_load(
     (pathlib.Path(__file__).parents[2] / "docs/api/openapi.yaml").read_text(encoding="utf-8")
@@ -24,6 +27,24 @@ USERS = {
 }
 
 
+def make_store():
+    """MemoryStore, or FirestoreStore on the emulator when CROWDTRUST_TEST_STORE=firestore.
+
+    Each store gets its own collection prefix, so tests do not see each other's documents. The
+    emulator is started by `firebase emulators:exec`, which sets FIRESTORE_EMULATOR_HOST.
+    """
+    if os.environ.get("CROWDTRUST_TEST_STORE") != "firestore":
+        return MemoryStore()
+    if not os.environ.get("FIRESTORE_EMULATOR_HOST"):
+        raise RuntimeError(
+            "CROWDTRUST_TEST_STORE=firestore needs the Firestore emulator (firebase emulators:exec)"
+        )
+    from backend.firestore_store import FirestoreStore
+
+    project = os.environ.get("GOOGLE_CLOUD_PROJECT", "demo-crowdtrust")
+    return FirestoreStore(project=project, prefix=f"t{uuid.uuid4().hex[:10]}_")
+
+
 class FakeVerifier:
     def __init__(self):
         self.deleted = []
@@ -35,6 +56,14 @@ class FakeVerifier:
 
     def delete_user(self, uid):
         self.deleted.append(uid)
+
+
+class FakeScheduler:
+    """Cloud Scheduler's OIDC token, as the tests present it."""
+
+    def verify(self, token):
+        if token != "sched-ok":
+            raise InvalidToken(token)
 
 
 class ReadingStub:
@@ -66,7 +95,11 @@ def verifier():
 @pytest.fixture
 def client(verifier):
     app = create_app(
-        Settings(firebase_project_id="test"), verifier, pipeline=Pipeline(reader=ReadingStub())
+        Settings(firebase_project_id="test"),
+        verifier,
+        store=make_store(),
+        pipeline=Pipeline(reader=ReadingStub()),
+        scheduler=FakeScheduler(),
     )
     return TestClient(app)
 

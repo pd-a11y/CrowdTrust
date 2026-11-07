@@ -2,11 +2,11 @@
 
 FastAPI, serving the paths of `docs/api/openapi.yaml`. The contract comes first: a test fails if a route is added, removed or renamed without the spec, and every response in the tests is validated against its schema.
 
-This is the skeleton of milestone 007 in the system design (chapter 4): the service's communication and degradation are complete before the real modules arrive, so the system can be measured on its own. Data is kept in memory; Firestore, Sepolia and the scheduler's real work come with the next milestones.
+This is the skeleton of milestone 007 in the system design (chapter 4): the service's communication and degradation are complete before the real modules arrive, so the system can be measured on its own. Data lives in Firestore (4.1.4), or in memory for development and tests; Sepolia and the scheduler's triggers come with the next milestones.
 
 ## What runs
 
-- Public API: checks, posts, history, votes, feedback, account and needs votes. `store.MemoryStore` defines the methods a persistent store implements.
+- Public API: checks, posts, history, votes, feedback, account and needs votes. `store.py` defines the store's interface; `MemoryStore` (development, tests) and `firestore_store.FirestoreStore` (hosted) implement it, and the same tests run on both.
 - Every vote and account call verifies a Firebase ID token (FR-VT-1, NFR-SC-1). No key file: only `FIREBASE_PROJECT_ID` is needed. The three internal routes take only Cloud Scheduler's OIDC token (NFR-SC-5).
 - The crowd's numbers are hidden on the server until the user votes or voting closes (FR-VT-5).
 - One vote per post, a weight cap for new accounts and rate limits (FR-VT-2, -3, -4). The limits are per instance.
@@ -25,16 +25,18 @@ The steps of a check are protocols in `pipeline.py`, each with a stub that a mod
 | Fact-check lookup (F4) | `FactChecks.lookup` | N = 2 s | `fact_check.searched` false, score stays blended, searched again at `next_recheck_at` | "Fact-checks not searched yet. Trying again tomorrow." |
 | Machine score (F5) | `MachineScorer.score` | N = 2 s | The check fails: 503 `service_unavailable` with `retry_after` (a score cannot be missing) | "CrowdTrust is busy right now." |
 | Explanation, SHAP (F9) | `Explainer.explain` | 1.5 s in the request, 10 s in all | `reasons_status` `pending` and `reasons` null; the items fill in in the background, or become `unavailable` | "Still being worked out." then the rows, or "Not available for this check." |
-| The store | `MemoryStore` | — | Never degrades: `StoreUnavailable` becomes 503 with `Retry-After: 1` | "CrowdTrust is busy right now." |
+| The store | `Store` | — | Never degrades: when Firestore does not answer, or a transaction was aborted five times, `StoreUnavailable` becomes 503 with `Retry-After: 1` | "CrowdTrust is busy right now." |
 
 The lookup and the model run side by side, so step 5 takes the longer of the two. Anything else a route throws becomes 503, never 500 (FR-HS-9). Each degradation is one JSON log line and a counter in `metrics.py` (`degraded_check`, `reasons_pending`, `external_failure`, …), with nothing personal in it.
 
 ## Concurrency and leases (4.2.2)
 
-- One running check per post (I3): a second `POST /checks` for the same post while the first runs gets 202 with `Location`; it polls `GET /checks/{id}`, which carries the stage. The registration has a 60 s lease; after it the check counts as interrupted (the instance was recycled) and the next request takes over.
+- Every transaction is a function that reads first and writes last, so the store can run it again: Firestore aborts a commit when another transaction changed what it read, and `FirestoreStore` tries five times at most, with a growing pause between attempts (0.2 to 1.6 s, ±50 %), then raises `StoreUnavailable`. One vote per account per post (I2) and one record per post are properties of the document keys.
+- One running check per post (I3): `POST /checks` reads the post and its registration in one transaction. A second request for the same post while the first runs gets 202 with `Location` and polls `GET /checks/{id}`, which carries the stage; one that arrives after the check finished gets the result `from_cache`. The registration lives in the store (`checks/running__check:<post_id>`) with a 60 s lease; after it the check counts as interrupted (the instance was recycled) and the next request takes over.
+- Under 50 simultaneous votes on one post, the count of votes equals the number of successful responses and the score equals a sequential run over the same votes (I1). On the emulator, which gives a retried transaction no place in line, only a few of the 50 land (2 to 13 in repeated runs) and the rest get 503 with `retry_after` 1; production Firestore queues contenders on document locks, and the capacity per post is measured as 4.3.4 says before it is relied on.
 - Idempotent replays: a check for a post with a result returns it with `from_cache`; a second vote by the same account is 409 `already_voted`.
-- One run per scheduled job, under a lease the length of the scheduler's attempt deadline (15 min); a second trigger meanwhile is 409 `already_running`.
-- Internal routes: `POST /internal/recheck` searches again for fact-checks on posts without a verdict (not searched, or due), 200 posts a run, and stops after five failures in a row; a verdict that applies sets the Trust Index through the rating table (the reputation update that follows is the crowd module's step, not wired yet). `POST /internal/chain/batch` and `/chain/daily` are stubs that count the entries waiting for the chain.
+- One run per scheduled job (`checks/running__job:<name>`), under a lease the length of the scheduler's attempt deadline (15 min); a second trigger meanwhile is 409 `already_running`.
+- Internal routes: `POST /internal/recheck` searches again for fact-checks on posts without a verdict (not searched, or due), 200 posts a run, and stops after five failures in a row; a verdict that applies sets the Trust Index through the rating table, closes voting, and updates the reputation of the voters who voted before it was published and the author's record (`crowd.reputation`; FR-CR-4, FR-CR-5). `POST /internal/chain/batch` and `/chain/daily` are stubs that count the entries waiting for the chain.
 
 The stubs: every link is unreadable (so the extension's `page_text` is used), every post passes the gate, no fact-check is found, M = 50, one content reason of 0.
 
@@ -49,6 +51,14 @@ python -m pip install -r backend/requirements.txt -r backend/requirements-dev.tx
 ```bash
 pytest backend
 ```
+
+The same tests run on the Firestore emulator, as CI does (Node 22 and Java 21 needed; `firebase.json` has the emulator's port and the paths of the rules and indexes):
+
+```bash
+CROWDTRUST_TEST_STORE=firestore npx --yes firebase-tools@14 emulators:exec --only firestore --project demo-crowdtrust "python -m pytest backend -q"
+```
+
+In PowerShell, set `$env:CROWDTRUST_TEST_STORE="firestore"` first.
 
 `tests/test_robustness.py` is the failure matrix of table 4.9 as a test table, with the concurrency, lease and replay tests of 4.3.4: fake dependencies with a mode each (`ok`, `slow`, `hang`, `error`, `http_5xx`, `http_429`) and the budgets shrunk through `Settings`.
 
@@ -70,6 +80,14 @@ npx vite
 
 Checking works without signing in. Voting needs a real Firebase account, because the backend verifies every ID token; the fake sign-in only works with the mock (`npm run mock`).
 
+### Firestore
+
+`CROWDTRUST_STORE=firestore` selects the hosted store; the project comes from `GOOGLE_CLOUD_PROJECT` and the credentials from the service account the instance runs as. The collections are those of system design 4.1.4 — `posts`, `votes`, `users`, `authors`, `history`, `checks` — with deterministic keys (`votes/{post_id}__{uid}`, `history/{post_id}__{seq}`), the vote totals and the derived query fields (`needs_votes`, `recheck_active`, `recheck_due`) on the post, and the registrations of running checks and jobs in `checks` under `running__<key>`. Three things are deployed with the database, from the repository root:
+
+- the rules in `backend/firestore/firestore.rules`, which deny every client read and write (only the service reaches the database, NFR-SC-3): `firebase deploy --only firestore:rules`
+- the composite indexes in `backend/firestore/firestore.indexes.json`, one per query: `firebase deploy --only firestore:indexes`
+- the TTL policy on `expires_at` in `checks`, which removes finished checks after 7 days and registrations after their lease: `gcloud firestore fields ttls update expires_at --collection-group=checks --enable-ttl`
+
 ## Layout
 
 | File | What it does |
@@ -81,7 +99,9 @@ Checking works without signing in. Voting needs a real Firebase account, because
 | `metrics.py` | Counters and log lines for degraded checks and failed external calls |
 | `scheduler.py` | Cloud Scheduler's OIDC token check |
 | `models.py` | One class per schema in `openapi.yaml` |
-| `store.py` | Stored posts, votes, users and checks; `StoreUnavailable` |
+| `store.py` | The records and the store's interface (4.1.4), `MemoryStore`, `StoreUnavailable` |
+| `firestore_store.py` | `FirestoreStore`: the same interface on Firestore, transactions with retries, the queries |
+| `firestore/` | The rules (deny all) and the composite indexes, deployed with `firebase deploy` |
 | `auth.py` | Firebase ID token check and account deletion |
 | `ids.py` | Post IDs: `x:<status id>` and `text:<SHA-256>` |
 | `ratelimit.py` | 30 checks, 30 helpful answers and 10 reports a minute per IP; 10 votes a minute and 100 a day per account |
@@ -93,3 +113,4 @@ Checking works without signing in. Voting needs a real Firebase account, because
 - Fact-checks are looked up daily for 30 days after a post's first check; the recheck job takes 200 posts a run.
 - History: changes from votes are one entry per post per day (FR-HS-2).
 - Budgets: N = 2 s for oEmbed, the fact-check lookup and the model; 0.3 s for the gate; 1.5 s for the explanation in the request and 10 s in all. Leases: 60 s for a check, 15 min for a job. 503s ask for 1 s (store), 5 s (service) or 300 s (maintenance).
+- Firestore (`firestore_store.py`): a transaction is attempted five times, with pauses of 0.2, 0.4, 0.8 and 1.6 s (±50 %) between attempts.

@@ -19,15 +19,23 @@ from .pipeline import Pipeline
 from .scheduler import GoogleOidcVerifier, SchedulerVerifier
 from .service import Service
 from .settings import Settings
-from .store import MemoryStore, StoreUnavailable
+from .store import MemoryStore, Store, StoreUnavailable
 
 log = logging.getLogger("crowdtrust")
+
+
+def default_store(settings: Settings) -> Store:
+    if settings.store == "firestore":
+        from .firestore_store import FirestoreStore
+
+        return FirestoreStore(project=settings.google_cloud_project or None)
+    return MemoryStore()
 
 
 def create_app(
     settings: Settings | None = None,
     verifier: Verifier | None = None,
-    store: MemoryStore | None = None,
+    store: Store | None = None,
     pipeline: Pipeline | None = None,
     scheduler: SchedulerVerifier | None = None,
     clock=None,
@@ -37,7 +45,7 @@ def create_app(
     scheduler = scheduler or GoogleOidcVerifier(
         settings.scheduler_audience, settings.scheduler_service_account
     )
-    service = Service(settings, store or MemoryStore(), pipeline or Pipeline(), clock)
+    service = Service(settings, store or default_store(settings), pipeline or Pipeline(), clock)
 
     app = FastAPI(title="CrowdTrust API", version="1.3.0")
     app.state.service = service

@@ -1,0 +1,170 @@
+"""The store's contract (system design 4.1.4): the same tests run on MemoryStore and, with
+CROWDTRUST_TEST_STORE=firestore on the emulator, on FirestoreStore."""
+
+import os
+import uuid
+
+import pytest
+
+from backend.store import MemoryStore, PostRecord, UserRecord, VoteRecord
+
+STORES = ["memory"]
+if os.environ.get("CROWDTRUST_TEST_STORE") == "firestore":
+    STORES.append("firestore")
+
+
+@pytest.fixture(params=STORES)
+def store(request):
+    if request.param == "memory":
+        return MemoryStore()
+    from backend.firestore_store import FirestoreStore
+
+    project = os.environ.get("GOOGLE_CLOUD_PROJECT", "demo-crowdtrust")
+    return FirestoreStore(project=project, prefix=f"s{uuid.uuid4().hex[:10]}_")
+
+
+def post(post_id="x:1", **extra):
+    base = {
+        "post": {
+            "post_id": post_id,
+            "source": "x",
+            "read_via": "oembed",
+            "url": "https://x.com/a/status/1",
+            "author_handle": "a",
+            "posted_at": None,
+            "first_checked_at": "2026-10-12T12:00:00Z",
+            "text": "Buses are free.",
+        },
+        "gate": {"status": "pass", "reason": None, "overridden": False},
+        "score": {
+            "trust_index": 50,
+            "band": "uncertain",
+            "basis": "blended",
+            "blended_index": 50,
+            "updated_at": "2026-10-12T12:00:00Z",
+            "model_version": "stub-0",
+        },
+        "crowd": {"n_eff": 0.0, "weight_level": "low"},
+        "k_post": "ab" * 32,
+    }
+    return PostRecord(**{**base, **extra})
+
+
+def entry(post_id, seq, cause="votes", chain_status="pending"):
+    return {
+        "post_id": post_id,
+        "seq": seq,
+        "at": f"2026-10-1{seq}T12:00:00Z",
+        "day": f"2026-10-1{seq}",
+        "before": None,
+        "after": 50,
+        "cause": cause,
+        "machine": 50,
+        "real_votes": 0,
+        "fake_votes": 0,
+        "chain_status": chain_status,
+        "tx_hash": None,
+        "recorded_at": None,
+        "batch_id": None,
+        "entry_hash": None,
+        "prev_hash": None,
+    }
+
+
+def test_a_post_round_trips_with_its_nested_parts(store):
+    record = post(items=[{"factor": "content", "effect": 4, "label": "Reads like news."}])
+    store.put_post(record)
+    assert store.get_post("x:1") == record
+    assert store.get_post("x:2") is None
+    record.helpful["helpful"] += 1
+    store.put_post(record)
+    assert store.get_post("x:1").helpful == {"helpful": 1, "not_helpful": 0}
+
+
+def test_one_vote_per_account_per_post_is_the_key(store):
+    store.put_vote(VoteRecord("x:1", "alice", "real", 0.5, "2026-10-13T12:00:00Z"))
+    store.put_vote(VoteRecord("x:1", "alice", "fake", 0.5, "2026-10-13T12:01:00Z"))
+    store.put_vote(VoteRecord("x:1", "bob", "fake", 0.2, "2026-10-13T12:02:00Z"))
+    votes = store.votes_of_post("x:1")
+    assert sorted((v.uid, v.choice) for v in votes) == [("alice", "fake"), ("bob", "fake")]
+    assert store.get_vote("x:1", "alice").choice == "fake"
+    assert [v.post_id for v in store.votes_of_user("bob")] == ["x:1"]
+
+
+def test_anonymised_votes_keep_the_totals_but_not_the_account(store):
+    store.put_vote(VoteRecord("x:1", "alice", "real", 0.5, "2026-10-13T12:00:00Z"))
+    store.put_vote(VoteRecord("x:2", "alice", "fake", 0.5, "2026-10-13T12:00:00Z"))
+    assert store.anonymise_votes("alice") == 2
+    assert store.votes_of_user("alice") == []
+    assert store.get_vote("x:1", "alice") is None
+    left = store.votes_of_post("x:1")
+    assert (
+        len(left) == 1 and left[0].uid is None and left[0].anonymised and left[0].choice == "real"
+    )
+
+
+def test_history_comes_back_in_sequence_and_pending_entries_by_cause(store):
+    for seq, cause in ((2, "votes"), (1, "first_check"), (3, "fact_check")):
+        store.put_history_entry(entry("x:1", seq, cause))
+    store.put_history_entry(entry("x:2", 1, "first_check", chain_status="on_chain"))
+    assert [e["seq"] for e in store.history_of("x:1")] == [1, 2, 3]
+    assert store.get_history_entry("x:1", 2)["cause"] == "votes"
+    pending = store.pending_history(("first_check", "fact_check"))
+    assert sorted((e["post_id"], e["seq"]) for e in pending) == [("x:1", 1), ("x:1", 3)]
+
+
+def test_the_two_queries_use_the_derived_fields(store):
+    store.put_post(post("x:1", needs_votes=True, crowd={"n_eff": 2.0, "weight_level": "low"}))
+    store.put_post(post("x:2", needs_votes=True, crowd={"n_eff": 0.5, "weight_level": "low"}))
+    store.put_post(post("x:3", needs_votes=False, crowd={"n_eff": 0.0, "weight_level": "low"}))
+    assert [r.post["post_id"] for r in store.posts_needing_votes(10)] == ["x:2", "x:1"]
+    assert [r.post["post_id"] for r in store.posts_needing_votes(1)] == ["x:2"]
+    store.put_post(post("x:4", recheck_active=True, recheck_due="2026-10-13"))
+    store.put_post(post("x:5", recheck_active=True, recheck_due="2026-10-15"))
+    store.put_post(post("x:6", recheck_active=False, recheck_due="2026-10-10"))
+    assert [r.post["post_id"] for r in store.posts_due_for_recheck("2026-10-14", 10)] == ["x:4"]
+    assert [r.post["post_id"] for r in store.posts_due_for_recheck("2026-10-16", 10)] == [
+        "x:4",
+        "x:5",
+    ]
+
+
+def test_users_authors_checks_and_registrations_round_trip(store):
+    store.put_user(UserRecord("alice", "a@example.com", None, None, "2026-10-13T12:00:00Z", 2, 1))
+    assert store.get_user("alice").right == 2
+    store.delete_user("alice")
+    assert store.get_user("alice") is None
+    check = {
+        "check_id": "chk_1",
+        "post_id": "x:1",
+        "status": "running",
+        "progress": {"stage": "reading", "typical_seconds": None},
+        "expires_at": "2026-10-20T12:00:00.000000Z",
+    }
+    store.put_check(check)
+    assert store.get_check("chk_1") == check
+    store.put_registration(
+        "check:x:1",
+        {"key": "check:x:1", "run_id": "chk_1", "expires_at": "2026-10-13T12:01:00.500000Z"},
+    )
+    assert store.get_registration("check:x:1")["expires_at"] == "2026-10-13T12:01:00.500000Z"
+    store.delete_registration("check:x:1")
+    assert store.get_registration("check:x:1") is None
+
+
+def test_a_transaction_that_fails_writes_nothing(store):
+    def txn(tx):
+        tx.put_post(post("x:9"))
+        raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError):
+        store.run(txn)
+    assert store.get_post("x:9") is None
+
+    def ok(tx):
+        assert tx.get_post("x:9") is None
+        tx.put_post(post("x:9"))
+        return "done"
+
+    assert store.run(ok) == "done"
+    assert store.get_post("x:9") is not None

@@ -2,7 +2,7 @@
 
 FastAPI, serving the paths of `docs/api/openapi.yaml`. The contract comes first: a test fails if a route is added, removed or renamed without the spec, and every response in the tests is validated against its schema.
 
-This is the skeleton of milestone 007 in the system design (chapter 4): the service's communication and degradation are complete before the real modules arrive, so the system can be measured on its own. Data lives in Firestore (4.1.4), or in memory for development and tests. The audit trail (4.1.8) is in place: every entry is hashed and chained, each day is anchored with a Merkle root, and the chain jobs run against a chain seam, with `ethereum.py` and the `CrowdTrustAudit` contract (`chain/`, `docs/chain/`) behind it; the deployment and the scheduler's triggers come with the next milestones.
+This is the skeleton of milestone 007 in the system design (chapter 4): the service's communication and degradation are complete before the real modules arrive, so the system can be measured on its own. Data lives in Firestore (4.1.4), or in memory for development and tests. The audit trail (4.1.8) is in place: every entry is hashed and chained, each day is anchored with a Merkle root, and the chain jobs run against a chain seam, with `ethereum.py` and the `CrowdTrustAudit` contract (`chain/`, `docs/chain/`) behind it. The service ships as a container (`Dockerfile`) that CD deploys to Cloud Run on every merge to main, with the database's rules and indexes, the website and the extension package (4.1.9, `docs/setup/deployment.md`); the three scheduler jobs are created once by `infra/04-scheduler.sh`.
 
 ## What runs
 
@@ -14,6 +14,8 @@ This is the skeleton of milestone 007 in the system design (chapter 4): the serv
 - Votes are blended into the Trust Index with `crowd.blend` (F6).
 - Was this explanation helpful? and Report a problem (FR-CL-7, FR-CL-8) are counted and kept per post, with no account or IP address (NFR-PR-1); neither touches a score.
 - `GET /healthz` is the startup probe and the uptime check; `MAINTENANCE_MODE=true` holds every public route at 503 with `Retry-After: 300` and lets the internal routes and the health check through (4.2.5).
+- Every log line is a JSON object with a `severity` (`logs.py`), so Cloud Logging reads the request line's and the events' fields; `LOG_LEVEL` sets the service's level, libraries log from WARNING. No IP address, email or post text is logged (4.1.7).
+- The address the rate limits count is the last entry of `X-Forwarded-For`, the one Cloud Run appends after whatever the caller sent; a forged prefix changes nothing (4.3.3).
 
 ## Seams, budgets and degradation (4.2.3)
 
@@ -90,6 +92,20 @@ npx vite
 
 Checking works without signing in. Voting needs a real Firebase account, because the backend verifies every ID token; the fake sign-in only works with the mock (`npm run mock`).
 
+### In a container
+
+The image CD builds runs anywhere Docker does, in memory mode without any Google credentials:
+
+```bash
+docker build -t crowdtrust-api .
+```
+
+```bash
+docker run --rm -p 8080:8080 -e CROWDTRUST_STORE=memory crowdtrust-api
+```
+
+`python tools/smoke.py --url http://localhost:8080` runs the four requests CD sends a new revision before it takes traffic. The weights of `ml/MODEL_MANIFEST.json`, when there is one, are downloaded into `ml/artifacts/` before the build and baked in; the container then reports their version in `/healthz` and in every score.
+
 ### Firestore
 
 `CROWDTRUST_STORE=firestore` selects the hosted store; the project comes from `GOOGLE_CLOUD_PROJECT` and the credentials from the service account the instance runs as. The collections are those of system design 4.1.4 — `posts`, `votes`, `users`, `authors`, `history`, `checks`, `day_anchors` — plus `chain_batches`, the signed transactions the chain jobs settle, with deterministic keys (`votes/{post_id}__{uid}`, `history/{post_id}__{seq}`), the vote totals and the derived query fields (`needs_votes`, `recheck_active`, `recheck_due`) on the post, and the registrations of running checks and jobs in `checks` under `running__<key>`. Three things are deployed with the database, from the repository root:
@@ -108,6 +124,7 @@ Checking works without signing in. Voting needs a real Firebase account, because
 | `budget.py` | Runs a step under its time cap |
 | `metrics.py` | Counters and log lines for degraded checks and failed external calls |
 | `scheduler.py` | Cloud Scheduler's OIDC token check |
+| `logs.py` | JSON log lines with a severity, for Cloud Logging |
 | `audit.py` | The canonical form and hash of an entry, the post's pseudonym, the RFC 6962 Merkle log and its consistency proofs |
 | `chain.py` | The chain seam: `Record`, `Chain`, `NoChain`, `FakeChain` |
 | `ethereum.py` | `EthereumChain`: the seam on web3.py against `CrowdTrustAudit` (EIP-1559, fee bumps, the ABI from `docs/chain/`); also reads the events for the outsider's check |
@@ -119,9 +136,11 @@ Checking works without signing in. Voting needs a real Firebase account, because
 | `auth.py` | Firebase ID token check and account deletion |
 | `ids.py` | Post IDs: `x:<status id>` and `text:<SHA-256>` |
 | `ratelimit.py` | 30 checks, 30 helpful answers and 10 reports a minute per IP; 10 votes a minute and 100 a day per account |
-| `settings.py` | Values read from the environment, and every number chapter 4 marks "待确认", in one place |
+| `settings.py` | Values read from the environment (in production from `config/prod.env`), and every number chapter 4 marks "待确认", in one place |
 
 ## Constants (`settings.py`)
+
+In production each of these comes from `config/prod.env` as an environment variable (`RECHECK_DAYS`, `NEW_ACCOUNT_CAP`, `CROWD_K`, `EXTERNAL_TIMEOUT_S`, `CHAIN_BATCH_SIZE`, `RECHECK_BATCH`, `CHECK_LEASE_S`, `MODEL_VERSION`, `LOG_LEVEL`, …; the full list is `infra/config.py`); unset, the value below applies, and a value that is not a number stops the start, so a wrong file never becomes a revision that takes traffic.
 
 - New-account cap: a vote weighs at most 0.2 for the first 7 days.
 - Fact-checks are looked up daily for 30 days after a post's first check; the recheck job takes 200 posts a run.

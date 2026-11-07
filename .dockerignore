@@ -1,0 +1,17 @@
+# Only what the Dockerfile copies reaches the build; everything else stays out of the context.
+*
+!backend/
+!crowd/
+!factcheck/
+!ml/
+!docs/chain/CrowdTrustAudit.json
+
+# Not needed at run time, or never in an image.
+backend/tests/
+ml/data/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.ruff_cache/
+**/.env
+**/.env.*

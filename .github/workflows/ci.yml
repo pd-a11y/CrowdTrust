@@ -40,6 +40,8 @@ jobs:
           python-version: "3.12"
       - name: Key files, secrets, model weights and the 5 MB limit
         run: python .github/scripts/check_repo.py --all
+      - name: The deployment's configuration holds only known keys and no secret
+        run: python infra/config.py check
 
   python:
     name: python
@@ -156,3 +158,64 @@ jobs:
           node ../shared/mock/server.ts &
           for i in $(seq 1 20); do curl -sf http://localhost:4010/__mock/scenario?name=normal && exit 0; sleep 1; done
           exit 1
+
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build the backend's image as CD does (system design 4.1.9), without model weights
+        run: docker build --build-arg "GIT_SHA=$GITHUB_SHA" -t crowdtrust-api .
+      - name: Start it in memory mode and run the smoke test against it
+        run: |
+          docker run -d --name api -p 8080:8080 -e CROWDTRUST_STORE=memory \
+            -e CROWDTRUST_ALLOWED_ORIGINS=https://crowdtrust.invalid crowdtrust-api
+          python3 tools/smoke.py --url http://localhost:8080 --origin https://crowdtrust.invalid --version stub-0
+      - name: The container's log lines (JSON, one a request)
+        if: always()
+        run: |
+          docker logs api 2>&1 | tail -n 20
+          docker rm -f api >/dev/null 2>&1 || true
+
+  preview:
+    name: website preview
+    # A Firebase Hosting channel per pull request (4.1.9); forks have no identity in Google Cloud.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: The configuration; nothing to do while GCP_PROJECT_ID is empty
+        id: config
+        run: |
+          grep -E '^[A-Z_]+=' config/prod.env | tr -d '\r' >> "$GITHUB_ENV"
+          if grep -qE '^GCP_PROJECT_ID=.+' config/prod.env; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v6
+        if: steps.config.outputs.configured == 'true'
+        with:
+          node-version: "22"
+      - name: Build the website with the production settings
+        if: steps.config.outputs.configured == 'true'
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+        run: cd web && npm ci && npm run build
+      - name: Google Cloud, as the preview account, through workload identity federation
+        if: steps.config.outputs.configured == 'true'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: crowdtrust-preview@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+      - name: A preview channel for this pull request, for seven days
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          npx --yes firebase-tools@14 hosting:channel:deploy "pr-${{ github.event.number }}" --expires 7d \
+            --project "$GCP_PROJECT_ID" --non-interactive --json > "$RUNNER_TEMP/channel.json"
+          url=$(jq -r '.result[] | .url' "$RUNNER_TEMP/channel.json")
+          echo "## Website preview" >> "$GITHUB_STEP_SUMMARY"
+          echo "- $url (expires in 7 days)" >> "$GITHUB_STEP_SUMMARY"

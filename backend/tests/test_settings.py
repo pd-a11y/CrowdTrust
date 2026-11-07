@@ -1,0 +1,62 @@
+"""Settings come from the environment in production (config/prod.env, system design 4.1.9): an
+unset value keeps the design's default, a set one is read, a wrong one stops the start."""
+
+import pytest
+
+from backend.settings import Settings
+
+PROD_KEYS = (
+    "MODEL_VERSION",
+    "LOG_LEVEL",
+    "NEW_ACCOUNT_CAP",
+    "NEW_ACCOUNT_DAYS",
+    "RECHECK_DAYS",
+    "CROWD_K",
+    "EXTERNAL_TIMEOUT_S",
+    "CHECK_LEASE_S",
+    "RECHECK_BATCH",
+    "CHAIN_ID",
+    "CHAIN_BATCH_SIZE",
+)
+
+
+@pytest.fixture
+def clean(monkeypatch):
+    for key in PROD_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    return monkeypatch
+
+
+def test_the_defaults_are_chapter_fours(clean):
+    s = Settings()
+    assert (s.model_version, s.log_level) == ("stub-0", "INFO")
+    assert (s.new_account_cap, s.new_account_days, s.recheck_days, s.crowd_k) == (0.2, 7, 30, 20)
+    assert (s.external_timeout_s, s.check_lease_s, s.recheck_batch) == (2.0, 60.0, 200)
+    assert (s.chain_id, s.chain_batch_size) == (11155111, 100)
+
+
+def test_the_environment_overrides_them(clean):
+    clean.setenv("MODEL_VERSION", "qtrust-2026.11")
+    clean.setenv("LOG_LEVEL", "debug")
+    clean.setenv("NEW_ACCOUNT_CAP", "0.5")
+    clean.setenv("RECHECK_DAYS", "45")
+    clean.setenv("CROWD_K", "10")
+    clean.setenv("EXTERNAL_TIMEOUT_S", "3.5")
+    clean.setenv("CHAIN_ID", "1")
+    s = Settings()
+    assert (s.model_version, s.log_level) == ("qtrust-2026.11", "DEBUG")
+    assert (s.new_account_cap, s.recheck_days, s.crowd_k) == (0.5, 45, 10)
+    assert (s.external_timeout_s, s.chain_id) == (3.5, 1)
+
+
+def test_an_empty_value_is_the_default_and_a_wrong_one_stops_the_start(clean):
+    clean.setenv("RECHECK_DAYS", "")
+    assert Settings().recheck_days == 30
+    clean.setenv("RECHECK_DAYS", "soon")
+    with pytest.raises(ValueError):
+        Settings()
+
+
+def test_keyword_overrides_still_win(clean):
+    clean.setenv("RECHECK_DAYS", "45")
+    assert Settings(recheck_days=3).recheck_days == 3

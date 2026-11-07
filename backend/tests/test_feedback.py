@@ -65,6 +65,21 @@ def test_reports_are_limited_to_10_a_minute_per_ip(client):
     assert codes[:10] == [204] * 10 and codes[10] == 429
 
 
+def test_a_forged_forwarded_prefix_does_not_reset_the_limit(client):
+    """4.3.3: the address Cloud Run appends last is the one counted, whatever the caller wrote
+    before it."""
+    post_id = checked(client)
+    codes = [
+        client.post(
+            f"/posts/{post_id}/report",
+            json={"problem": "other"},
+            headers={"X-Forwarded-For": f"198.51.100.{i}, 203.0.113.77"},
+        ).status_code
+        for i in range(11)
+    ]
+    assert codes[:10] == [204] * 10 and codes[10] == 429
+
+
 def test_a_result_says_its_reasons_are_ready_and_fact_checks_were_searched(client):
     result = client.post("/checks", json={"url": BUSES}).json()["result"]
     assert result["reasons_status"] == "ready"

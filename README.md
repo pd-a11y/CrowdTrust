@@ -43,6 +43,8 @@ reputation    = (r + 1) / (r + s + 2)
 | `ml/` | Calibrated machine score, content model retraining, SHAP, offline evaluation | F5, F9, F12, F13 |
 | `crowd/` | Beta reputation engine, dynamic entropy algorithm, crowd simulator | F6, F7, F12 |
 | `chain/` | The `CrowdTrustAudit` contract (events only) with its compile and deploy scripts; the artifact is published in `docs/chain/` | F11 |
+| `config/` | `prod.env`: the production environment's settings that are not secrets, the source of every deployment | |
+| `infra/` | The once-only resources of the Google Cloud project (service accounts, secrets' containers, GitHub's identity, the scheduler's jobs), as scripts | |
 | `docs/` | API contract, decision records, baseline report, setup guides | |
 | `tests/` | Tests that span modules: end-to-end, contract, performance, security | |
 | `tools/` | Scripts for outsiders and operators: `verify_audit.py` checks the audit trail from public data | F11 |

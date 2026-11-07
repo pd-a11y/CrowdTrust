@@ -516,7 +516,7 @@ class Service:
             if weight > 0
         ]
         n_votes = record.real_votes + record.fake_votes
-        mix = blend(machine_score=m, votes=votes)
+        mix = blend(machine_score=m, votes=votes, k=self.settings.crowd_k)
         blended = max(0, min(100, round(mix["trust_index"])))
         fc = record.fact_check or {}
         applies = bool(fc.get("applies")) and fc.get("mapped_score") is not None

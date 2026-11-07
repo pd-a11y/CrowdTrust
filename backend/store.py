@@ -1,8 +1,19 @@
-"""Posts, votes, users and checks, in memory. A persistent store implements the same methods."""
+"""Posts, votes, users and checks, in memory. A persistent store implements the same methods.
+
+A store that cannot answer raises StoreUnavailable: table 4.9's one dependency that never degrades,
+which
+the API turns into 503 with a Retry-After for the client.
+"""
 
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+
+
+class StoreUnavailable(Exception):
+    """The store did not answer (Firestore unavailable, exhausted or the transaction aborted five
+    times).
+    """
 
 
 @dataclass
@@ -17,6 +28,7 @@ class PostRecord:
     post: dict
     gate: dict
     machine: dict | None = None
+    # The source and content reasons; empty while the explanation is pending or unavailable.
     items: list[dict] = field(default_factory=list)
     fact_check: dict | None = None
     votes: dict[str, VoteRecord] = field(default_factory=dict)

@@ -1,4 +1,9 @@
-"""Settings from environment variables (names in .env.example)."""
+"""Settings from environment variables (names in .env.example), and the system design's constants.
+
+Every number marked "待确认" in chapter 4 lives here with the value chosen for now, so the team can
+confirm or
+change it in one place.
+"""
 
 import os
 from dataclasses import dataclass, field
@@ -6,6 +11,10 @@ from dataclasses import dataclass, field
 
 def _list(name: str) -> list[str]:
     return [v.strip() for v in os.environ.get(name, "").split(",") if v.strip()]
+
+
+def _flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 @dataclass(frozen=True)
@@ -19,3 +28,39 @@ class Settings:
     new_account_cap: float = 0.2
     new_account_days: int = 7
     recheck_days: int = 30
+
+    # 4.2.3, rule six: every call to a module or an external service has a cap. N for the external
+    # ones
+    # (oEmbed, Fact Check Tools, the model's prediction); the gate and the explanation have their
+    # own.
+    external_timeout_s: float = 2.0
+    gate_timeout_s: float = 0.3
+    # The explanation (SHAP) within the request; past it the score goes out first and the reasons
+    # fill in
+    # in the background, for this long in all, before they are marked unavailable.
+    explain_timeout_s: float = 1.5
+    explain_fill_timeout_s: float = 10.0
+
+    # 4.2.2: a running check's lease; after it the registration counts as expired and is taken over.
+    check_lease_s: float = 60.0
+    # A scheduled job's lease equals the scheduler's attempt deadline (15 minutes).
+    task_lease_s: float = 900.0
+    # UC-09: posts rechecked per run, oldest due first; the rest wait for the next run.
+    recheck_batch: int = 200
+
+    # 4.2.3, table 4.9: what a 503 asks the client to wait, in seconds.
+    store_retry_after_s: int = 1
+    service_retry_after_s: int = 5
+    # 4.2.5: maintenance mode answers every public route with 503; internal routes and /healthz go
+    # on.
+    maintenance_mode: bool = field(default_factory=lambda: _flag("MAINTENANCE_MODE"))
+    maintenance_retry_after_s: int = 300
+
+    # NFR-SC-5: Cloud Scheduler's OIDC token, with this service's URL as the audience, from this
+    # account.
+    scheduler_audience: str = field(
+        default_factory=lambda: os.environ.get("SCHEDULER_AUDIENCE", "")
+    )
+    scheduler_service_account: str = field(
+        default_factory=lambda: os.environ.get("SCHEDULER_SERVICE_ACCOUNT", "")
+    )

@@ -237,6 +237,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/healthz": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Health
+         * @description Cloud Run's startup probe and Cloud Monitoring's uptime check (system design 4.1.9, 4.2.5). It answers
+         *     200 once the model is loaded, with `status` `maintenance` while MAINTENANCE_MODE holds the public
+         *     routes at 503. No sign-in, no rate limit, nothing personal.
+         */
+        get: operations["health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/internal/recheck": {
         parameters: {
             query?: never;
@@ -665,6 +687,14 @@ export interface components {
             /** @enum {string} */
             band: "fake" | "uncertain" | "real";
         };
+        Health: {
+            /** @enum {string} */
+            status: "ok" | "maintenance";
+            /** @description The model version the instance serves (4.1.9). */
+            version: string;
+            /** @description False while the model is still loading; the startup probe waits for true. */
+            model_loaded: boolean;
+        };
         /** @description Skeleton. What one scheduled run did. */
         RunSummary: {
             /** @enum {string} */
@@ -745,7 +775,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description A service the check depends on is down (`service_unavailable`). */
+        /** @description A service the check depends on is down, or the service is in maintenance (`service_unavailable`). `retry_after` says how long to wait; the client shows busy and keeps the input. */
         ServiceUnavailable: {
             headers: {
                 "Retry-After": components["headers"]["RetryAfter"];
@@ -1086,6 +1116,26 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The service is up. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
+                };
+            };
         };
     };
     runDailyRecheck: {

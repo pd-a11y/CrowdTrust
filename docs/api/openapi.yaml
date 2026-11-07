@@ -5,7 +5,7 @@ info:
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: ten public paths for the Chrome extension and the web version, which both use this one
-    API (FR-CL-4), and three internal routes that only Cloud Scheduler calls.
+    API (FR-CL-4), a health check, and three internal routes that only Cloud Scheduler calls.
 
     This file is the contract. Every API change starts here, then the code (NFR-MT-1).
 
@@ -36,6 +36,8 @@ tags:
     description: The signed-in user's account, votes and deletion.
   - name: internal
     description: Called only by Cloud Scheduler, never by the clients.
+  - name: ops
+    description: The startup probe and the uptime check.
 
 paths:
   /checks:
@@ -383,6 +385,26 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /healthz:
+    get:
+      tags: [ops]
+      operationId: health
+      summary: Health
+      description: |
+        Cloud Run's startup probe and Cloud Monitoring's uptime check (system design 4.1.9, 4.2.5). It answers
+        200 once the model is loaded, with `status` `maintenance` while MAINTENANCE_MODE holds the public
+        routes at 503. No sign-in, no rate limit, nothing personal.
+      x-requirements: [NFR-PF-5]
+      security:
+        - {}
+      responses:
+        '200':
+          description: The service is up.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
   /internal/recheck:
     post:
       tags: [internal]
@@ -519,7 +541,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     ServiceUnavailable:
-      description: A service the check depends on is down (`service_unavailable`).
+      description: A service the check depends on is down, or the service is in maintenance (`service_unavailable`). `retry_after` says how long to wait; the client shows busy and keeps the input.
       headers:
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
@@ -1125,6 +1147,20 @@ components:
         band:
           type: string
           enum: [fake, uncertain, real]
+
+    Health:
+      type: object
+      required: [status, version, model_loaded]
+      properties:
+        status:
+          type: string
+          enum: [ok, maintenance]
+        version:
+          type: string
+          description: The model version the instance serves (4.1.9).
+        model_loaded:
+          type: boolean
+          description: False while the model is still loading; the startup probe waits for true.
 
     RunSummary:
       type: object

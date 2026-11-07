@@ -45,6 +45,16 @@ class ChainError(Exception):
     """Sepolia or the RPC provider did not do it: the entries stay pending for the next run."""
 
 
+class NonceUsed(ChainError):
+    """The node has already used this nonce for this address: the transaction, or another one,
+    was mined meanwhile. The batch is signed again with a fresh nonce.
+    """
+
+
+class Underpriced(ChainError):
+    """A replacement whose fee is not enough above the waiting transaction's. Bumped again."""
+
+
 class Chain(Protocol):
     def nonce(self) -> int: ...
     def sign_batch(self, records: list[Record], nonce: int, bump: int = 0) -> Signed: ...
@@ -73,7 +83,7 @@ class NoChain:
         return None
 
     def balance_wei(self) -> int:
-        return 0
+        raise ChainError("no chain configured")
 
 
 def event_of(record: Record) -> dict:

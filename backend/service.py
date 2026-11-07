@@ -32,7 +32,7 @@ from .audit import (
 )
 from .auth import Identity
 from .budget import Budgets, StepFailed, StepTimeout
-from .chain import Chain, ChainError, NoChain, Record
+from .chain import Chain, ChainError, NoChain, NonceUsed, Receipt, Record, Underpriced
 from .errors import ApiError
 from .ids import text_post_id, x_post_id
 from .metrics import Metrics
@@ -1001,6 +1001,7 @@ class Service:
         """About every 15 minutes: earlier batches are settled, then the pending first scores and
         verdicts go to the chain in batches of `chain_batch_size` (FR-HS-6).
         """
+        self._balance_check()
         replaced = self._settle_batches()
         sent, left, tx_hashes = self._send_pending(("first_check", "fact_check"))
         return sent, left, {"tx_hashes": replaced + tx_hashes}
@@ -1014,6 +1015,7 @@ class Service:
         again, and days the task missed are caught up by the next run.
         """
         target = day or day_of(self.now() - timedelta(days=1))
+        self._balance_check()
         anchor = self._anchor(target)
         replaced = self._settle_batches()
         sent, left, tx_hashes = self._send_pending(("votes",))
@@ -1127,7 +1129,7 @@ class Service:
         keys = [{"post_id": e["post_id"], "seq": e["seq"]} for e in entries]
         batch = self._sign({"kind": "batch", "records": records, "keys": keys})
         self._update_targets(batch, {"batch_id": batch["batch_id"], "tx_hash": batch["tx_hash"]})
-        self._broadcast(batch)
+        self._resend(batch)
         return batch["tx_hash"]
 
     def _send_day(self, anchor: dict) -> str:
@@ -1141,15 +1143,21 @@ class Service:
         batch = self._sign(payload)
         self._update_targets(batch, {"batch_id": batch["batch_id"], "tx_hash": batch["tx_hash"]})
         anchor.update({"batch_id": batch["batch_id"], "tx_hash": batch["tx_hash"]})
-        self._broadcast(batch)
+        self._resend(batch)
         return batch["tx_hash"]
 
-    def _sign(self, payload: dict, batch: dict | None = None, bump: int = 0) -> dict:
+    def _sign(
+        self,
+        payload: dict,
+        batch: dict | None = None,
+        bump: int = 0,
+        fresh_nonce: bool = False,
+    ) -> dict:
         """Signs a transaction and saves the batch before anything is broadcast, so that its hash is
         known even if the run stops here and the next run sends the same bytes rather than new ones.
         With `batch`, re-signs that batch with the same nonce and a higher fee (a replacement).
         """
-        nonce = batch["nonce"] if batch else self.chain.nonce()
+        nonce = batch["nonce"] if batch and not fresh_nonce else self.chain.nonce()
         if payload["kind"] == "batch":
             records = [Record(**r) for r in payload["records"]]
             signed = self.chain.sign_batch(records, nonce, bump)
@@ -1167,6 +1175,7 @@ class Service:
             }
         else:
             batch["replaced"] = [*batch.get("replaced", []), batch["tx_hash"]]
+            batch["nonce"] = nonce
         batch.update(
             {
                 "tx_hash": signed.tx_hash,
@@ -1207,15 +1216,14 @@ class Service:
         replaced = []
         for batch in self.store.unfinished_chain_batches():
             try:
-                receipt = self.chain.receipt(batch["tx_hash"])
+                receipt = self._mined(batch)
                 if receipt is not None:
                     self._write_back(batch, receipt)
                 elif batch["status"] == "signed":
-                    self._broadcast(batch)
+                    self._resend(batch)
                 elif self._stuck(batch):
-                    self._sign(batch["payload"], batch, batch["bump"] + 1)
-                    self._update_targets(batch, {"tx_hash": batch["tx_hash"]})
-                    self._broadcast(batch)
+                    self._resign(batch, batch["bump"] + 1)
+                    self._resend(batch)
                     self.metrics.event("chain_replaced", kind=batch["kind"])
                     replaced.append(batch["tx_hash"])
             except ChainError as error:
@@ -1223,11 +1231,48 @@ class Service:
                 break
         return replaced
 
+    def _mined(self, batch: dict) -> Receipt | None:
+        """The receipt of the batch's transaction, or of a replaced one that was mined after all."""
+        for tx_hash in [batch["tx_hash"], *reversed(batch.get("replaced", []))]:
+            receipt = self.chain.receipt(tx_hash)
+            if receipt is not None:
+                if tx_hash != batch["tx_hash"]:
+                    batch["tx_hash"] = tx_hash
+                    self._update_targets(batch, {"tx_hash": tx_hash})
+                return receipt
+        return None
+
+    def _resign(self, batch: dict, bump: int, fresh_nonce: bool = False) -> None:
+        self._sign(batch["payload"], batch, bump, fresh_nonce)
+        self._update_targets(batch, {"tx_hash": batch["tx_hash"]})
+
+    def _resend(self, batch: dict) -> None:
+        """Broadcasts a signed batch. A nonce the node has used gets a fresh one, an underpriced
+        replacement a higher fee, each once per run; anything else stays signed for the next run.
+        """
+        try:
+            self._broadcast(batch)
+        except NonceUsed:
+            self._resign(batch, 0, fresh_nonce=True)
+            self._broadcast(batch)
+        except Underpriced:
+            self._resign(batch, batch["bump"] + 1)
+            self._broadcast(batch)
+
+    def _balance_check(self) -> None:
+        """Table 4.10: the recorder's wallet below the threshold is one warning per run."""
+        try:
+            balance = self.chain.balance_wei()
+        except ChainError:
+            return
+        if balance < self.settings.chain_low_balance_wei:
+            self.metrics.event("chain_balance_low", balance_wei=balance)
+
     def _stuck(self, batch: dict) -> bool:
         sent = datetime.fromisoformat(batch["sent_at"].replace("Z", "+00:00"))
         return self.now() - sent > timedelta(minutes=self.settings.chain_stuck_minutes)
 
-    def _write_back(self, batch: dict, receipt) -> None:
+    def _write_back(self, batch: dict, receipt: Receipt) -> None:
         """A mined batch: its entries (or its day's anchor) are on the chain, with the block's time.
         A reverted one frees them for a new batch.
         """

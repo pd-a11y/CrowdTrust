@@ -205,6 +205,12 @@ def test_a_transaction_not_mined_in_time_is_replaced_with_the_same_nonce():
     assert [e["tx_hash"] for e in chain.events] == [second_hash]
 
 
+def mine(chain, at):
+    """The fake chain mines on demand; a real one (eth-tester) mines each transaction itself."""
+    if hasattr(chain, "mine"):
+        chain.mine(at)
+
+
 def two_days(chain, clock, store=None):
     """Day 1: two posts, two votes on one of them. Day 2: a vote on the other. Everything mined."""
     client = make(chain, clock, store)
@@ -213,11 +219,11 @@ def two_days(chain, clock, store=None):
         client.post(f"/posts/{buses}/vote", json={"vote": "real"}, headers=auth(token))
     run(client, "batch")  # the 15-minute job takes the first scores
     summary = run(client, "daily", day=DAY_1)
-    chain.mine(int(clock.now.timestamp()) + 60)
+    mine(chain, int(clock.now.timestamp()) + 60)
     clock.advance(days=1)
     client.post(f"/posts/{pasted}/vote", json={"vote": "fake"}, headers=auth("tok-alice"))
     run(client, "daily", day=DAY_2)
-    chain.mine(int(clock.now.timestamp()) + 60)
+    mine(chain, int(clock.now.timestamp()) + 60)
     run(client, "batch")  # both jobs write back what was mined
     run(client, "daily", day=DAY_2)
     return client, buses, pasted, summary

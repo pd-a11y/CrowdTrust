@@ -118,3 +118,25 @@ def check_days(days: list[dict], day_events: dict[str, dict]) -> list[Finding]:
 
 def passed(findings: list[Finding]) -> bool:
     return all(f.ok for f in findings)
+
+
+def collect_days(fetch, day: str, limit: int = 3660) -> list[dict]:
+    """The GET /audit/{day} bodies from the first anchor up to `day`, oldest first, walking back
+    one day at a time: a day without an anchor (None) is one the task caught up on later; the
+    walk ends at the anchor with no leaves before it. Empty when `day` itself has none.
+    """
+    from datetime import date, timedelta
+
+    current = date.fromisoformat(day)
+    found = []
+    for _ in range(limit):
+        body = fetch(current.isoformat())
+        if body is None:
+            if not found:
+                return []
+        else:
+            found.append(body)
+            if body["leaves_before"] == 0:
+                break
+        current -= timedelta(days=1)
+    return list(reversed(found))

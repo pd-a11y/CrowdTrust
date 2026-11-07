@@ -2,7 +2,7 @@
 
 FastAPI, serving the paths of `docs/api/openapi.yaml`. The contract comes first: a test fails if a route is added, removed or renamed without the spec, and every response in the tests is validated against its schema.
 
-This is the skeleton of milestone 007 in the system design (chapter 4): the service's communication and degradation are complete before the real modules arrive, so the system can be measured on its own. Data lives in Firestore (4.1.4), or in memory for development and tests. The audit trail (4.1.8) is in place: every entry is hashed and chained, each day is anchored with a Merkle root, and the chain jobs run against a chain seam; the Ethereum client, the contract and the scheduler's triggers come with the next milestones.
+This is the skeleton of milestone 007 in the system design (chapter 4): the service's communication and degradation are complete before the real modules arrive, so the system can be measured on its own. Data lives in Firestore (4.1.4), or in memory for development and tests. The audit trail (4.1.8) is in place: every entry is hashed and chained, each day is anchored with a Merkle root, and the chain jobs run against a chain seam, with `ethereum.py` and the `CrowdTrustAudit` contract (`chain/`, `docs/chain/`) behind it; the deployment and the scheduler's triggers come with the next milestones.
 
 ## What runs
 
@@ -47,7 +47,7 @@ The stubs: every link is unreadable (so the extension's `page_text` is used), ev
 - A history entry's canonical form is the twelve fields of table 4.7 (`v`, `post_key`, `seq`, `cause`, `before`, `after`, `machine`, `real_votes`, `fake_votes`, `at` as whole UTC seconds, `day`, `prev_hash`) as RFC 8785 JSON; `entry_hash` is its SHA-256. `prev_hash` is the previous entry's hash, 64 zeros for the first, so a post's entries form a chain. `post_key = HMAC-SHA256(AUDIT_HMAC_KEY, post_id ‖ k_post)`: without the post's `k_post`, or once the key is destroyed, no record can be tied to a post (NFR-PR-7).
 - First scores and verdicts close as they are written. The day's votes accumulate on one open entry (FR-HS-2), which closes with its hash when the daily task runs or when a later entry supersedes it; a closed entry never changes (I4), and a vote that arrives while the task closes its entry is sent to a new entry by the store's conflict detection.
 - The Merkle log (RFC 6962: leaves `SHA-256(0x00 ‖ entry_hash)`, nodes `SHA-256(0x01 ‖ left ‖ right)`, split at the largest power of two) holds every closed entry, ordered by closing day, then `(post_key, seq)`. A day's anchor keeps the roots of the log's perfect subtrees, so the next day's root is computed from that anchor and the new leaves alone (4.2.4); days the task missed are caught up by the next run.
-- `verify.py` is the outsider's check in four steps (the history, each entry's event, the recomputed hash, the rebuilt log); `tests/test_chain.py` runs it against the fake chain on complete data and on tampered data. `tools/verify_audit.py`, against Sepolia, comes with the Ethereum client.
+- `verify.py` is the outsider's check in four steps (the history, each entry's event, the recomputed hash, the rebuilt log); `tests/test_chain.py` runs it against the fake chain on complete data and on tampered data. `tools/verify_audit.py` runs the same four steps against the API and any Sepolia node, with no key; `docs/chain/README.md` has the contract, the artifact, the measured gas and how to deploy.
 - `audit.py` is pure functions of public standards, tested against RFC 6962's test vectors and as properties with Hypothesis: the incremental root equals the full rebuild for any split into days, and consecutive days satisfy the consistency proof.
 
 ## Run it
@@ -70,7 +70,7 @@ CROWDTRUST_TEST_STORE=firestore npx --yes firebase-tools@14 emulators:exec --onl
 
 In PowerShell, set `$env:CROWDTRUST_TEST_STORE="firestore"` first.
 
-`tests/test_robustness.py` is the failure matrix of table 4.9 as a test table, with the concurrency, lease and replay tests of 4.3.4: fake dependencies with a mode each (`ok`, `slow`, `hang`, `error`, `http_5xx`, `http_429`) and the budgets shrunk through `Settings`. `tests/test_audit.py` and `tests/test_chain.py` are the audit trail's unit and job tests, the latter with a fake chain whose modes are `ok`, `error`, `offline` and `drop`.
+`tests/test_robustness.py` is the failure matrix of table 4.9 as a test table, with the concurrency, lease and replay tests of 4.3.4: fake dependencies with a mode each (`ok`, `slow`, `hang`, `error`, `http_5xx`, `http_429`) and the budgets shrunk through `Settings`. `tests/test_audit.py` and `tests/test_chain.py` are the audit trail's unit and job tests, the latter with a fake chain whose modes are `ok`, `error`, `offline` and `drop`; `tests/test_ethereum.py` runs the real client, the jobs and the verification script against the compiled contract on an in-process chain (eth-tester); `tests/test_contract_source.py` (slow) recompiles the contract and compares it with the committed artifact.
 
 With the website:
 
@@ -110,6 +110,7 @@ Checking works without signing in. Voting needs a real Firebase account, because
 | `scheduler.py` | Cloud Scheduler's OIDC token check |
 | `audit.py` | The canonical form and hash of an entry, the post's pseudonym, the RFC 6962 Merkle log and its consistency proofs |
 | `chain.py` | The chain seam: `Record`, `Chain`, `NoChain`, `FakeChain` |
+| `ethereum.py` | `EthereumChain`: the seam on web3.py against `CrowdTrustAudit` (EIP-1559, fee bumps, the ABI from `docs/chain/`); also reads the events for the outsider's check |
 | `verify.py` | The outsider's four-step check, as functions of public data |
 | `models.py` | One class per schema in `openapi.yaml` |
 | `store.py` | The records and the store's interface (4.1.4), `MemoryStore`, `StoreUnavailable` |
@@ -127,4 +128,4 @@ Checking works without signing in. Voting needs a real Firebase account, because
 - History: changes from votes are one entry per post per day (FR-HS-2).
 - Budgets: N = 2 s for oEmbed, the fact-check lookup and the model; 0.3 s for the gate; 1.5 s for the explanation in the request and 10 s in all. Leases: 60 s for a check, 15 min for a job. 503s ask for 1 s (store), 5 s (service) or 300 s (maintenance).
 - Firestore (`firestore_store.py`): a transaction is attempted five times, with pauses of 0.2, 0.4, 0.8 and 1.6 s (±50 %) between attempts.
-- Chain: 100 records a transaction; a transaction not mined within 30 minutes is replaced; 10 s a call. `AUDIT_HMAC_KEY`, `CHAIN_RPC_URL`, `CHAIN_CONTRACT_ADDRESS` and `CHAIN_PRIVATE_KEY` come from the environment (`.env.example`); the chain id is Sepolia's, 11155111.
+- Chain: 100 records a transaction; a transaction not mined within 30 minutes is replaced with the same nonce and fees a quarter higher per attempt; 10 s a call; a warning when the wallet holds less than 0.05 ETH (table 4.10). `AUDIT_HMAC_KEY`, `CHAIN_RPC_URL`, `CHAIN_CONTRACT_ADDRESS` and `CHAIN_PRIVATE_KEY` come from the environment (`.env.example`); the chain id is Sepolia's, 11155111. A set `CHAIN_RPC_URL` selects `EthereumChain`, otherwise `NoChain` sends nothing.

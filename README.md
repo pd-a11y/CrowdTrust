@@ -42,8 +42,10 @@ reputation    = (r + 1) / (r + s + 2)
 | `factcheck/` | Post retrieval, relevance gate, fact-check lookup | F3, F4 |
 | `ml/` | Calibrated machine score, content model retraining, SHAP, offline evaluation | F5, F9, F12, F13 |
 | `crowd/` | Beta reputation engine, dynamic entropy algorithm, crowd simulator | F6, F7, F12 |
+| `chain/` | The `CrowdTrustAudit` contract (events only) with its compile and deploy scripts; the artifact is published in `docs/chain/` | F11 |
 | `docs/` | API contract, decision records, baseline report, setup guides | |
 | `tests/` | Tests that span modules: end-to-end, contract, performance, security | |
+| `tools/` | Scripts for outsiders and operators: `verify_audit.py` checks the audit trail from public data | F11 |
 | `baseline/` | Cleaned, read-only snapshot of QTrust for baseline measurements | |
 
 Unit tests live inside each module. `tests/` holds the tests that cross module boundaries. Each module's README says how to run it.

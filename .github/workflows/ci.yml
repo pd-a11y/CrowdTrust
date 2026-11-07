@@ -77,7 +77,7 @@ jobs:
         env:
           CROWDTRUST_TEST_STORE: firestore
           GOOGLE_CLOUD_PROJECT: demo-crowdtrust
-        run: npx --yes firebase-tools@14 emulators:exec --only firestore --project demo-crowdtrust "python -m pytest backend -q"
+        run: npx --yes firebase-tools@14 emulators:exec --only firestore --project demo-crowdtrust "python -m pytest backend -q -m 'not slow'"
 
   node:
     name: node

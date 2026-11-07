@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException
 
-from . import models
+from . import logs, models
 from .auth import FirebaseVerifier, Identity, InvalidToken, Verifier
 from .chain import Chain, NoChain
 from .errors import ApiError
@@ -22,7 +22,7 @@ from .service import Service
 from .settings import Settings
 from .store import MemoryStore, Store, StoreUnavailable
 
-log = logging.getLogger("crowdtrust")
+log = logging.getLogger(logs.LOGGER)
 
 
 def default_store(settings: Settings) -> Store:
@@ -47,6 +47,16 @@ def default_chain(settings: Settings) -> Chain:
     return NoChain()
 
 
+def client_ip(request: Request) -> str:
+    """The address the rate limits count (FR-VT-4): the last entry of X-Forwarded-For, which
+    Cloud Run appends after whatever the caller sent, so a forged header changes nothing (4.3.3);
+    without the header, the peer."""
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.rsplit(",", 1)[-1].strip()
+    return request.client.host if request.client else ""
+
+
 def create_app(
     settings: Settings | None = None,
     verifier: Verifier | None = None,
@@ -57,6 +67,7 @@ def create_app(
     chain: Chain | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
+    logs.configure(settings.log_level)
     verifier = verifier or FirebaseVerifier(settings.firebase_project_id)
     scheduler = scheduler or GoogleOidcVerifier(
         settings.scheduler_audience, settings.scheduler_service_account
@@ -188,10 +199,6 @@ def create_app(
     Optional = Annotated[Identity | None, Depends(identity)]
     Required = Annotated[Identity, Depends(signed_in)]
     Scheduled = Annotated[None, Depends(scheduled)]
-
-    def client_ip(request: Request) -> str:
-        forwarded = request.headers.get("X-Forwarded-For", "")
-        return forwarded.split(",")[0].strip() or (request.client.host if request.client else "")
 
     @app.get("/healthz", response_model=models.Health)
     def healthz():

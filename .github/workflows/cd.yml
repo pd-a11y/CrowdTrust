@@ -1,0 +1,199 @@
+name: CD
+
+# Figure 4.15 of the system design: a merge to main becomes a Cloud Run revision, the website on
+# Firebase Hosting and an extension package, in the seven steps of 4.1.9. GitHub Actions gets its
+# short-lived Google credentials through workload identity federation (infra/03-github.sh): no key
+# in the repository or in CI. An empty GCP_PROJECT_ID in config/prod.env switches the whole
+# workflow off, and config/prod.env is the only place the environment's settings come from.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FIREBASE_TOOLS: firebase-tools@14
+
+jobs:
+  config:
+    name: config/prod.env
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.read.outputs.configured }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Every key known, no secret, a project named
+        id: read
+        run: |
+          python infra/config.py check
+          if grep -qE '^GCP_PROJECT_ID=.+' config/prod.env; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GCP_PROJECT_ID is empty in config/prod.env: nothing is deployed."
+          fi
+
+  backend:
+    name: image, database and revision (steps 1 to 5)
+    needs: config
+    if: needs.config.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: The configuration and the names derived from it
+        run: |
+          grep -E '^[A-Z_]+=' config/prod.env | tr -d '\r' >> "$GITHUB_ENV"
+          python infra/config.py env >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Google Cloud, as the deployer, through workload identity federation
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Steps 1 and 2, the model manifest and the weights, each checked against its SHA-256
+        run: python .github/scripts/fetch_models.py --manifest ml/MODEL_MANIFEST.json --into ml/artifacts >> "$GITHUB_ENV"
+      - name: Step 3, the image, tagged with the commit, pushed to Artifact Registry
+        run: |
+          docker build --build-arg "GIT_SHA=$GITHUB_SHA" --build-arg "MODEL_VERSION=$MODEL_VERSION" \
+            -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:main" .
+          gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:main"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Step 4, the database's rules, indexes and TTL policy, from the files in the repository
+        run: |
+          npx --yes "$FIREBASE_TOOLS" deploy --only firestore --project "$GCP_PROJECT_ID" --non-interactive --force
+          state=$(gcloud firestore fields ttls list --collection-group checks --project "$GCP_PROJECT_ID" \
+            --format 'value(ttlConfig.state)' 2>/dev/null || true)
+          if [ "$state" != "ACTIVE" ] && [ "$state" != "CREATING" ]; then
+            gcloud firestore fields ttls update expires_at --collection-group checks --enable-ttl \
+              --project "$GCP_PROJECT_ID" --quiet
+          fi
+          echo "TTL on checks.expires_at: ${state:-enabled now}"
+      - name: The secrets the revision gets, each one that has a version (the HMAC key must)
+        run: |
+          bindings=""
+          for pair in ${SECRET_BINDINGS//,/ }; do
+            name="${pair#*=}"; name="${name%:latest}"
+            if [ -n "$(gcloud secrets versions list "$name" --project "$GCP_PROJECT_ID" \
+                --filter 'state=enabled' --format 'value(name)' --limit 1 2>/dev/null)" ]; then
+              bindings="${bindings:+$bindings,}$pair"
+            else
+              echo "::warning::the secret $name has no version yet; the revision starts without ${pair%%=*}"
+            fi
+          done
+          case "$bindings" in
+            *AUDIT_HMAC_KEY=*) ;;
+            *) echo "::error::audit-hmac-key has no version: add it first (infra/02-secrets.sh)"; exit 1 ;;
+          esac
+          echo "SECRET_BINDINGS=$bindings" >> "$GITHUB_ENV"
+      - name: Step 5a, a revision that takes no traffic, reachable at the smoke tag
+        run: |
+          python infra/config.py runtime-yaml > "$RUNNER_TEMP/env.yaml"
+          gcloud run services update-traffic "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" \
+            --remove-tags "$SMOKE_TAG" --quiet >/dev/null 2>&1 || true
+          gcloud run deploy "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --image "$IMAGE:$GITHUB_SHA" \
+            --service-account "$RUN_SERVICE_ACCOUNT" \
+            --cpu 1 --memory 2Gi --concurrency "$CLOUD_RUN_CONCURRENCY" --timeout "$CLOUD_RUN_TIMEOUT" \
+            --min-instances "$CLOUD_RUN_MIN_INSTANCES" --max-instances "$CLOUD_RUN_MAX_INSTANCES" \
+            --no-cpu-throttling --cpu-boost --execution-environment gen2 --port 8080 \
+            --ingress all --allow-unauthenticated \
+            --startup-probe "httpGet.path=/healthz,httpGet.port=8080,initialDelaySeconds=0,periodSeconds=5,failureThreshold=24,timeoutSeconds=5" \
+            --env-vars-file "$RUNNER_TEMP/env.yaml" \
+            --set-secrets "$SECRET_BINDINGS" \
+            --labels "commit=$SHORT_SHA" \
+            --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER" \
+            --no-traffic --tag "$SMOKE_TAG" --quiet
+      - name: Step 5b, the smoke test at the tagged address
+        run: |
+          url=$(gcloud run services describe "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --format json \
+            | jq -r --arg tag "$SMOKE_TAG" '.status.traffic[] | select(.tag == $tag) | .url')
+          test -n "$url"
+          echo "smoke address: $url"
+          python tools/smoke.py --url "$url" --origin "${CROWDTRUST_ALLOWED_ORIGINS%%,*}" --version "$MODEL_VERSION"
+      - name: Step 5c, all traffic to the new revision; the old one stays for a rollback
+        run: |
+          gcloud run services update-traffic "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --to-latest --quiet
+          gcloud run services update-traffic "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --remove-tags "$SMOKE_TAG" --quiet
+          url=$(gcloud run services describe "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --format 'value(status.url)')
+          revision=$(gcloud run services describe "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --format 'value(status.latestReadyRevisionName)')
+          {
+            echo "## Cloud Run"
+            echo "- service: $url"
+            echo "- revision: \`$revision\` from \`$IMAGE:$GITHUB_SHA\`, model \`$MODEL_VERSION\`"
+            echo "- rollback: \`gcloud run services update-traffic $CLOUD_RUN_SERVICE --region $GCP_REGION --to-revisions <previous>=100\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  web:
+    name: the website on Firebase Hosting (step 6)
+    needs: [config, backend]
+    if: needs.config.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: The configuration
+        run: grep -E '^[A-Z_]+=' config/prod.env | tr -d '\r' >> "$GITHUB_ENV"
+      - name: Google Cloud, as the deployer
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: crowdtrust-deploy@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+      - name: Build, with the public Firebase settings of config/prod.env and the web API key
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+        run: |
+          test -n "$VITE_API_BASE_URL" || { echo "::error::VITE_API_BASE_URL is empty in config/prod.env"; exit 1; }
+          cd web && npm ci && npm run build
+      - name: Publish
+        run: |
+          npx --yes "$FIREBASE_TOOLS" deploy --only hosting --project "$GCP_PROJECT_ID" --non-interactive \
+            --message "$GITHUB_SHA"
+          echo "## Website" >> "$GITHUB_STEP_SUMMARY"
+          echo "- https://$GCP_PROJECT_ID.web.app, commit \`${GITHUB_SHA::7}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  extension:
+    name: the extension package (step 7)
+    needs: config
+    if: needs.config.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: The configuration
+        run: grep -E '^[A-Z_]+=' config/prod.env | tr -d '\r' >> "$GITHUB_ENV"
+      - name: Build with the fixed key, so the ID is the store's
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+        run: |
+          test -n "$VITE_EXTENSION_PUBLIC_KEY" || { echo "::error::VITE_EXTENSION_PUBLIC_KEY is empty in config/prod.env"; exit 1; }
+          cd extension && npm ci && npm run build
+          (cd dist && zip -qr "../../crowdtrust-extension-${GITHUB_SHA::7}.zip" .)
+      - name: The package, for a person to upload to the Chrome Web Store
+        uses: actions/upload-artifact@v4
+        with:
+          name: crowdtrust-extension-${{ github.sha }}
+          path: crowdtrust-extension-*.zip
+          retention-days: 90
+          if-no-files-found: error

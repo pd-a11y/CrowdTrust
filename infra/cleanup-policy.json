@@ -1,0 +1,12 @@
+[
+  {
+    "name": "keep-the-five-newest",
+    "action": { "type": "Keep" },
+    "mostRecentVersions": { "keepCount": 5 }
+  },
+  {
+    "name": "delete-the-rest-after-a-day",
+    "action": { "type": "Delete" },
+    "condition": { "olderThan": "1d" }
+  }
+]

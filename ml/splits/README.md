@@ -13,6 +13,36 @@ shared between training and test.
 | `pheme-leave-one-event-out` | PHEME rumour thread (source tweet ID) | event | `meta.json`, `threads.csv`, `test_ids_<event>.txt` | `make_pheme_leave_one_event_out.py` |
 | `liar-claim-grouped` | LIAR statement (statement ID) | statement text | `meta.json`, `statements.csv`, `test_ids.txt` | `make_liar_claim_split.py` |
 
+## Sizes
+
+| Folder | Rows or threads | Train | Test |
+|---|---|---|---|
+| `truthseeker-qtrust-random` | 134,194 rows | 107,355 | 26,839 |
+| `truthseeker-claim-grouped` | 134,194 rows, 1,058 claims | 107,355 rows, 846 claims | 26,839 rows, 212 claims |
+| `pheme-leave-one-event-out` | 1,705 usable threads, 9 events | all other events | one event per fold |
+| `liar-claim-grouped` | 12,836 rows read, 9 removed | 10,269 | 1,279 (valid: 1,279) |
+
+## Notes on each split
+
+**truthseeker-claim-grouped.** Source: `Truth_Seeker_DS_With_TimeStamps.csv`, 134,203 rows,
+of which 134,194 remain after QTrust's cleaning (rows without a timestamp are dropped). The
+tweets belong to 1,058 claims (the `statement` column), about 127 tweets per claim on average
+(from 1 to 499), and every claim has exactly one label. The split keeps each claim whole:
+846 claims (107,355 tweets) for training and 212 claims (26,839 tweets) for test, with the same
+label share (51.4% true) on both sides. In QTrust's own random split every test claim also
+appears in training. IDs are 0-based CSV data rows, header excluded.
+
+**pheme-leave-one-event-out.** PHEME veracity release: 9 events, 2,402 rumour threads. Only
+threads labelled true or false are used (1,705). The 697 unverified threads and all
+non-rumour threads are left out. Each fold holds out one event. Four events have at least 30
+threads of each class (Charlie Hebdo, Germanwings, Ottawa shooting, Sydney siege) and are
+marked `reportable` in `meta.json`. The other five are too small or have one class, and they
+stay in training.
+
+**liar-claim-grouped.** LIAR official train, valid and test files, 12,836 statements. Rows
+whose text already appears in an earlier file are removed: 9 rows (5 from valid, 4 from
+test), so 12,827 remain. The six original labels are kept.
+
 ## Rules for every split
 
 1. One folder per split: `ml/splits/<dataset>-<method>/`. The script goes in `ml/scripts/`.

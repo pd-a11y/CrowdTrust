@@ -30,7 +30,7 @@ def clean(monkeypatch):
 def test_the_defaults_are_chapter_fours(clean):
     s = Settings()
     assert (s.model_version, s.log_level) == ("stub-0", "INFO")
-    assert (s.new_account_cap, s.new_account_days, s.recheck_days, s.crowd_k) == (0.2, 7, 30, 20)
+    assert (s.new_account_cap, s.new_account_days, s.recheck_days, s.crowd_k) == (0.2, 7, 30, 40)
     assert (s.external_timeout_s, s.check_lease_s, s.recheck_batch) == (2.0, 60.0, 200)
     assert (s.chain_id, s.chain_batch_size) == (11155111, 100)
 

@@ -2,8 +2,8 @@
 
 import math
 
-# Starting value for k in g(n) = n / (n + k). The crowd simulator (F12) will tune it.
-K = 20
+# k in g(n) = n / (n + k). Set to 40 from the crowd simulation (F12, Milestone 11).
+K = 40
 
 
 def entropy(p):

@@ -143,6 +143,7 @@ docker run --rm -p 8080:8080 -e CROWDTRUST_STORE=memory crowdtrust-api
 In production each of these comes from `config/prod.env` as an environment variable (`RECHECK_DAYS`, `NEW_ACCOUNT_CAP`, `CROWD_K`, `EXTERNAL_TIMEOUT_S`, `CHAIN_BATCH_SIZE`, `RECHECK_BATCH`, `CHECK_LEASE_S`, `MODEL_VERSION`, `LOG_LEVEL`, …; the full list is `infra/config.py`); unset, the value below applies, and a value that is not a number stops the start, so a wrong file never becomes a revision that takes traffic.
 
 - New-account cap: a vote weighs at most 0.2 for the first 7 days.
+- Crowd weight: k = 40 in g(n) = n / (n + k), set by the crowd simulation (F12, `crowd/README.md`).
 - Fact-checks are looked up daily for 30 days after a post's first check; the recheck job takes 200 posts a run.
 - History: changes from votes are one entry per post per day (FR-HS-2).
 - Budgets: N = 2 s for oEmbed, the fact-check lookup and the model; 0.3 s for the gate; 1.5 s for the explanation in the request and 10 s in all. Leases: 60 s for a check, 15 min for a job. 503s ask for 1 s (store), 5 s (service) or 300 s (maintenance).

@@ -30,7 +30,7 @@ result = blend(machine_score=62, votes=votes)
 - The vote weight is the voter's reputation, after any new-account cap (FR-VT-3, F8) that the backend applies.
 - `result` holds `trust_index` (0–100) and the fields of the API's `Crowd` object: `weight`, `real_share` (0–100), `n_eff`, `weight_level` and `low_weight_reason`.
 - Before a user votes, the API returns only `weight_level` and `low_weight_reason` (FR-VT-5).
-- The backend passes its own k from `CROWD_K` (`blend(..., k=settings.crowd_k)`), so changing `K` in `blend.py` does not change the backend. Set `CROWD_K=40` in `config/prod.env` and the default in `backend/settings.py`.
+- The backend passes its own k from `CROWD_K` (`blend(..., k=settings.crowd_k)`), not `K` in `blend.py`. Both `config/prod.env` and the default in `backend/settings.py` are 40; change all three together.
 
 ### After a fact-check verdict (F7)
 

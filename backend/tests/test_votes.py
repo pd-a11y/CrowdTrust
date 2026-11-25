@@ -57,7 +57,9 @@ def test_a_new_accounts_weight_is_capped(client):
 
 def test_votes_change_the_score_and_log_one_entry_a_day(verifier):
     app = create_app(
-        Settings(new_account_days=0),
+        # k = 20, so that each of the two votes moves the rounded score (with the default 40,
+        # the second vote moves it by less than one point).
+        Settings(new_account_days=0, crowd_k=20),
         verifier,
         store=make_store(),
         pipeline=Pipeline(reader=ReadingStub()),

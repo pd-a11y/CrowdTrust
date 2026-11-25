@@ -55,9 +55,9 @@ class Settings:
     new_account_cap: float = field(default_factory=lambda: _float("NEW_ACCOUNT_CAP", 0.2))
     new_account_days: int = field(default_factory=lambda: _int("NEW_ACCOUNT_DAYS", 7))
     recheck_days: int = field(default_factory=lambda: _int("RECHECK_DAYS", 30))
-    # 3.6: the pseudo-count k of the crowd's weight g(n) = n / (n + k), until the simulator fixes
-    # it.
-    crowd_k: int = field(default_factory=lambda: _int("CROWD_K", 20))
+    # 3.6: the pseudo-count k of the crowd's weight g(n) = n / (n + k), set to 40 by the crowd
+    # simulator (F12, crowd/README.md).
+    crowd_k: int = field(default_factory=lambda: _int("CROWD_K", 40))
 
     # 4.2.3, rule six: every call to a module or an external service has a cap. N for the external
     # ones

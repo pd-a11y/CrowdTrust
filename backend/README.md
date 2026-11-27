@@ -26,12 +26,20 @@ The steps of a check are protocols in `pipeline.py`, each with a stub that a mod
 | Reading an X post (F3) | `Reader.read` | N = 2 s | With `page_text`: scored as pasted text. Without: 422 `post_unreadable`, `reason` `unavailable` (`private` and `deleted` are normal results) | "X didn't respond. Check again in a moment." |
 | Relevance gate (F4) | `Gate.check` | 0.3 s | Counts as pass; the result is marked `overridden` | "Checked anyway." |
 | Fact-check lookup (F4) | `FactChecks.lookup` | N = 2 s | `fact_check.searched` false, score stays blended, searched again at `next_recheck_at` | "Fact-checks not searched yet. Trying again tomorrow." |
-| Machine score (F5) | `MachineScorer.score` | N = 2 s | The check fails: 503 `service_unavailable` with `retry_after` (a score cannot be missing) | "CrowdTrust is busy right now." |
-| Explanation, SHAP (F9) | `Explainer.explain` | 1.5 s in the request, 10 s in all | `reasons_status` `pending` and `reasons` null; the items fill in in the background, or become `unavailable` | "Still being worked out." then the rows, or "Not available for this check." |
+| Machine score and its reasons (F5) | `MachineScorer.score` | N = 2 s | The check fails: 503 `service_unavailable` with `retry_after` (a score cannot be missing). The reasons come with the score, so they never fail on their own: `reasons_status` is always `ready` | "CrowdTrust is busy right now." |
 | Sepolia and the RPC provider (UC-10) | `Chain` | 10 s a call | Never on the waiting path: a batch that fails leaves its entries pending for the next run; a transaction not mined within 30 minutes is replaced with the same nonce and a higher fee | History entry "Pending" |
 | The store | `Store` | — | Never degrades: when Firestore does not answer, or a transaction was aborted five times, `StoreUnavailable` becomes 503 with `Retry-After: 1` | "CrowdTrust is busy right now." |
 
-The lookup and the model run side by side, so step 5 takes the longer of the two. Anything else a route throws becomes 503, never 500 (FR-HS-9). Each degradation is one JSON log line and a counter in `metrics.py` (`degraded_check`, `reasons_pending`, `external_failure`, …), with nothing personal in it.
+The lookup and the model run side by side, so step 5 takes the longer of the two. Anything else a route throws becomes 503, never 500 (FR-HS-9). Each degradation is one JSON log line and a counter in `metrics.py` (`degraded_check`, `check_failed`, `external_failure`, …), with nothing personal in it. No work is left for after a response, so the service needs CPU only while it handles a request (request-based billing, 4.2.3).
+
+### The machine score (4.1.5, B.9 to B.12)
+
+- `MachineScorer.score(post, author)` returns a `MachineResult`: `m`, `c` and `s` (0 to 100, unrounded), `website_rating`, `author` (the contract's `AuthorRecord`), `items` (the reasons behind M, each a `ReasonItem`: factor, effect in points, label) and `text_sha256`, the SHA-256 of `post.text` as it was passed in. Plain data in and out, no database or network access, an exception on failure.
+- The service reads the author's record by key and passes it (B.10): `None` for pasted text and page text, zero counts for an author without a record, and for a removed author (UC-12) only `removed=True`. The module scores that post as it scores pasted text: `s` and the author's `reputation` are null, and the source item is 0.
+- The reasons are the exact Shapley values of the score's factors, computed in the same step, so a scored post always has them. They add up to M − 50 before rounding.
+- Rounding is the service's (B.9), half up, never Python's `round`: M and the blended index once each; the crowd's item is the difference of the two integers; the machine's items share round(M) − 50, each rounded down and the missing points going to the largest fractional parts, equal ones in the order source, content, website. The post keeps M unrounded (`m_unrounded`), so later votes blend from it. A result whose `text_sha256` is not the post text's (objective O3), or whose items cannot share round(M) − 50, fails the check as a model error does.
+- `text_sha256` stays with the post (`posts.text_sha256`, never in the API), so that a word-level explanation can be matched to the text that was scored (4.1.5).
+- The word-level explanation is optional: `explain_words(text, before_batch=None)` belongs to `WordExplainer`, a Protocol that extends `MachineScorer` and that the service checks for with `isinstance`, so a scorer without it needs no stub. It returns a `WordExplanation`: at most 10 words, 5 per direction (`real` or `fake`), weights from 0 to 1, the model version and the text's SHA-256, which equals the score's. It runs at most 500 model evaluations, in batches of 100, and calls `before_batch` before each batch; the callback may block while a waiting check runs first, or raise once T = 15 s has passed, which stops the explanation. Not built yet: the route `GET /posts/{post_id}/explanation` (B.6) and the inference semaphore that passes `before_batch` (4.2.4, B.12), so nothing calls `explain_words`.
 
 ## Concurrency and leases (4.2.2)
 
@@ -42,7 +50,7 @@ The lookup and the model run side by side, so step 5 takes the longer of the two
 - One run per scheduled job (`checks/running__job:<name>`), under a lease the length of the scheduler's attempt deadline (15 min); a second trigger meanwhile is 409 `already_running`.
 - Internal routes: `POST /internal/recheck` searches again for fact-checks on posts without a verdict (not searched, or due), 200 posts a run, and stops after five failures in a row; a verdict that applies sets the Trust Index through the rating table, closes voting, and updates the reputation of the voters who voted before it was published and the author's record (`crowd.reputation`; FR-CR-4, FR-CR-5). `POST /internal/chain/batch` (about every 15 minutes) settles earlier batches, then sends the pending first scores and verdicts as `ScoreRecorded` records, 100 a transaction. `POST /internal/chain/daily?day=` (00:10 Asia/Kuala_Lumpur, yesterday by default) closes the day's vote entries, anchors the Merkle log of every closed entry (`day_anchors`), sends the closed vote entries and one `DayRecorded` record. A transaction is signed and saved (`chain_batches`) before it is broadcast, so a run that stops in between sends the same bytes next time; a mined one is written back as `on_chain` with the block's time; one not mined within 30 minutes is replaced with the same nonce. Without `CHAIN_RPC_URL` nothing is sent and the entries stay pending.
 
-The stubs: every link is unreadable (so the extension's `page_text` is used), every post passes the gate, no fact-check is found, M = 50, one content reason of 0.
+The stubs: every link is unreadable (so the extension's `page_text` is used), every post passes the gate, no fact-check is found, M = 50 with one content reason of 0, and the word-level explanation finds no words.
 
 ## The audit trail (4.1.8)
 
@@ -108,7 +116,7 @@ docker run --rm -p 8080:8080 -e CROWDTRUST_STORE=memory crowdtrust-api
 
 ### Firestore
 
-`CROWDTRUST_STORE=firestore` selects the hosted store; the project comes from `GOOGLE_CLOUD_PROJECT` and the credentials from the service account the instance runs as. The collections are those of system design 4.1.4 — `posts`, `votes`, `users`, `authors`, `history`, `checks`, `day_anchors` — plus `chain_batches`, the signed transactions the chain jobs settle, with deterministic keys (`votes/{post_id}__{uid}`, `history/{post_id}__{seq}`), the vote totals and the derived query fields (`needs_votes`, `recheck_active`, `recheck_due`) on the post, and the registrations of running checks and jobs in `checks` under `running__<key>`. Three things are deployed with the database, from the repository root:
+`CROWDTRUST_STORE=firestore` selects the hosted store; the project comes from `GOOGLE_CLOUD_PROJECT` and the credentials from the service account the instance runs as. The collections are those of system design 4.1.4 — `posts`, `votes`, `users`, `authors`, `history`, `checks`, `day_anchors` — plus `chain_batches`, the signed transactions the chain jobs settle, with deterministic keys (`votes/{post_id}__{uid}`, `history/{post_id}__{seq}`), the vote totals, the derived query fields (`needs_votes`, `recheck_active`, `recheck_due`) and the fields the API never returns (`k_post`, `text_sha256`, `m_unrounded`) on the post, and the registrations of running checks and jobs in `checks` under `running__<key>`. Three things are deployed with the database, from the repository root:
 
 - the rules in `backend/firestore/firestore.rules`, which deny every client read and write (only the service reaches the database, NFR-SC-3): `firebase deploy --only firestore:rules`
 - the composite indexes in `backend/firestore/firestore.indexes.json`, one per query: `firebase deploy --only firestore:indexes`
@@ -119,8 +127,8 @@ docker run --rm -p 8080:8080 -e CROWDTRUST_STORE=memory crowdtrust-api
 | File | What it does |
 |---|---|
 | `main.py` | Routes, errors as the `Error` schema (400 for malformed requests, 503 for anything a module throws), maintenance mode, one JSON log line per request, CORS, token checks |
-| `service.py` | What each endpoint does, without HTTP: budgets, degradation, leases, the scheduled jobs |
-| `pipeline.py` | The seams of a check and their stubs |
+| `service.py` | What each endpoint does, without HTTP: budgets, degradation, leases, the rounding of the reasons (B.9), the scheduled jobs |
+| `pipeline.py` | The seams of a check, the records they exchange, and their stubs |
 | `budget.py` | Runs a step under its time cap |
 | `metrics.py` | Counters and log lines for degraded checks and failed external calls |
 | `scheduler.py` | Cloud Scheduler's OIDC token check |
@@ -146,6 +154,6 @@ In production each of these comes from `config/prod.env` as an environment varia
 - Crowd weight: k = 40 in g(n) = n / (n + k), set by the crowd simulation (F12, `crowd/README.md`).
 - Fact-checks are looked up daily for 30 days after a post's first check; the recheck job takes 200 posts a run.
 - History: changes from votes are one entry per post per day (FR-HS-2).
-- Budgets: N = 2 s for oEmbed, the fact-check lookup and the model; 0.3 s for the gate; 1.5 s for the explanation in the request and 10 s in all. Leases: 60 s for a check, 15 min for a job. 503s ask for 1 s (store), 5 s (service) or 300 s (maintenance).
+- Budgets: N = 2 s for oEmbed, the fact-check lookup and the model, whose reasons come with it; 0.3 s for the gate. Leases: 60 s for a check, 15 min for a job. 503s ask for 1 s (store), 5 s (service) or 300 s (maintenance).
 - Firestore (`firestore_store.py`): a transaction is attempted five times, with pauses of 0.2, 0.4, 0.8 and 1.6 s (±50 %) between attempts.
 - Chain: 100 records a transaction; a transaction not mined within 30 minutes is replaced with the same nonce and fees a quarter higher per attempt; 10 s a call; a warning when the wallet holds less than 0.05 ETH (table 4.10). `AUDIT_HMAC_KEY`, `CHAIN_RPC_URL`, `CHAIN_CONTRACT_ADDRESS` and `CHAIN_PRIVATE_KEY` come from the environment (`.env.example`); the chain id is Sepolia's, 11155111. A set `CHAIN_RPC_URL` selects `EthereumChain`, otherwise `NoChain` sends nothing.

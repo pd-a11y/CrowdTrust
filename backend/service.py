@@ -9,12 +9,13 @@ is a
 function that reads first and writes last, so the store can retry it on contention.
 """
 
+import math
 import statistics
 import time
 import uuid
 from collections.abc import Callable
-from concurrent.futures import Future
 from datetime import UTC, datetime, timedelta, timezone
+from fractions import Fraction
 
 from crowd.blend import blend
 from crowd.reputation import judge_votes, reputation, update_author, verdict_from_score
@@ -36,7 +37,15 @@ from .chain import Chain, ChainError, NoChain, NonceUsed, Receipt, Record, Under
 from .errors import ApiError
 from .ids import text_post_id, x_post_id
 from .metrics import Metrics
-from .pipeline import GateResult, Pipeline, ReadPost, Unreadable
+from .pipeline import (
+    GateResult,
+    MachineResult,
+    Pipeline,
+    ReadPost,
+    ReasonItem,
+    Unreadable,
+    text_hash,
+)
 from .ratelimit import RateLimiter
 from .settings import Settings
 from .store import (
@@ -77,6 +86,41 @@ def day_of(moment: datetime) -> str:
 
 def band(score: int) -> str:
     return "fake" if score < 30 else "uncertain" if score < 70 else "real"
+
+
+# B.9: when two reasons' fractional parts are equal, the missing point goes to the earlier factor.
+TIE_ORDER = {"source": 0, "content": 1, "website": 2}
+
+
+def half_up(x: float) -> int:
+    """`x` to the nearest whole number, an exact half going up (B.9); Python's round() sends 2.5
+    to 2. Exact, so a float just under a half, such as 0.49999999999999994, goes down."""
+    return math.floor(Fraction(float(x)) + Fraction(1, 2))
+
+
+def machine_points(m: int, items: list[ReasonItem]) -> list[dict]:
+    """The machine's reasons in whole points that add up to `m` minus 50, `m` being M rounded
+    (B.9): each effect is rounded down, and the points still missing go one each to the items with
+    the largest fractional parts, equal ones in TIE_ORDER (the largest remainder method).
+
+    ValueError when the effects are too far from m − 50 to share it, which items that add up to
+    M − 50 before rounding, as MachineScorer's do, never are.
+    """
+    effects = [float(item.effect) for item in items]
+    points = [math.floor(effect) for effect in effects]
+    missing = m - 50 - sum(points)
+    if not 0 <= missing <= len(items):
+        raise ValueError(f"reasons adding up to {sum(effects):g} cannot share {m - 50}")
+    largest_first = sorted(
+        range(len(items)),
+        key=lambda i: (points[i] - effects[i], TIE_ORDER.get(items[i].factor, len(TIE_ORDER)), i),
+    )
+    for i in largest_first[:missing]:
+        points[i] += 1
+    return [
+        {"factor": item.factor, "effect": point, "label": item.label}
+        for item, point in zip(items, points, strict=True)
+    ]
 
 
 def crowd_label(real_share: float, n: int) -> str:
@@ -393,12 +437,16 @@ class Service:
 
         # The lookup and the model run side by side, so step 5 takes the longer of the two (4.2.4).
         self._progress(check_id, post_id, "scoring")
-        machine_future = self.budgets.submit(lambda: self.pipeline.machine.score(read))
         facts_future = self.budgets.submit(lambda: self.pipeline.fact_checks.lookup(read))
+        author = self._author(read.author_handle)
+        machine_future = self.budgets.submit(lambda: self._machine(read, author))
         try:
-            machine = self.budgets.wait("machine", machine_future, self.settings.external_timeout_s)
+            machine, items = self.budgets.wait(
+                "machine", machine_future, self.settings.external_timeout_s
+            )
         except (StepTimeout, StepFailed) as error:
-            # A score cannot be missing: the check fails and the client tries again.
+            # A score cannot be missing: the check fails and the client tries again. Its reasons
+            # come with it, so they cannot fail on their own (4.1.5).
             self.metrics.event("check_failed", step="machine", kind=failure_kind(error))
             raise ApiError(
                 503,
@@ -407,13 +455,16 @@ class Service:
                 retry_after=self.settings.service_retry_after_s,
             ) from error
         record.machine = {
-            "m": machine.m,
-            "c": machine.c,
-            "s": machine.s,
+            "m": half_up(machine.m),
+            "c": half_up(machine.c),
+            "s": None if machine.s is None else half_up(machine.s),
             "author": machine.author,
             "website_rating": machine.website_rating,
         }
-        explain_future = self.budgets.submit(lambda: self.pipeline.explainer.explain(read, machine))
+        record.m_unrounded = float(machine.m)
+        record.items = items
+        record.reasons_status = "ready"
+        record.text_sha256 = machine.text_sha256
 
         until = (
             datetime.fromisoformat(first_checked) + timedelta(days=self.settings.recheck_days)
@@ -448,54 +499,42 @@ class Service:
             **(found or {}),
         }
 
-        pending = False
-        try:
-            record.items = self.budgets.wait(
-                "explain", explain_future, self.settings.explain_timeout_s
-            )
-            record.reasons_status = "ready"
-        except StepTimeout:
-            # The score goes out first; the reasons fill in when the explanation finishes (09b).
-            record.items, record.reasons_status, pending = [], "pending", True
-            self.metrics.event("reasons_pending")
-        except StepFailed:
-            record.items, record.reasons_status = [], "unavailable"
-            self.metrics.event("reasons_unavailable", kind="error")
-            self.metrics.event("degraded_check", kind="reasons_unavailable")
-
         def first(tx: Transaction):
             self._apply_score(tx, record, "first_check")
             tx.put_post(record)
 
         self.store.run(first)
-        if pending:
-            self.budgets.later(lambda: self._fill_reasons(post_id, explain_future))
         return record
 
-    def _fill_reasons(self, post_id: str, future: Future) -> None:
-        """The background fill after a pending score: ready when the explanation arrives,
-        unavailable past its time.
+    def _author(self, handle: str | None) -> AuthorRecord | None:
+        """The author's record for the machine score, read by key (B.10), outside a transaction:
+        one of the four reads of a new post's check (4.1.4).
+
+        None for a post without an author (pasted text, page text). An author without a record
+        yet gets one with zero counts, the prior; a removed author (UC-12) gets one with zero
+        counts that says so, so their record never enters the score (NFR-PR-4).
         """
-        remaining = max(0.0, self.settings.explain_fill_timeout_s - self.settings.explain_timeout_s)
-        try:
-            items = self.budgets.wait("explain", future, remaining)
-            status = "ready"
-        except (StepTimeout, StepFailed) as error:
-            items, status = [], "unavailable"
-            self.metrics.event("reasons_unavailable", kind=failure_kind(error))
-            self.metrics.event("degraded_check", kind="reasons_unavailable")
+        if not handle:
+            return None
+        stored = self.store.get_author(handle)
+        if stored is None:
+            return AuthorRecord(handle)
+        if stored.removed:
+            return AuthorRecord(handle, removed=True)
+        return stored
 
-        def fill(tx: Transaction):
-            record = tx.get_post(post_id)
-            if record is None or record.reasons_status != "pending":
-                return False
-            record.items = items
-            record.reasons_status = status
-            tx.put_post(record)
-            return True
+    def _machine(
+        self, read: ReadPost, author: AuthorRecord | None
+    ) -> tuple[MachineResult, list[dict]]:
+        """Step 5b: the machine score, and its reasons in whole points (B.9).
 
-        if self.store.run(fill) and status == "ready":
-            self.metrics.event("reasons_filled")
+        A result that breaks the interface counts as a failed score: the hash of a text other
+        than the post's (objective O3, 4.1.5), or reasons that cannot share M − 50.
+        """
+        machine = self.pipeline.machine.score(read, author)
+        if machine.text_sha256 != text_hash(read.text):
+            raise ValueError("the machine score's text_sha256 is not the post text's")
+        return machine, machine_points(half_up(machine.m), machine.items)
 
     # ------------------------------------------------------------------ scoring
 
@@ -507,17 +546,21 @@ class Service:
 
         `last` is the post's latest history entry, read by the caller before any write: a change
         from votes on the same Malaysian day accumulates on it (FR-HS-2).
+
+        M and the blended index are each rounded once, half up, and the crowd's item is the
+        difference of the two (B.9): the blend starts from M unrounded.
         """
         now = self.now()
         m = record.machine["m"]
+        unrounded = m if record.m_unrounded is None else record.m_unrounded
         votes = [
             (weight, choice)
             for weight, choice in ((record.real_weight, "real"), (record.fake_weight, "fake"))
             if weight > 0
         ]
         n_votes = record.real_votes + record.fake_votes
-        mix = blend(machine_score=m, votes=votes, k=self.settings.crowd_k)
-        blended = max(0, min(100, round(mix["trust_index"])))
+        mix = blend(machine_score=unrounded, votes=votes, k=self.settings.crowd_k)
+        blended = max(0, min(100, half_up(mix["trust_index"])))
         fc = record.fact_check or {}
         applies = bool(fc.get("applies")) and fc.get("mapped_score") is not None
         trust = fc["mapped_score"] if applies else blended
@@ -664,8 +707,7 @@ class Service:
         items = list(record.items)
         if shown:
             items.append({"factor": "crowd", "effect": crowd["effect"], "label": crowd["label"]})
-        if record.reasons_status == "ready":
-            result["reasons"] = {"baseline": 50, "items": items}
+        result["reasons"] = {"baseline": 50, "items": items}
         if identity is None:
             reason = "signed_out"
         elif closed:

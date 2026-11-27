@@ -1,9 +1,7 @@
-"""What 4.2.5 counts from the logs: degraded checks, late and missing explanations, failed external
-calls.
+"""What 4.2.5 counts from the logs: degraded and failed checks, failed external calls.
 
 Each event is one JSON log line, so Cloud Logging can make a metric of it, and a counter in the
-process, so tests
-can read it back. A line never carries an IP address, an email or a post's text.
+process, so tests can read it back. A line never carries an IP address, an email or a post's text.
 """
 
 import json

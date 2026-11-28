@@ -27,6 +27,12 @@
             <li class="ct-ledger__row">
               <p class="ct-ledger__head"><span>Post text</span><span class="ct-ledger__value">+4</span></p>
               <p class="ct-ledger__text">The wording reads slightly more like posts that turned out true.</p>
+              <button class="ct-link ct-words__toggle" type="button" aria-expanded="false" aria-controls="words"><span class="ct-words__ask">Which words mattered</span><span class="ct-words__hide" hidden>Hide words</span></button>
+              <div class="ct-words" id="words" hidden></div>
+              <template class="ct-words__asking">
+                <p class="ct-words__status" id="words-status" role="status">Working out which words mattered…</p>
+                <div class="ct-progress" role="progressbar" aria-labelledby="words-status" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="ct-progress__fill"></span></div>
+              </template>
             </li>
             <li class="ct-ledger__row ct-ledger__row--sub"><p class="ct-ledger__head"><span>Model score</span><span class="ct-ledger__value">48</span></p></li>
             <li class="ct-ledger__row">

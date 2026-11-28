@@ -1,5 +1,5 @@
 // Sample data from the UI package README, one timeline per post.
-import type { Crowd, FactCheck, History, HistoryEntry, NeedsVotesList, Post, Result, User, VoteList, VoteResult } from '../src/api/types.ts';
+import type { Band, Crowd, ExplanationWord, FactCheck, History, HistoryEntry, NeedsVotesList, Post, Result, Score, User, VoteList, VoteResult } from '../src/api/types.ts';
 import { ARTICLE } from './article.ts';
 
 const TX = 'https://sepolia.etherscan.io/tx/0x5a1e0c7d3f2b9e8a4c6d1f0b7e2a9c3d5f8b1e4a7c0d2f6b9e3a8c1d4f7b0e2a';
@@ -19,9 +19,14 @@ export const urls = {
   a: 'https://x.com/sample_health_tips/status/1845000000000000001',
   c: 'https://x.com/sample_reader/status/1845000000000000002',
   d: 'https://x.com/sample_ferry_news/status/1845000000000000003',
+  /** A post that was deleted or can't be found (04, and 21b on the website). */
   unreadable: 'https://x.com/sample_city_news/status/1845123456789012345',
   /** Sample D's link, pasted while X wasn't responding (04b). */
   unavailable: 'https://x.com/sample_ferry_news/status/1845567890123456789',
+  /** A private post (04c). */
+  private: 'https://x.com/sample_locked_account/status/1845345678901234567',
+  /** A short link, which CrowdTrust doesn't follow (04d); so is any link to another site. */
+  shortLink: 'https://t.co/samplelink',
 } as const;
 
 export const texts = { buses: BUSES, article: ARTICLE } as const;
@@ -56,7 +61,8 @@ const posts = {
 
 const gatePass = { status: 'pass', reason: null, overridden: false } as const;
 
-const noFactCheck = (recheckUntil: string, searchedAt: string): FactCheck => ({
+/** No fact-check found yet, rechecked daily until `recheckUntil`; `nextRecheck` null once the thirty days are over (12c). */
+const noFactCheck = (recheckUntil: string, searchedAt: string, nextRecheck: string | null = '2026-10-14T12:00:00Z'): FactCheck => ({
   found: false,
   applies: false,
   stance: null,
@@ -68,7 +74,7 @@ const noFactCheck = (recheckUntil: string, searchedAt: string): FactCheck => ({
   publisher_site: null,
   review_url: null,
   review_date: null,
-  next_recheck_at: '2026-10-14T12:00:00Z',
+  next_recheck_at: nextRecheck,
   recheck_until: recheckUntil,
   searched: true,
   last_searched_at: searchedAt,
@@ -105,11 +111,16 @@ const hidden = (level: Crowd['weight_level'], reason: Crowd['low_weight_reason']
   cannot_vote_reason: signedIn ? null : 'signed_out',
 });
 
-const score = (trust: number, band: 'fake' | 'uncertain' | 'real', blended: number, day: string) => ({
+/** Fake 0 to 29, Uncertain 30 to 69, Real 70 to 100. */
+const bandOf = (n: number): Band => (n < 30 ? 'fake' : n < 70 ? 'uncertain' : 'real');
+
+/** `blended_band` is ahead of contract v1.4 (system design B.1): the band of the score without its fact-check. */
+const score = (trust: number, band: Band, blended: number, day: string): Score => ({
   trust_index: trust,
   band,
-  basis: trust === blended ? ('blended' as const) : ('fact_check' as const),
+  basis: trust === blended ? 'blended' : 'fact_check',
   blended_index: blended,
+  blended_band: bandOf(blended),
   updated_at: `${day}T12:00:00Z`,
   model_version: '4i4o-2026-10',
 });
@@ -150,9 +161,16 @@ export const b12 = (signedIn = false): Result => ({
   reasons_status: 'ready',
 });
 
-/** Sample B, 12 Oct: the score came back before its reasons (09b), or without them (09c). */
-export const b12Pending = (signedIn = false): Result => ({ ...b12(signedIn), reasons: null, reasons_status: 'pending' });
-export const b12Unavailable = (signedIn = false): Result => ({ ...b12(signedIn), reasons: null, reasons_status: 'unavailable' });
+/**
+ * Sample B's post on 12 Oct, had its author asked for the record to be removed (09e, 09f; UC-12): the record is a
+ * tombstone (`reputation` null, NFR-PR-4), so the post is scored as pasted text is, from the reference value: 54.
+ */
+export const b12Removed = (signedIn = false): Result => ({
+  ...b12(signedIn),
+  score: score(54, 'uncertain', 54, '2026-10-12'),
+  reasons: { baseline: 50, items: [bContent] },
+  machine: { m: 54, c: 54, s: null, author: { handle: 'sample_city_news', reputation: null, true_count: 0, false_count: 0 }, website_rating: null },
+});
 
 /** Sample B, 13 Oct, before this user votes (12, 14–15, 17, 21). */
 export const b13 = (signedIn = false): Result => ({
@@ -291,6 +309,23 @@ export const d13Split = (): Result => ({
   crowd: hidden('low', 'split_votes', false),
 });
 
+/**
+ * Sample D on 14 Oct: more votes, most of them Real, so voters reach high weight and it is 72, before you vote (10c).
+ * After a vote Voters would read 60% weight and +21 (0.4 × 51 + 0.6 × 86).
+ */
+export const d14 = (): Result => ({
+  ...d13(),
+  score: score(72, 'real', 72, '2026-10-14'),
+  fact_check: noFactCheck('2026-11-12', '2026-10-14T12:00:00Z', '2026-10-15T12:00:00Z'),
+  crowd: hidden('high', null, false),
+});
+
+/** Sample D on 13 Nov: thirty days without a fact-check, so the daily rechecks ended on 12 Nov; voting stays open (12c). */
+export const d13Nov = (): Result => ({
+  ...d14(),
+  fact_check: noFactCheck('2026-11-12', '2026-11-12T12:00:00Z', null),
+});
+
 /** Sample B's wording, pasted on 13 Oct (11, 11d, 22). */
 export const pasted13 = (): Result => ({
   post: posts.pasted,
@@ -302,6 +337,32 @@ export const pasted13 = (): Result => ({
   crowd: hidden('low', 'no_votes', false),
   reasons_status: 'ready',
 });
+
+const word = (text: string, direction: ExplanationWord['direction'], weight: number): ExplanationWord => ({ word: text, direction, weight });
+
+/**
+ * Which words mattered (system design 4.1.5 and appendix B.6, ahead of contract v1.4): the words the service gives for each sample's
+ * text, largest weight first and the largest at 1, each word as written in its post. Sample B's wording, which is also
+ * the pasted sample's, gives 16f's (22j on the website): council, confirmed and today read more like true posts, all and
+ * free more like false ones, with the weights that give the bars as drawn (100, 76 and 44%; 60 and 32%). The package
+ * draws only these; the other samples' are made up the same way. Illustration only, like the words and bars there.
+ */
+export const words = {
+  b: [word('council', 'real', 1), word('confirmed', 'real', 0.76), word('all', 'fake', 0.6), word('today', 'real', 0.44), word('free', 'fake', 0.32)],
+  a: [word('cures', 'fake', 1), word('won’t', 'fake', 0.72), word('Doctors', 'fake', 0.55), word('this', 'fake', 0.3), word('diabetes', 'real', 0.18)],
+  c: [word('finished', 'real', 1), word('thesis', 'real', 0.64), word('Finally', 'fake', 0.5), word('draft', 'real', 0.38), word('tonight', 'fake', 0.26)],
+  d: [word('every', 'fake', 1), word('operator', 'real', 0.86), word('says', 'fake', 0.7), word('will', 'fake', 0.42), word('Monday', 'real', 0.4)],
+} satisfies Record<string, ExplanationWord[]>;
+
+const WORDS = new Map<string, ExplanationWord[]>([
+  [BUSES, words.b],
+  [posts.a.text, words.a],
+  [posts.c.text, words.c],
+  [posts.d.text, words.d],
+]);
+
+/** The words for a post's text, or null when the service has none for it: a text outside the samples (status unavailable). */
+export const wordsFor = (text: string): ExplanationWord[] | null => WORDS.get(text)?.map((w) => ({ ...w })) ?? null;
 
 const ZERO_HASH = '0'.repeat(64);
 const sampleHash = (n: number): string => n.toString(16).padStart(64, 'f');
@@ -331,6 +392,8 @@ export const history = {
   },
   a13: { post_id: ids.a, post_key: 'a'.repeat(64), entries: [entry(2, '2026-10-13', 21, 10, 21, 'fact_check', true), entry(1, '2026-10-12', null, 21, 21, 'first_check', true)] },
   pasted13: { post_id: ids.pasted, post_key: 'c'.repeat(64), entries: [entry(1, '2026-10-13', null, 54, 54, 'first_check', true)] },
+  /** 09f: the post checked again after UC-12, which left the old history as tombstones; the new one starts over. */
+  b12Removed: { post_id: ids.b, post_key: 'e'.repeat(64), entries: [entry(1, '2026-10-12', null, 54, 54, 'first_check', true)] },
 } satisfies Record<string, History>;
 
 export const user = (provider: 'password' | 'google' = 'password'): User => ({

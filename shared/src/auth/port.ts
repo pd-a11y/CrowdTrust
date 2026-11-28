@@ -29,8 +29,8 @@ export interface AuthPort {
   /** 28: the email the link is for; `link_expired` when it is old or used (28c). */
   checkResetLink(code: string): Promise<string>;
   confirmPasswordReset(code: string, password: string): Promise<void>;
-  /** The link from 14d, when it opens the website. */
-  verifyEmail(code: string): Promise<void>;
+  /** The link from 14d, when it opens the website: verifies the email and gives it (29); `link_expired` when the link is old or used (29b). */
+  verifyEmail(code: string): Promise<string>;
   reload(): Promise<AuthUser | null>;
   signOut(): Promise<void>;
 }

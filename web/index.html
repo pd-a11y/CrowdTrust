@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>CrowdTrust: Check a post</title>
+    <script>(function(d){if(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)return;d.classList.add('ct-replay');setTimeout(function(){if(!d.hasAttribute('data-ct-replay-on'))d.classList.remove('ct-replay')},3000)})(document.documentElement)</script>
     <script type="module" src="/src/pages/home.ts"></script>
   </head>
   <body class="ct ct-web">
@@ -19,7 +20,7 @@
         <div class="ct-hero__inner">
           <h1 class="ct-hero__title">Check a post before you share it.</h1>
           <p class="ct-hero__lead">Paste a link to a post on X, or the text of any post. CrowdTrust weighs the evidence and shows where it balances, from 0 to 100.</p>
-          <form class="ct-hero__card"><label class="ct-sr" for="paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="paste" name="paste" placeholder="Paste a link to a post, or the text itself"></textarea><button class="ct-button ct-button--primary" type="submit">Check</button></form>
+          <form class="ct-hero__card"><label class="ct-sr" for="paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="paste" name="paste" placeholder="Paste a link to a post, or the text itself" enterkeyhint="go" aria-describedby="paste-note paste-keys"></textarea><p class="ct-paste__note" id="paste-note"><span>Paste public posts only.</span> <span>Pasted text is stored with its result.</span></p><p class="ct-sr" id="paste-keys">Press Enter to check. Shift and Enter starts a new line.</p><button class="ct-button ct-button--primary" type="submit">Check</button></form>
         </div>
       </section>
       <section class="ct-section" aria-labelledby="example-title" hidden>
@@ -30,7 +31,7 @@
       </section>
     </main>
     <footer class="ct-footer">
-      <a href="how-it-works.html#data">Privacy</a>
+      <a href="privacy.html">Privacy</a>
       <a href="https://chromewebstore.google.com/">Get the Chrome extension</a>
     </footer>
   </body>

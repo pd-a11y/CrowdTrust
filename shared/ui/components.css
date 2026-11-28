@@ -1,4 +1,4 @@
-/* CrowdTrust components, Pass 7.6
+/* CrowdTrust components, Pass 7.9 (Pass 7.6, with the rules of Passes 7.8 and 7.9 at the end)
    Load tokens.css first. Every class starts with ct-. Plain CSS, no build step.
    Panel parts are fluid from 320px; the approved designs are drawn at 360px.
    Website parts switch to the wide layout at 720px. */
@@ -497,9 +497,6 @@ label.ct-label { display: block; }
 .ct-helpful .ct-iconbutton:hover { background: var(--ct-color-quiet); color: var(--ct-color-ink); }
 .ct-helpful .ct-iconbutton[aria-pressed="true"] { color: var(--ct-color-ink); }   /* the chosen thumb, drawn filled */
 
-/* reasons still being worked out, or unavailable (09b, 09c): one status line where the rows go */
-.ct-reasons__later { margin-top: var(--ct-space-8); }
-
 /* the account page: a note under Sign out for shared computers, then Clear data on this device (19); done, in its place (19d) */
 .ct-account__note { margin-top: var(--ct-space-8); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); text-align: center; text-wrap: pretty; }
 .ct-account > .ct-account__note + .ct-button--text { margin-top: var(--ct-space-14); }
@@ -524,3 +521,111 @@ label.ct-label { display: block; }
 .ct-report .ct-field { margin-top: var(--ct-space-12); }
 .ct-field__input--area { height: 76px; padding: 10px 12px; resize: none; }
 .ct-report .ct-sheet__meta { margin-top: var(--ct-space-12); }
+
+/* ================================================================== Pass 7.8: the home is Pass 7.6's again, and what the review found
+   The home of Pass 7.7 (the product shot on its tile, the scale, three sections) is withdrawn: the page opens with the box, as
+   in Pass 7.6. New rules only; every rule above is as in Pass 7.6, less one: ct-reasons__later left with states 09b and 09c. */
+
+/* a page fills the window, so the footer of a short page sits at the bottom of the window and no longer in the middle of it */
+body.ct-web { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+body.ct-web > .ct-site, body.ct-web > .ct-footer { flex: none; }
+body.ct-web > main { flex: 1 0 auto; }
+
+/* Checking this post… on the home (21c): the box, its note and Check stay in the card, invisible and inert, so the card is
+   exactly as tall as it was at any width and nothing under it moves; Checking this post… and the bar sit over them */
+.ct-hero__card--checking { position: relative; }
+.ct-hero__kept { visibility: hidden; }
+.ct-hero__card--checking > .ct-message { position: absolute; inset: 14px; display: flex; flex-direction: column; justify-content: center; margin: 0; padding: 0; }
+
+/* what the paste box keeps, under every paste box (the revised system design): only public posts are read, and what is pasted is
+   stored with its result. The box is described by this line, so screen readers hear it too */
+.ct-paste__note { margin-top: var(--ct-space-6); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
+.ct-alert > span { text-wrap: pretty; }   /* an alert's last line never holds one word alone, as a status line's (Pass 7.6): the new 20d and 20e ended on “again.” */
+.ct-paste__note span { display: inline-block; }   /* where the line needs two rows it breaks between its two sentences; left to itself, the last row at 360 and 390px was the one word “result.” */
+
+/* the example on the home plays its check once, when it comes into view (ct.js): Checking this post… and the bar, then the
+   result, and the marker glides. The two share one cell, so the card keeps its size and Try this example stays where it is.
+   The page asks for the replay with class ct-replay on the html element (a line in the head of 21); without it (no script,
+   reduced motion) the result is simply there. The result is only made invisible, so screen readers have it all along */
+.ct-example__stack { display: grid; }
+.ct-example__stack > * { grid-area: 1 / 1; min-width: 0; }
+.ct-example__checking { visibility: hidden; }
+.ct-replay .ct-example__stack > .ct-verdict { opacity: 0; }
+.ct-replay .ct-example__checking { visibility: visible; }
+
+/* under 360px the signed-out header's two links broke into two lines each; they take a row of their own, as the signed-in
+   header's do on phones */
+.ct-site__nav a { white-space: nowrap; }
+@media (max-width: 359px) {
+  .ct-site:not(.ct-site--signed-in) { display: grid; justify-content: stretch; gap: 0; height: auto; padding-top: 12px; padding-bottom: 10px; }
+  .ct-site:not(.ct-site--signed-in) > .ct-site__nav { margin-top: var(--ct-space-10); }
+}
+
+/* the footer's links: a 44px target without moving the line; it was 18px */
+.ct-footer a { padding: 13px 0; margin: -13px 0; }
+
+/* post rows from 720px (Needs votes, Your votes): the post's text takes up to two lines, so it can be read before voting; it
+   was cut at the end of one */
+@media (min-width: 720px) {
+  .ct-needs__text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
+}
+
+/* the score and its band start at the same place down a list, whatever the band word's length (Your votes): the block is as
+   wide as it is with the longest word, Uncertain */
+.ct-needs__score { min-width: 131px; }
+
+/* How it works from 720 to 983px: the 680px chart was wider than its column, and up to 959px the page scrolled sideways (a
+   tablet held upright). The wide drawing now waits until its column is 680px wide; until then the narrow one stays */
+@media (min-width: 720px) and (max-width: 983px) {
+  .ct-chart .ct-chart__svg--wide { display: none; }
+  .ct-chart .ct-chart__svg--narrow { display: block; }
+}
+
+/* Your votes in the panel (19c) keeps the panel's rows at any window width: the rows in one line from 720px are the website's.
+   Opened in a desktop browser, the framed screen had lost every post's text */
+@media (min-width: 720px) {
+  .ct-panel .ct-needs__row { grid-template-columns: minmax(0, 1fr) auto; }
+  .ct-panel .ct-needs__text { grid-column: 1 / 3; }
+}
+
+/* the result page's post (22): the text keeps its line breaks. A text of twelve lines or more shows its first eight, with
+   Show all under it; Show less puts the eight back (ct.js counts the lines, so a text is never cut for the sake of a line
+   or two). The whole text stays in the page either way, so screen readers have it */
+.ct-post--boxed .ct-post__text { white-space: pre-line; }
+.ct-post--boxed .ct-post__text.is-cut { display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
+.ct-post__more { display: block; padding: 12px 0; margin: -4px 0 -12px; border: 0; background: none; font: var(--ct-text-small); cursor: pointer; }
+.ct-post__more[hidden] { display: none; }
+
+/* ================================================================== Pass 7.9: which words mattered (FR-OP-3, optional)
+   How this score was built, under the Post text row (07d, 09f, 11d, 16d; 22e on the website): one text button, closed until
+   the reader asks, because the service works the words out only on request. The section it opens holds one of four things:
+   a line and the progress bar while the service works (16e, 22i); two short lists of words, each word with a bar for its
+   relative weight (16f, 22j); a line when the post has no word details (16g, 22k); a line and Try again when the service is
+   busy (16h, 22l). No band colours, no numbers and no new tokens: the group's label carries the direction, the bar is the
+   reasons' bar, and the line under the lists says that the bars are not points. */
+
+/* the two text buttons look as Show all does, a line of underlined text, and are 40px high as every button: from the line
+   above to the rule below, so the row grows by 32px. (A label in a button's weight, with no line under it, read as a
+   heading here.) The focus outline is the usual one, drawn inside those 40px: round the label, clear of the sentence above
+   and of the rule */
+.ct-words__toggle, .ct-words__retry {
+  display: block; width: max-content; padding: var(--ct-space-10) var(--ct-space-8);
+  margin: 0 0 calc(var(--ct-space-8) * -1) calc(var(--ct-space-8) * -1);
+  border: 0; background: none; font: var(--ct-text-small);
+}
+.ct-words__toggle:focus-visible, .ct-words__retry:focus-visible { outline-offset: -4px; }
+.ct-words { margin-top: var(--ct-space-8); }
+/* the line that says what is happening is role="status" and stays in the page while empty, so it is announced when it appears */
+.ct-words__status { font: var(--ct-text-meta); text-wrap: pretty; }
+.ct-words .ct-progress { margin-top: var(--ct-space-8); }
+.ct-words__group + .ct-words__group { margin-top: var(--ct-space-12); }
+.ct-words__label { font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
+.ct-words__list { list-style: none; padding: 0; margin-top: var(--ct-space-2); }
+/* a word, as written in the post, then its bar: the columns are fixed, so every bar of both groups starts on one line and
+   120px is the largest weight. The bars end well short of the ledger's values, which they are not */
+.ct-word { display: grid; grid-template-columns: 112px 120px; column-gap: var(--ct-space-12); align-items: center; min-height: 26px; }
+.ct-word__text { min-width: 0; overflow-wrap: anywhere; }
+.ct-word__bar { position: relative; align-self: stretch; }
+.ct-word__bar::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: var(--ct-color-line-strong); }   /* the line the bars start from */
+.ct-word__fill { position: absolute; left: 0; top: 50%; min-width: 2px; height: var(--ct-reason-bar); margin-top: calc(var(--ct-reason-bar) / -2); background: var(--ct-color-ink-muted); border-radius: var(--ct-radius-bar); }
+.ct-words__note { margin-top: var(--ct-space-10); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); text-wrap: pretty; }

@@ -4,14 +4,19 @@ import '@ui/components.css';
 import '@ui/js/ct.js';
 import '@shared/styles/fixes.css';
 import { createApi } from '@shared/api/client';
+import type { PostId, Result } from '@shared/api/types';
 import { VoteFlow, type FlowView } from '@shared/auth/flow';
-import type { Sheet } from '@shared/ui/sheets';
 import type { AuthPort, AuthUser } from '@shared/auth/port';
 import { config } from '@shared/config';
 import { apiFeedback, webStorage } from '@shared/feedback';
 import { h, s } from '@shared/ui/h';
 import { icon } from '@shared/ui/icons';
 import { tip } from '@shared/ui/parts';
+import { dialogTitleId } from './view';
+
+// No form on the website is sent by the browser: each page's script handles its own. Set before the sign-in module
+// loads, so a press of Check or Enter in that moment does nothing, rather than reload the page with the text in its address.
+addEventListener('submit', (e) => e.preventDefault(), { capture: true });
 
 export const auth: AuthPort =
   import.meta.env.VITE_AUTH_MODE === 'fake'
@@ -23,10 +28,38 @@ export const api = createApi({ baseUrl: config.apiBaseUrl, token: () => auth.tok
 /** Was this explanation helpful? and Report a problem go to the API; the reader's own answer stays in this browser (shared/src/feedback.ts). */
 export const feedback = apiFeedback(api, webStorage(localStorage));
 
-/** The home page hands its input to the result page. */
+/** 22b's Check this post goes to the home with the post's link, and the home checks it there (21c). */
 export const PENDING = 'ct:check';
 
-export const links = { howItWorks: 'how-it-works.html', weighting: 'how-it-works.html#evidence', privacy: 'how-it-works.html#data' };
+/** The home hands the result of its check to the result page, which shows it at once; a reload or a shared link reads the post. */
+const HANDED = 'ct:result';
+
+export const resultUrl = (postId: PostId) => `result.html?post=${encodeURIComponent(postId)}`;
+
+/** Opens a result's page, handing it the result (21c: a check on the home, and Try this example). */
+export function openResult(result: Result): void {
+  try {
+    sessionStorage.setItem(HANDED, JSON.stringify(result));
+  } catch {
+    // Storage full or blocked: the result page reads the post itself.
+  }
+  location.assign(resultUrl(result.post.post_id));
+}
+
+/** The result handed over for this post, taken once: a reload, or a link opened in another tab, reads the post again. */
+export function handedOver(postId: PostId): Result | null {
+  const raw = sessionStorage.getItem(HANDED);
+  if (raw === null) return null;
+  sessionStorage.removeItem(HANDED);
+  try {
+    const result = JSON.parse(raw) as Result | null;
+    return result?.post?.post_id === postId ? result : null;
+  } catch {
+    return null;
+  }
+}
+
+export const links = { howItWorks: 'how-it-works.html', weighting: 'how-it-works.html#evidence', privacy: 'privacy.html' };
 
 const consent = {
   get: async () => localStorage.getItem('ct:privacy-agreed') === 'true',
@@ -61,7 +94,8 @@ function lockup() {
   );
 }
 
-export type PageName = 'home' | 'result' | 'how' | 'account' | 'needs';
+/** The page whose header link is current; 30's header marks none, so 'privacy' marks nothing. */
+export type PageName = 'home' | 'result' | 'how' | 'privacy' | 'account' | 'needs';
 
 function header(user: AuthUser | null, page: PageName, signIn: () => void) {
   const current = (name: PageName) => (page === name ? 'page' : null);
@@ -96,12 +130,10 @@ export function pageView(view: Partial<FlowView> = {}): FlowView {
   return Object.defineProperties(base, Object.getOwnPropertyDescriptors(view));
 }
 
-/** 26b, 27 and 27b name their dialogs by their own ids. */
-const titleId = (sheet: Sheet) =>
-  sheet.kind === 'delete' ? 'delete-title' : sheet.kind === 'choose' || sheet.kind === 'sign_in' ? 'signin-title' : 'sheet-title';
-
+/** The dialogs over a page (26b, 27 to 27g, 22c, 22d) take the ids their screens draw; the privacy policy opens in the same tab (27c). */
 export function startSite(page: PageName, view: FlowView = pageView()) {
-  const flow = new VoteFlow({ panel: view, api, auth, consent, feedback, links: { howItWorks: links.howItWorks, privacy: links.privacy }, titleId });
+  const sheetLinks = { howItWorks: links.howItWorks, privacy: links.privacy, privacyOpens: 'same_tab' } as const;
+  const flow = new VoteFlow({ panel: view, api, auth, consent, feedback, links: sheetLinks, titleId: dialogTitleId });
   const draw = () => document.querySelector('header.ct-site')?.replaceWith(header(auth.current(), page, () => flow.signIn()));
   draw();
   auth.onChange(draw);

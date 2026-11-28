@@ -1,13 +1,12 @@
 // 26 Account on the website; Delete account opens 26b.
 import { h } from '@shared/ui/h';
 import { voteRows } from '@shared/ui/parts';
-import { api, auth, links, pageView, startSite } from '../site';
+import { api, auth, links, pageView, resultUrl, startSite } from '../site';
 
 const user = auth.current();
 if (!user?.emailVerified) location.replace('./');
 
 const flow = startSite('account', pageView());
-const resultUrl = (postId: string) => `result.html?post=${encodeURIComponent(postId)}`;
 const votes = (await api.listMyVotes().catch(() => null))?.votes ?? [];
 
 document.getElementById('app')!.replaceWith(

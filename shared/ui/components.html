@@ -35,6 +35,7 @@
       .cat-tips > :nth-child(2) { margin: 0 auto 0 72px; }
       .cat-frame--tall { height: 500px; }   /* the menu and Report a problem, taller since Pass 7.6 */
       .cat-tips .ct-tip { visibility: visible; }   /* shown here as they look on hover and focus */
+      .cat-frame--dialog { height: 620px; contain: layout; }   /* the frame stands for the window: it holds the website’s dialog and its scrim (Pass 7.8) */
     </style>
     <script src="js/ct.js" defer></script>
   </head>
@@ -42,8 +43,8 @@
     <div class="cat">
       <header class="cat-head">
         <h1>CrowdTrust components</h1>
-        <p>Pass 7.6. Every reusable part, once, with its states. Panel parts are shown at 360px. Screens: <a class="ct-link" href="index.html">index.html</a>.</p>
-        <nav class="cat-toc" aria-label="Components"><a class="ct-link" href="#tokens">Tokens</a><a class="ct-link" href="#buttons">Buttons</a><a class="ct-link" href="#post">Post header</a><a class="ct-link" href="#verdict">Verdict</a><a class="ct-link" href="#strip">Band strip</a><a class="ct-link" href="#reasons">What moved it</a><a class="ct-link" href="#factcheck">Fact-check card</a><a class="ct-link" href="#status">Status lines and vote</a><a class="ct-link" href="#progress">Progress</a><a class="ct-link" href="#forms">Paste box and fields</a><a class="ct-link" href="#sheet">Sheet</a><a class="ct-link" href="#history">History and details</a><a class="ct-link" href="#website">Website</a></nav>
+        <p>Pass 7.9.1. Every reusable part, once, with its states. Panel parts are shown at 360px. Screens: <a class="ct-link" href="index.html">index.html</a>.</p>
+        <nav class="cat-toc" aria-label="Components"><a class="ct-link" href="#tokens">Tokens</a><a class="ct-link" href="#buttons">Buttons</a><a class="ct-link" href="#post">Post header</a><a class="ct-link" href="#verdict">Verdict</a><a class="ct-link" href="#strip">Band strip</a><a class="ct-link" href="#reasons">What moved it</a><a class="ct-link" href="#factcheck">Fact-check card</a><a class="ct-link" href="#status">Status lines and vote</a><a class="ct-link" href="#progress">Progress</a><a class="ct-link" href="#forms">Paste box and fields</a><a class="ct-link" href="#sheet">Sheet</a><a class="ct-link" href="#history">History and details</a><a class="ct-link" href="#words">Which words mattered</a><a class="ct-link" href="#website">Website</a></nav>
       </header>
       <section class="cat-sec" id="tokens">
         <h2>Tokens</h2>
@@ -309,7 +310,7 @@
       </section>
       <section class="cat-sec" id="reasons">
         <h2>What moved it from 50</h2>
-        <p>Class <code>ct-reasons</code>: at most three rows on one zero line, each bar 4px per point (less when a value is above 10, so the longest bar is 40px), in muted ink since Pass 7.6; the values carry the numbers. Before voting, Voters shows only its weight level, or why it is low (divided, 10b). The group ends with the links and, since Pass 7.6, <code>ct-helpful</code>: Was this explanation helpful? with two quiet thumb buttons (FR-CL-7). The answer is kept only as an evaluation measure and never changes a score; the chosen thumb fills and stays pressed, and screen readers hear Feedback sent. With no explanation yet, the rows give way to one line, <code>ct-reasons__later</code>, and there is no question (09b, 09c).</p>
+        <p>Class <code>ct-reasons</code>: at most three rows on one zero line, each bar 4px per point (less when a value is above 10, so the longest bar is 40px), in muted ink since Pass 7.6; the values carry the numbers. Before voting, Voters shows only its weight level, low, medium or high (10c, Pass 7.6.1), or why it is low (divided, 10b). The group ends with the links and, since Pass 7.6, <code>ct-helpful</code>: Was this explanation helpful? with two quiet thumb buttons (FR-CL-7). The answer is kept only as an evaluation measure and never changes a score; the chosen thumb fills and stays pressed, and screen readers hear Feedback sent. A record removed at its author’s request keeps its row, with “removed” beside the name and 0 for its points (09e, Pass 7.8).</p>
         <div class="cat-row">
           <div class="cat-item">
             <p class="cat-note">After voting</p>
@@ -379,18 +380,35 @@
             </div>
           </div>
           <div class="cat-item">
-            <p class="cat-note">Reasons still being worked out (09b) and unavailable (09c)</p>
+            <p class="cat-note">Voters at high weight, before voting (10c)</p>
+            <div class="cat-frame">
+              <div class="ct-result">
+                <section class="ct-group ct-reasons" aria-labelledby="reasons-g">
+                  <h2 class="ct-label" id="reasons-g">What moved it from 50</h2>
+                  <div class="ct-reasons__grid">
+                    <div class="ct-reason"><span class="ct-reason__name">Author’s record</span><span class="ct-reason__bar" aria-hidden="true"><span class="ct-reason__fill" style="left: 50%; width: 12px"></span></span><span class="ct-reason__value">+3</span></div>
+                    <div class="ct-reason"><span class="ct-reason__name">Post text</span><span class="ct-reason__bar" aria-hidden="true"><span class="ct-reason__fill" style="right: 50%; width: 8px"></span></span><span class="ct-reason__value">−2</span></div>
+                    <div class="ct-reason"><span class="ct-reason__name">Voters<span class="ct-reason__sub">high weight</span></span><span class="ct-reason__later">Shown after you vote</span></div>
+                  </div>
+                  <p class="ct-links"><a class="ct-link" href="#">How this score was built</a><a class="ct-link" href="#">Score history</a></p>
+                  <div class="ct-helpful" role="group" aria-labelledby="cat-q-g"><p class="ct-helpful__q" id="cat-q-g">Was this explanation helpful?</p><button class="ct-iconbutton" type="button" aria-pressed="false" aria-label="Helpful"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M835 -635.2Q871 -635.2 898.5 -607.7Q926 -580.3 926 -544.2V-478.8Q926 -471.2 924 -462.6Q922 -453.9 919.5 -446.7L798.1 -160.6Q787.9 -137.7 763.9 -121.9Q739.9 -106.1 714 -106.1H272.6Q272.6 -106.1 272.6 -106.1Q272.6 -106.1 272.6 -106.1V-635.2Q272.6 -635.2 272.6 -635.2Q272.6 -635.2 272.6 -635.2L501.6 -862.5Q519.2 -880.1 542.7 -883.8Q566.2 -887.5 587.8 -876.5Q609.2 -865.8 619.2 -844.7Q629.1 -823.6 622.9 -801L581.3 -635.2ZM360 -593.1V-197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1H714Q714 -197.1 714 -197.1Q714 -197.1 714 -197.1L834.5 -478.8V-544.2Q834.5 -544.2 834.5 -544.2Q834.5 -544.2 834.5 -544.2H468.3L519.4 -752.5ZM160 -106.1Q122.2 -106.1 95.6 -132.7Q69 -159.3 69 -197.1V-544.2Q69 -582 95.6 -608.6Q122.2 -635.2 160 -635.2H272.6Q272.6 -635.2 272.6 -635.2Q272.6 -635.2 272.6 -635.2V-544.2H160Q160 -544.2 160 -544.2Q160 -544.2 160 -544.2V-197.1Q160 -197.1 160 -197.1Q160 -197.1 160 -197.1H272.6V-106.1Q272.6 -106.1 272.6 -106.1Q272.6 -106.1 272.6 -106.1ZM360 -197.1V-593.1V-544.2Q360 -544.2 360 -544.2Q360 -544.2 360 -544.2V-478.8V-197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1Z" /></svg><span class="ct-tip" aria-hidden="true">Helpful</span></button><button class="ct-iconbutton" type="button" aria-pressed="false" aria-label="Not helpful"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M125 -324.8Q89 -324.8 61.5 -352.3Q34 -379.7 34 -415.8V-481.2Q34 -488.8 36 -497.4Q38 -506.1 40.5 -513.3L161.9 -799.4Q172.1 -822.3 196.1 -838.1Q220.1 -853.9 246 -853.9H687.4Q687.4 -853.9 687.4 -853.9Q687.4 -853.9 687.4 -853.9V-324.8Q687.4 -324.8 687.4 -324.8Q687.4 -324.8 687.4 -324.8L458.4 -97.5Q440.8 -79.9 417.3 -76.2Q393.8 -72.5 372.2 -83.5Q350.8 -94.2 340.8 -115.3Q330.9 -136.4 337.1 -159L378.7 -324.8ZM600 -366.9V-762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9H246Q246 -762.9 246 -762.9Q246 -762.9 246 -762.9L125.5 -481.2V-415.8Q125.5 -415.8 125.5 -415.8Q125.5 -415.8 125.5 -415.8H491.7L440.6 -207.5ZM800 -853.9Q837.8 -853.9 864.4 -827.3Q891 -800.7 891 -762.9V-415.8Q891 -378 864.4 -351.4Q837.8 -324.8 800 -324.8H687.4Q687.4 -324.8 687.4 -324.8Q687.4 -324.8 687.4 -324.8V-415.8H800Q800 -415.8 800 -415.8Q800 -415.8 800 -415.8V-762.9Q800 -762.9 800 -762.9Q800 -762.9 800 -762.9H687.4V-853.9Q687.4 -853.9 687.4 -853.9Q687.4 -853.9 687.4 -853.9ZM600 -762.9V-366.9V-415.8Q600 -415.8 600 -415.8Q600 -415.8 600 -415.8V-481.2V-762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9Z" /></svg><span class="ct-tip" aria-hidden="true">Not helpful</span></button></div>
+                </section>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item">
+            <p class="cat-note">The author’s record removed at the author’s request (09e)</p>
             <div class="cat-frame">
               <div class="ct-result">
                 <section class="ct-group ct-reasons" aria-labelledby="reasons-e">
                   <h2 class="ct-label" id="reasons-e">What moved it from 50</h2>
-                  <div class="ct-reasons__later" role="status"><p class="ct-status"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M523.6 -497.9V-635.2Q523.6 -653.7 511 -666.3Q498.4 -678.8 480 -678.8Q461.6 -678.8 449 -666.3Q436.4 -653.7 436.4 -635.2V-481.7Q436.4 -472.5 439.8 -464.2Q443.1 -455.8 449.8 -449.1L578 -321Q590.2 -308.8 608.4 -308.8Q626.6 -308.8 639 -321Q651.5 -333.2 651.5 -351.6Q651.5 -370 639 -382.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg><span><span class="ct-status__key">Still being worked out.</span> Usually a few seconds.</span></p></div>
+                  <div class="ct-reasons__grid">
+                    <div class="ct-reason"><span class="ct-reason__name">Author’s record<span class="ct-reason__sub">removed</span></span><span class="ct-reason__bar" aria-hidden="true"></span><span class="ct-reason__value ct-reason__value--zero">0</span></div>
+                    <div class="ct-reason"><span class="ct-reason__name">Post text</span><span class="ct-reason__bar" aria-hidden="true"><span class="ct-reason__fill" style="left: 50%; width: 16px"></span></span><span class="ct-reason__value">+4</span></div>
+                    <div class="ct-reason"><span class="ct-reason__name">Voters<span class="ct-reason__sub">no votes yet</span></span><span class="ct-reason__bar" aria-hidden="true"></span><span class="ct-reason__value ct-reason__value--zero">0</span></div>
+                  </div>
                   <p class="ct-links"><a class="ct-link" href="#">How this score was built</a><a class="ct-link" href="#">Score history</a></p>
-                </section>
-                <section class="ct-group ct-reasons" aria-labelledby="reasons-f">
-                  <h2 class="ct-label" id="reasons-f">What moved it from 50</h2>
-                  <div class="ct-reasons__later"><p class="ct-status"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M523.6 -320V-476.4Q523.6 -494.9 511 -507.5Q498.4 -520 480 -520Q461.6 -520 449 -507.5Q436.4 -494.9 436.4 -476.4V-320Q436.4 -301.5 449 -288.9Q461.6 -276.4 480 -276.4Q498.4 -276.4 511 -288.9Q523.6 -301.5 523.6 -320ZM524.8 -640Q524.8 -659 511.9 -671.9Q499 -684.8 480 -684.8Q461 -684.8 448.1 -671.9Q435.2 -659 435.2 -640Q435.2 -621 448.2 -608.1Q461.1 -595.2 480 -595.2Q498.9 -595.2 511.8 -608.1Q524.8 -621 524.8 -640ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg><span><span class="ct-status__key">Not available for this check.</span> The score isn’t affected.</span></p></div>
-                  <p class="ct-links"><a class="ct-link" href="#">How this score was built</a><a class="ct-link" href="#">Score history</a></p>
+                  <div class="ct-helpful" role="group" aria-labelledby="cat-q-e"><p class="ct-helpful__q" id="cat-q-e">Was this explanation helpful?</p><button class="ct-iconbutton" type="button" aria-pressed="false" aria-label="Helpful"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M835 -635.2Q871 -635.2 898.5 -607.7Q926 -580.3 926 -544.2V-478.8Q926 -471.2 924 -462.6Q922 -453.9 919.5 -446.7L798.1 -160.6Q787.9 -137.7 763.9 -121.9Q739.9 -106.1 714 -106.1H272.6Q272.6 -106.1 272.6 -106.1Q272.6 -106.1 272.6 -106.1V-635.2Q272.6 -635.2 272.6 -635.2Q272.6 -635.2 272.6 -635.2L501.6 -862.5Q519.2 -880.1 542.7 -883.8Q566.2 -887.5 587.8 -876.5Q609.2 -865.8 619.2 -844.7Q629.1 -823.6 622.9 -801L581.3 -635.2ZM360 -593.1V-197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1H714Q714 -197.1 714 -197.1Q714 -197.1 714 -197.1L834.5 -478.8V-544.2Q834.5 -544.2 834.5 -544.2Q834.5 -544.2 834.5 -544.2H468.3L519.4 -752.5ZM160 -106.1Q122.2 -106.1 95.6 -132.7Q69 -159.3 69 -197.1V-544.2Q69 -582 95.6 -608.6Q122.2 -635.2 160 -635.2H272.6Q272.6 -635.2 272.6 -635.2Q272.6 -635.2 272.6 -635.2V-544.2H160Q160 -544.2 160 -544.2Q160 -544.2 160 -544.2V-197.1Q160 -197.1 160 -197.1Q160 -197.1 160 -197.1H272.6V-106.1Q272.6 -106.1 272.6 -106.1Q272.6 -106.1 272.6 -106.1ZM360 -197.1V-593.1V-544.2Q360 -544.2 360 -544.2Q360 -544.2 360 -544.2V-478.8V-197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1Z" /></svg><span class="ct-tip" aria-hidden="true">Helpful</span></button><button class="ct-iconbutton" type="button" aria-pressed="false" aria-label="Not helpful"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M125 -324.8Q89 -324.8 61.5 -352.3Q34 -379.7 34 -415.8V-481.2Q34 -488.8 36 -497.4Q38 -506.1 40.5 -513.3L161.9 -799.4Q172.1 -822.3 196.1 -838.1Q220.1 -853.9 246 -853.9H687.4Q687.4 -853.9 687.4 -853.9Q687.4 -853.9 687.4 -853.9V-324.8Q687.4 -324.8 687.4 -324.8Q687.4 -324.8 687.4 -324.8L458.4 -97.5Q440.8 -79.9 417.3 -76.2Q393.8 -72.5 372.2 -83.5Q350.8 -94.2 340.8 -115.3Q330.9 -136.4 337.1 -159L378.7 -324.8ZM600 -366.9V-762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9H246Q246 -762.9 246 -762.9Q246 -762.9 246 -762.9L125.5 -481.2V-415.8Q125.5 -415.8 125.5 -415.8Q125.5 -415.8 125.5 -415.8H491.7L440.6 -207.5ZM800 -853.9Q837.8 -853.9 864.4 -827.3Q891 -800.7 891 -762.9V-415.8Q891 -378 864.4 -351.4Q837.8 -324.8 800 -324.8H687.4Q687.4 -324.8 687.4 -324.8Q687.4 -324.8 687.4 -324.8V-415.8H800Q800 -415.8 800 -415.8Q800 -415.8 800 -415.8V-762.9Q800 -762.9 800 -762.9Q800 -762.9 800 -762.9H687.4V-853.9Q687.4 -853.9 687.4 -853.9Q687.4 -853.9 687.4 -853.9ZM600 -762.9V-366.9V-415.8Q600 -415.8 600 -415.8Q600 -415.8 600 -415.8V-481.2V-762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9Z" /></svg><span class="ct-tip" aria-hidden="true">Not helpful</span></button></div>
                 </section>
               </div>
             </div>
@@ -418,7 +436,7 @@
                     <p class="ct-factcheck__meta"><span>Sample Fact Desk</span><time datetime="2026-10-14">14 Oct 2026</time></p>
                     <p class="ct-factcheck__claim">The council is making all city buses free on weekends from November</p>
                   </div>
-                  <p class="ct-without">Without the fact-check, it would be <span class="ct-nowrap">51 (Evenly balanced).</span></p>
+                  <p class="ct-without">Without the fact-check, it would be <span class="ct-nowrap">51 (Uncertain).</span></p>
                   <p class="ct-links"><a class="ct-link" href="#">How this score was built</a><a class="ct-link" href="#">Score history</a></p>
                   <div class="ct-helpful" role="group" aria-labelledby="cat-q-f"><p class="ct-helpful__q" id="cat-q-f">Was this explanation helpful?</p><button class="ct-iconbutton" type="button" aria-pressed="false" aria-label="Helpful"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M835 -635.2Q871 -635.2 898.5 -607.7Q926 -580.3 926 -544.2V-478.8Q926 -471.2 924 -462.6Q922 -453.9 919.5 -446.7L798.1 -160.6Q787.9 -137.7 763.9 -121.9Q739.9 -106.1 714 -106.1H272.6Q272.6 -106.1 272.6 -106.1Q272.6 -106.1 272.6 -106.1V-635.2Q272.6 -635.2 272.6 -635.2Q272.6 -635.2 272.6 -635.2L501.6 -862.5Q519.2 -880.1 542.7 -883.8Q566.2 -887.5 587.8 -876.5Q609.2 -865.8 619.2 -844.7Q629.1 -823.6 622.9 -801L581.3 -635.2ZM360 -593.1V-197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1H714Q714 -197.1 714 -197.1Q714 -197.1 714 -197.1L834.5 -478.8V-544.2Q834.5 -544.2 834.5 -544.2Q834.5 -544.2 834.5 -544.2H468.3L519.4 -752.5ZM160 -106.1Q122.2 -106.1 95.6 -132.7Q69 -159.3 69 -197.1V-544.2Q69 -582 95.6 -608.6Q122.2 -635.2 160 -635.2H272.6Q272.6 -635.2 272.6 -635.2Q272.6 -635.2 272.6 -635.2V-544.2H160Q160 -544.2 160 -544.2Q160 -544.2 160 -544.2V-197.1Q160 -197.1 160 -197.1Q160 -197.1 160 -197.1H272.6V-106.1Q272.6 -106.1 272.6 -106.1Q272.6 -106.1 272.6 -106.1ZM360 -197.1V-593.1V-544.2Q360 -544.2 360 -544.2Q360 -544.2 360 -544.2V-478.8V-197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1Q360 -197.1 360 -197.1Z" /></svg><span class="ct-tip" aria-hidden="true">Helpful</span></button><button class="ct-iconbutton" type="button" aria-pressed="false" aria-label="Not helpful"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M125 -324.8Q89 -324.8 61.5 -352.3Q34 -379.7 34 -415.8V-481.2Q34 -488.8 36 -497.4Q38 -506.1 40.5 -513.3L161.9 -799.4Q172.1 -822.3 196.1 -838.1Q220.1 -853.9 246 -853.9H687.4Q687.4 -853.9 687.4 -853.9Q687.4 -853.9 687.4 -853.9V-324.8Q687.4 -324.8 687.4 -324.8Q687.4 -324.8 687.4 -324.8L458.4 -97.5Q440.8 -79.9 417.3 -76.2Q393.8 -72.5 372.2 -83.5Q350.8 -94.2 340.8 -115.3Q330.9 -136.4 337.1 -159L378.7 -324.8ZM600 -366.9V-762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9H246Q246 -762.9 246 -762.9Q246 -762.9 246 -762.9L125.5 -481.2V-415.8Q125.5 -415.8 125.5 -415.8Q125.5 -415.8 125.5 -415.8H491.7L440.6 -207.5ZM800 -853.9Q837.8 -853.9 864.4 -827.3Q891 -800.7 891 -762.9V-415.8Q891 -378 864.4 -351.4Q837.8 -324.8 800 -324.8H687.4Q687.4 -324.8 687.4 -324.8Q687.4 -324.8 687.4 -324.8V-415.8H800Q800 -415.8 800 -415.8Q800 -415.8 800 -415.8V-762.9Q800 -762.9 800 -762.9Q800 -762.9 800 -762.9H687.4V-853.9Q687.4 -853.9 687.4 -853.9Q687.4 -853.9 687.4 -853.9ZM600 -762.9V-366.9V-415.8Q600 -415.8 600 -415.8Q600 -415.8 600 -415.8V-481.2V-762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9Q600 -762.9 600 -762.9Z" /></svg><span class="ct-tip" aria-hidden="true">Not helpful</span></button></div>
                 </section>
@@ -573,7 +591,7 @@
             <p class="cat-note">Paste box</p>
             <div class="cat-frame">
               <div class="ct-result">
-                <form class="ct-paste" action="#" onsubmit="return false"><label class="ct-sr" for="paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="paste" name="paste" placeholder="Paste a link to a post, or the text itself"></textarea><button class="ct-button ct-button--primary ct-button--block" type="submit">Check</button><p class="ct-paste__hint">Or right-click a post on X and choose Check with CrowdTrust.</p></form>
+                <form class="ct-paste" action="#" onsubmit="return false"><label class="ct-sr" for="paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="paste" name="paste" placeholder="Paste a link to a post, or the text itself" enterkeyhint="go" aria-describedby="paste-note paste-keys"></textarea><p class="ct-paste__note" id="paste-note"><span>Paste public posts only.</span> <span>Pasted text is stored with its result.</span></p><p class="ct-sr" id="paste-keys">Press Enter to check. Shift and Enter starts a new line.</p><button class="ct-button ct-button--primary ct-button--block" type="submit">Check</button><p class="ct-paste__hint">Or right-click a post on X and choose Check with CrowdTrust.</p></form>
               </div>
             </div>
           </div>
@@ -581,7 +599,7 @@
             <p class="cat-note">Paste box, too long (01c)</p>
             <div class="cat-frame">
               <div class="ct-result">
-                <form class="ct-paste" action="#" onsubmit="return false"><label class="ct-sr" for="cat-paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="cat-paste" name="paste" placeholder="Paste a link to a post, or the text itself" aria-invalid="true" aria-describedby="cat-paste-error">From next month all city buses will be free on weekends, the council confirmed today. The change covers every route the city runs, including the late buses on Saturday nights, and starts on the first weekend of November. Councillors voted for the plan on Tuesday evening after a six-month trial on two routes in the north of the city.
+                <form class="ct-paste" action="#" onsubmit="return false"><label class="ct-sr" for="cat-paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="cat-paste" name="paste" placeholder="Paste a link to a post, or the text itself" aria-invalid="true" enterkeyhint="go" aria-describedby="cat-paste-error cat-paste-note cat-paste-keys">From next month all city buses will be free on weekends, the council confirmed today. The change covers every route the city runs, including the late buses on Saturday nights, and starts on the first weekend of November. Councillors voted for the plan on Tuesday evening after a six-month trial on two routes in the north of the city.
 
 The council says the trial routes carried a third more passengers on weekends than the same months last year, and that most of the new riders were families and older residents. Shops along both routes reported more visitors on Saturdays, although the council has not yet published the figures behind that claim.
 
@@ -615,7 +633,7 @@ Neighbouring councils have been asked whether they want to join the scheme. None
 
 The council’s finance committee will look at the costs again in February, when it sets next year’s budget. If the costs come in higher than expected, councillors could decide to run the scheme on Sundays only, or only on some routes, from the following spring.
 
-For now, the council’s message to residents is simple: from the first weekend of November, get on any city bus on a Saturday or a Sunday and travel without paying. Weekday travel does not change.</textarea><p class="ct-alert" id="cat-paste-error" role="alert"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M523.6 -320V-476.4Q523.6 -494.9 511 -507.5Q498.4 -520 480 -520Q461.6 -520 449 -507.5Q436.4 -494.9 436.4 -476.4V-320Q436.4 -301.5 449 -288.9Q461.6 -276.4 480 -276.4Q498.4 -276.4 511 -288.9Q523.6 -301.5 523.6 -320ZM524.8 -640Q524.8 -659 511.9 -671.9Q499 -684.8 480 -684.8Q461 -684.8 448.1 -671.9Q435.2 -659 435.2 -640Q435.2 -621 448.2 -608.1Q461.1 -595.2 480 -595.2Q498.9 -595.2 511.8 -608.1Q524.8 -621 524.8 -640ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg><span><span class="ct-status__key">Over 5,000 characters.</span> Paste just the part that makes the claim.</span></p><button class="ct-button ct-button--primary ct-button--block" type="submit">Check</button></form>
+For now, the council’s message to residents is simple: from the first weekend of November, get on any city bus on a Saturday or a Sunday and travel without paying. Weekday travel does not change.</textarea><p class="ct-paste__note" id="cat-paste-note"><span>Paste public posts only.</span> <span>Pasted text is stored with its result.</span></p><p class="ct-sr" id="cat-paste-keys">Press Enter to check. Shift and Enter starts a new line.</p><p class="ct-alert" id="cat-paste-error" role="alert"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M523.6 -320V-476.4Q523.6 -494.9 511 -507.5Q498.4 -520 480 -520Q461.6 -520 449 -507.5Q436.4 -494.9 436.4 -476.4V-320Q436.4 -301.5 449 -288.9Q461.6 -276.4 480 -276.4Q498.4 -276.4 511 -288.9Q523.6 -301.5 523.6 -320ZM524.8 -640Q524.8 -659 511.9 -671.9Q499 -684.8 480 -684.8Q461 -684.8 448.1 -671.9Q435.2 -659 435.2 -640Q435.2 -621 448.2 -608.1Q461.1 -595.2 480 -595.2Q498.9 -595.2 511.8 -608.1Q524.8 -621 524.8 -640ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg><span><span class="ct-status__key">Over 5,000 characters.</span> Paste just the part that makes the claim.</span></p><button class="ct-button ct-button--primary ct-button--block" type="submit">Check</button></form>
               </div>
             </div>
           </div>
@@ -677,7 +695,7 @@ For now, the council’s message to residents is simple: from the first weekend 
                   <li><a class="ct-menu__item" href="01-no-post-selected.html">Check another post</a></li>
                   <li><a class="ct-menu__item" href="19-account.html">Account</a></li>
                   <li><a class="ct-menu__item" href="../web/23-how-it-works.html" target="_blank" rel="noopener">How it works<span class="ct-sr">, opens in a new tab</span></a></li>
-                  <li><a class="ct-menu__item" href="#" target="_blank" rel="noopener">Privacy<span class="ct-sr">, opens in a new tab</span></a></li>
+                  <li><a class="ct-menu__item" href="screens/web/30-privacy.html" target="_blank" rel="noopener">Privacy<span class="ct-sr">, opens in a new tab</span></a></li>
                   <li><a class="ct-menu__item" href="25d-report-a-problem.html">Report a problem</a></li>
                 </ul>
               </section>
@@ -763,7 +781,7 @@ For now, the council’s message to residents is simple: from the first weekend 
                 <ul class="ct-account__links">
                   <li><a class="ct-link" href="19c-your-votes.html">Your votes</a></li>
                   <li><a class="ct-link" href="../web/23-how-it-works.html#evidence" target="_blank" rel="noopener">How your vote is weighted<span class="ct-sr">, opens in a new tab</span></a><p class="ct-account__hint">New accounts start with a small weight.</p></li>
-                  <li><a class="ct-link" href="#">Privacy</a></li>
+                  <li><a class="ct-link" href="screens/web/30-privacy.html" target="_blank" rel="noopener">Privacy<span class="ct-sr">, opens in a new tab</span></a></li>
                 </ul>
                 <button class="ct-button ct-button--block" type="button">Sign out</button>
                 <p class="ct-account__note">On a shared computer, sign out when you’re done.</p>
@@ -774,9 +792,89 @@ For now, the council’s message to residents is simple: from the first weekend 
           </div>
         </div>
       </section>
+      <section class="cat-sec" id="words">
+        <h2>Which words mattered</h2>
+        <p>Pass 7.9, optional (FR-OP-3): in How this score was built, under the Post text row. Classes <code>ct-words__toggle</code> (the button, a text button in the look of Show all, 40px high, with <code>aria-expanded</code> and <code>aria-controls</code>; it reads Hide words whenever the section is open), <code>ct-words</code> (the section it opens), <code>ct-words__asking</code> (a <code>template</code> with the asking state, put in each time the section opens), <code>ct-words__status</code> (its line, <code>role="status"</code>), <code>ct-words__group</code>, <code>ct-words__label</code>, <code>ct-words__list</code>, <code>ct-word</code> with <code>ct-word__text</code> and <code>ct-word__bar</code>, <code>ct-words__note</code> and <code>ct-words__retry</code>. No band colours and no numbers: the label carries the direction, the bar the relative size. The strings are placeholders.</p>
+        <div class="cat-row">
+          <div class="cat-item">
+            <p class="cat-note">The button, closed (07d, 09f, 11d, 16d; 22e). Press it: the section opens on its line and the progress bar, as while the service works (16e), and the button reads Hide words</p>
+            <div class="cat-frame">
+              <div class="ct-result">
+                <ol class="ct-ledger" aria-label="The Post text step">
+                  <li class="ct-ledger__row">
+                    <p class="ct-ledger__head"><span>Post text</span><span class="ct-ledger__value">+4</span></p>
+                    <p class="ct-ledger__text">The wording reads slightly more like posts that turned out true.</p>
+                    <button class="ct-link ct-words__toggle" type="button" aria-expanded="false" aria-controls="cat-w1-words"><span class="ct-words__ask">Which words mattered</span><span class="ct-words__hide" hidden>Hide words</span></button>
+                    <div class="ct-words" id="cat-w1-words" hidden></div>
+                    <template class="ct-words__asking">
+                      <p class="ct-words__status" id="cat-w1-words-status" role="status">Working out which words mattered…</p>
+                      <div class="ct-progress" role="progressbar" aria-labelledby="cat-w1-words-status" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="ct-progress__fill"></span></div>
+                    </template>
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item">
+            <p class="cat-note">Words shown (16f): for each group a muted label, then an ordered list with a row for each word, the word and its bar, largest first. Hide words closes it; opened again, it asks again</p>
+            <div class="cat-frame">
+              <div class="ct-result">
+                <ol class="ct-ledger" aria-label="The Post text step">
+                  <li class="ct-ledger__row">
+                    <p class="ct-ledger__head"><span>Post text</span><span class="ct-ledger__value">+4</span></p>
+                    <p class="ct-ledger__text">The wording reads slightly more like posts that turned out true.</p>
+                    <button class="ct-link ct-words__toggle" type="button" aria-expanded="true" aria-controls="cat-w2-words"><span class="ct-words__ask" hidden>Which words mattered</span><span class="ct-words__hide">Hide words</span></button>
+                    <div class="ct-words" id="cat-w2-words">
+                      <p class="ct-words__status" role="status"></p>
+                      <div class="ct-words__group">
+                        <p class="ct-words__label">Reads more like true posts<span class="ct-sr">, largest first</span></p>
+                        <ol class="ct-words__list">
+                          <li class="ct-word"><span class="ct-word__text">council</span><span class="ct-word__bar" aria-hidden="true"><span class="ct-word__fill" style="width: 100%"></span></span></li>
+                          <li class="ct-word"><span class="ct-word__text">confirmed</span><span class="ct-word__bar" aria-hidden="true"><span class="ct-word__fill" style="width: 76%"></span></span></li>
+                          <li class="ct-word"><span class="ct-word__text">today</span><span class="ct-word__bar" aria-hidden="true"><span class="ct-word__fill" style="width: 44%"></span></span></li>
+                        </ol>
+                      </div>
+                      <div class="ct-words__group">
+                        <p class="ct-words__label">Reads more like false posts<span class="ct-sr">, largest first</span></p>
+                        <ol class="ct-words__list">
+                          <li class="ct-word"><span class="ct-word__text">all</span><span class="ct-word__bar" aria-hidden="true"><span class="ct-word__fill" style="width: 60%"></span></span></li>
+                          <li class="ct-word"><span class="ct-word__text">free</span><span class="ct-word__bar" aria-hidden="true"><span class="ct-word__fill" style="width: 32%"></span></span></li>
+                        </ol>
+                      </div>
+                      <p class="ct-words__note">These show direction and relative size only. They don’t add up to the <span class="ct-nowrap">points above.</span></p>
+                    </div>
+                    <template class="ct-words__asking">
+                      <p class="ct-words__status" id="cat-w2-words-status" role="status">Working out which words mattered…</p>
+                      <div class="ct-progress" role="progressbar" aria-labelledby="cat-w2-words-status" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="ct-progress__fill"></span></div>
+                    </template>
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item">
+            <p class="cat-note">The section’s other lines: no word details (16g); the service busy (16h), or too many requests, each with Try again</p>
+            <div class="cat-frame">
+              <div class="ct-result">
+                  <div class="ct-words" style="margin-top: 0">
+                    <p class="ct-words__status" role="status">Word details aren’t available for <span class="ct-nowrap">this post.</span></p>
+                  </div>
+                  <div class="ct-words" style="margin-top: 20px">
+                    <p class="ct-words__status" role="status">CrowdTrust is busy right now. Try again in <span class="ct-nowrap">a moment.</span></p>
+                    <button class="ct-link ct-words__retry" type="button">Try again</button>
+                  </div>
+                  <div class="ct-words" style="margin-top: 20px">
+                    <p class="ct-words__status" role="status">Too many checks in a short time. Try again in <span class="ct-nowrap">a minute.</span></p>
+                    <button class="ct-link ct-words__retry" type="button">Try again</button>
+                  </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
       <section class="cat-sec" id="website">
         <h2>Website parts</h2>
-        <p>Classes <code>ct-site</code>, <code>ct-hero</code>, <code>ct-example</code>, <code>ct-actbox</code>, <code>ct-toc</code>, <code>ct-callout</code>, <code>ct-bands</code>, <code>ct-chart</code>, <code>ct-needs</code>, <code>ct-webaccount</code>, <code>ct-webform</code>, <code>ct-footer</code>. They switch to the wide layout at 720px; the page files show both widths.</p>
+        <p>Classes <code>ct-site</code>, <code>ct-hero</code>, <code>ct-example</code>, <code>ct-actbox</code>, <code>ct-toc</code>, <code>ct-callout</code>, <code>ct-bands</code>, <code>ct-chart</code>, <code>ct-needs</code>, <code>ct-webaccount</code>, <code>ct-webform</code>, <code>ct-footer</code>. They switch to the wide layout at 720px; the page files show both widths. Pass 7.8 adds the home’s checking card (<code>ct-hero__card--checking</code>), the example’s replay (<code>ct-example__stack</code>, <code>ct-example__checking</code>) and Show all on a long post (<code>ct-post__more</code>).</p>
         <div class="cat-row">
           <div class="cat-item cat-item--wide">
             <p class="cat-note">Header, signed out and signed in</p>
@@ -808,7 +906,7 @@ For now, the council’s message to residents is simple: from the first weekend 
                   <div class="ct-hero__inner">
                     <p class="ct-hero__title">Check a post before you share it.</p>
                     <p class="ct-hero__lead">Paste a link to a post on X, or the text of any post.</p>
-                    <form class="ct-hero__card" action="#" onsubmit="return false"><label class="ct-sr" for="cat-hero">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="cat-hero" placeholder="Paste a link to a post, or the text itself"></textarea><button class="ct-button ct-button--primary" type="submit">Check</button></form>
+                    <form class="ct-hero__card" action="#" onsubmit="return false"><label class="ct-sr" for="cat-hero">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="cat-hero" placeholder="Paste a link to a post, or the text itself" enterkeyhint="go" aria-describedby="cat-hero-note cat-hero-keys"></textarea><p class="ct-paste__note" id="cat-hero-note"><span>Paste public posts only.</span> <span>Pasted text is stored with its result.</span></p><p class="ct-sr" id="cat-hero-keys">Press Enter to check. Shift and Enter starts a new line.</p><button class="ct-button ct-button--primary" type="submit">Check</button></form>
                   </div>
                 </section>
               </div>
@@ -820,7 +918,27 @@ For now, the council’s message to residents is simple: from the first weekend 
               <div class="ct-web">
                 <section class="ct-hero">
                   <div class="ct-hero__inner">
-                    <form class="ct-hero__card" action="#" onsubmit="return false"><label class="ct-sr" for="cat-hero2">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="cat-hero2" placeholder="Paste a link to a post, or the text itself" aria-invalid="true" aria-describedby="cat-hero2-error">https://x.com/sample_city_news/status/1845123456789012345</textarea><p class="ct-alert" id="cat-hero2-error" role="alert"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M523.6 -320V-476.4Q523.6 -494.9 511 -507.5Q498.4 -520 480 -520Q461.6 -520 449 -507.5Q436.4 -494.9 436.4 -476.4V-320Q436.4 -301.5 449 -288.9Q461.6 -276.4 480 -276.4Q498.4 -276.4 511 -288.9Q523.6 -301.5 523.6 -320ZM524.8 -640Q524.8 -659 511.9 -671.9Q499 -684.8 480 -684.8Q461 -684.8 448.1 -671.9Q435.2 -659 435.2 -640Q435.2 -621 448.2 -608.1Q461.1 -595.2 480 -595.2Q498.9 -595.2 511.8 -608.1Q524.8 -621 524.8 -640ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg><span><span class="ct-status__key">Couldn’t read this post.</span> It may be private or deleted. Paste the text instead.</span></p><button class="ct-button ct-button--primary" type="submit">Check</button></form>
+                    <form class="ct-hero__card" action="#" onsubmit="return false"><label class="ct-sr" for="cat-hero2">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="cat-hero2" placeholder="Paste a link to a post, or the text itself" aria-invalid="true" enterkeyhint="go" aria-describedby="cat-hero2-error cat-hero2-note cat-hero2-keys">https://x.com/sample_city_news/status/1845123456789012345</textarea><p class="ct-paste__note" id="cat-hero2-note"><span>Paste public posts only.</span> <span>Pasted text is stored with its result.</span></p><p class="ct-sr" id="cat-hero2-keys">Press Enter to check. Shift and Enter starts a new line.</p><p class="ct-alert" id="cat-hero2-error" role="alert"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M523.6 -320V-476.4Q523.6 -494.9 511 -507.5Q498.4 -520 480 -520Q461.6 -520 449 -507.5Q436.4 -494.9 436.4 -476.4V-320Q436.4 -301.5 449 -288.9Q461.6 -276.4 480 -276.4Q498.4 -276.4 511 -288.9Q523.6 -301.5 523.6 -320ZM524.8 -640Q524.8 -659 511.9 -671.9Q499 -684.8 480 -684.8Q461 -684.8 448.1 -671.9Q435.2 -659 435.2 -640Q435.2 -621 448.2 -608.1Q461.1 -595.2 480 -595.2Q498.9 -595.2 511.8 -608.1Q524.8 -621 524.8 -640ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg><span><span class="ct-status__key">Couldn’t read this post.</span> It may have been deleted. Paste the text instead.</span></p><button class="ct-button ct-button--primary" type="submit">Check</button></form>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item cat-item--wide">
+            <p class="cat-note">Hero while a post is checked (21c): the progress bar in place of the box and Check, in a card of the same height</p>
+            <div class="cat-frame">
+              <div class="ct-web">
+                <section class="ct-hero">
+                  <div class="ct-hero__inner">
+                    <div class="ct-hero__card ct-hero__card--checking">
+                      <div class="ct-hero__kept" aria-hidden="true" inert><label class="ct-sr" for="cat-21c-paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="cat-21c-paste" name="paste" placeholder="Paste a link to a post, or the text itself" enterkeyhint="go" aria-describedby="cat-21c-paste-note cat-21c-paste-keys"></textarea><p class="ct-paste__note" id="cat-21c-paste-note"><span>Paste public posts only.</span> <span>Pasted text is stored with its result.</span></p><p class="ct-sr" id="cat-21c-paste-keys">Press Enter to check. Shift and Enter starts a new line.</p><button class="ct-button ct-button--primary" type="submit">Check</button></div>
+                      <section class="ct-group ct-message" aria-labelledby="cat-21c-checking-title">
+                        <h2 class="ct-message__title" id="cat-21c-checking-title">Checking this post…</h2>
+                        <div class="ct-progress" role="progressbar" aria-labelledby="cat-21c-checking-title" aria-describedby="cat-21c-checking-hint" aria-valuemin="0" aria-valuemax="100" aria-valuenow="10" data-ct-elapsed="1000" data-ct-typical="10000" data-ct-cancel="cat-21c-checking-cancel"><span class="ct-progress__fill" style="width: 10%"></span></div>
+                        <p class="ct-progress__hint" id="cat-21c-checking-hint" role="status"></p>
+                        <button class="ct-button ct-progress__cancel" id="cat-21c-checking-cancel" type="button" hidden>Cancel</button>
+                      </section>
+                    </div>
                   </div>
                 </section>
               </div>
@@ -871,7 +989,7 @@ For now, the council’s message to residents is simple: from the first weekend 
             </div>
           </div>
           <div class="cat-item cat-item--wide">
-            <p class="cat-note">Example card</p>
+            <p class="cat-note">Example card (21): the result and the checking block share one cell, <code>ct-example__stack</code>. On 21 it plays its check once; here it is at rest</p>
             <div class="cat-frame">
               <div class="ct-web" style="padding: 24px">
                 <div class="ct-example">
@@ -880,25 +998,128 @@ For now, the council’s message to residents is simple: from the first weekend 
                     <p class="ct-post__text">From next month all city buses will be free on weekends, the council confirmed today.</p>
                   </div>
                   <div class="ct-example__result">
-                    <section class="ct-group ct-verdict" aria-labelledby="v-d">
-                      <h3 class="ct-sr" id="v-d">Trust Index 51 out of 100: Uncertain</h3>
-                      <div aria-hidden="true">
-                        <p class="ct-label">Trust Index</p>
-                        <p class="ct-verdict__row"><span class="ct-verdict__score"><span class="ct-verdict__num">51</span><span class="ct-verdict__max">/100</span></span><span class="ct-verdict__band"><svg class="ct-icon ct-tone-uncertain" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M325.5 -434.5H634.5Q653.7 -434.5 666.8 -447.7Q680 -460.8 680 -480Q680 -499.2 666.8 -512.3Q653.7 -525.5 634.5 -525.5H325.5Q306.3 -525.5 293.2 -512.3Q280 -499.2 280 -480Q280 -460.8 293.2 -447.7Q306.3 -434.5 325.5 -434.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg>Uncertain</span></p>
-                      </div>
-                      <p class="ct-verdict__line">The evidence doesn’t point clearly either way yet.</p>
-                      <div class="ct-strip" data-ct-score="51" style="--ct-score: 51" aria-hidden="true">
-                        <svg class="ct-strip__marker" viewBox="0 0 12 10" aria-hidden="true" focusable="false"><path d="M1.2.4h9.6a.9.9 0 0 1 .78 1.35L6.78 9.1a.9.9 0 0 1-1.56 0L.42 1.75A.9.9 0 0 1 1.2.4z" /></svg>
-                        <div class="ct-strip__zones">
-                          <span class="ct-strip__zone ct-strip__zone--fake">Fake</span>
-                          <span class="ct-strip__zone ct-strip__zone--uncertain is-current">Uncertain</span>
-                          <span class="ct-strip__zone ct-strip__zone--real">Real</span>
+                    <div class="ct-example__stack" data-ct-replay>
+                      <section class="ct-group ct-verdict" aria-labelledby="cat-ex-verdict-title">
+                        <h3 class="ct-sr" id="cat-ex-verdict-title">Trust Index 51 out of 100: Uncertain</h3>
+                        <div aria-hidden="true">
+                          <p class="ct-label">Trust Index</p>
+                          <p class="ct-verdict__row"><span class="ct-verdict__score"><span class="ct-verdict__num">51</span><span class="ct-verdict__max">/100</span></span><span class="ct-verdict__band"><svg class="ct-icon ct-tone-uncertain" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M325.5 -434.5H634.5Q653.7 -434.5 666.8 -447.7Q680 -460.8 680 -480Q680 -499.2 666.8 -512.3Q653.7 -525.5 634.5 -525.5H325.5Q306.3 -525.5 293.2 -512.3Q280 -499.2 280 -480Q280 -460.8 293.2 -447.7Q306.3 -434.5 325.5 -434.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg>Uncertain</span></p>
                         </div>
+                        <p class="ct-verdict__line">The evidence doesn’t point clearly either way yet.</p>
+                        <div class="ct-strip" data-ct-score="51" style="--ct-score: 51" aria-hidden="true">
+                          <svg class="ct-strip__marker" viewBox="0 0 12 10" aria-hidden="true" focusable="false"><path d="M1.2.4h9.6a.9.9 0 0 1 .78 1.35L6.78 9.1a.9.9 0 0 1-1.56 0L.42 1.75A.9.9 0 0 1 1.2.4z" /></svg>
+                          <div class="ct-strip__zones">
+                            <span class="ct-strip__zone ct-strip__zone--fake">Fake</span>
+                            <span class="ct-strip__zone ct-strip__zone--uncertain is-current">Uncertain</span>
+                            <span class="ct-strip__zone ct-strip__zone--real">Real</span>
+                          </div>
+                        </div>
+                      </section>
+                      <div class="ct-example__checking" aria-hidden="true">
+                        <p class="ct-message__title">Checking this post…</p>
+                        <div class="ct-progress"><span class="ct-progress__fill" style="width: 0%"></span></div>
                       </div>
-                    </section>
+                    </div>
                     <button class="ct-button" type="button">Try this example</button>
                   </div>
                 </div>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item cat-item--wide">
+            <p class="cat-note">Example card while its check replays (21): a still, half-way. The result is in the page, only invisible</p>
+            <div class="cat-frame">
+              <div class="ct-web" style="padding: 24px">
+                <div class="ct-example">
+                  <div class="ct-post ct-post--plain ct-post--full">
+                    <div class="ct-post__top"><span class="ct-post__who"><span class="ct-post__handle">@sample_city_news</span><time class="ct-post__date" datetime="2026-10-12">12 Oct 2026</time></span></div>
+                    <p class="ct-post__text">From next month all city buses will be free on weekends, the council confirmed today.</p>
+                  </div>
+                  <div class="ct-example__result">
+                    <div class="ct-example__stack">
+                      <section class="ct-group ct-verdict" style="opacity: 0" aria-labelledby="cat-ex2-verdict-title">
+                        <h3 class="ct-sr" id="cat-ex2-verdict-title">Trust Index 51 out of 100: Uncertain</h3>
+                        <div aria-hidden="true">
+                          <p class="ct-label">Trust Index</p>
+                          <p class="ct-verdict__row"><span class="ct-verdict__score"><span class="ct-verdict__num">51</span><span class="ct-verdict__max">/100</span></span><span class="ct-verdict__band"><svg class="ct-icon ct-tone-uncertain" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M325.5 -434.5H634.5Q653.7 -434.5 666.8 -447.7Q680 -460.8 680 -480Q680 -499.2 666.8 -512.3Q653.7 -525.5 634.5 -525.5H325.5Q306.3 -525.5 293.2 -512.3Q280 -499.2 280 -480Q280 -460.8 293.2 -447.7Q306.3 -434.5 325.5 -434.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg>Uncertain</span></p>
+                        </div>
+                        <p class="ct-verdict__line">The evidence doesn’t point clearly either way yet.</p>
+                        <div class="ct-strip" data-ct-score="51" style="--ct-score: 51" aria-hidden="true">
+                          <svg class="ct-strip__marker" viewBox="0 0 12 10" aria-hidden="true" focusable="false"><path d="M1.2.4h9.6a.9.9 0 0 1 .78 1.35L6.78 9.1a.9.9 0 0 1-1.56 0L.42 1.75A.9.9 0 0 1 1.2.4z" /></svg>
+                          <div class="ct-strip__zones">
+                            <span class="ct-strip__zone ct-strip__zone--fake">Fake</span>
+                            <span class="ct-strip__zone ct-strip__zone--uncertain is-current">Uncertain</span>
+                            <span class="ct-strip__zone ct-strip__zone--real">Real</span>
+                          </div>
+                        </div>
+                      </section>
+                      <div class="ct-example__checking" aria-hidden="true" style="visibility: visible">
+                        <p class="ct-message__title">Checking this post…</p>
+                        <div class="ct-progress"><span class="ct-progress__fill" style="width: 50%"></span></div>
+                      </div>
+                    </div>
+                    <button class="ct-button" type="button">Try this example</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item cat-item--wide">
+            <p class="cat-note">The result page’s post with a long text (22g): eight lines and Show all. Pressed, the whole text and Show less (22h)</p>
+            <div class="cat-frame">
+              <div class="ct-web" style="padding: 24px">
+                <div style="max-width: 602px">
+                  <div class="ct-post ct-post--plain ct-post--full ct-post--boxed">
+                    <div class="ct-post__top"><span class="ct-post__who"><span class="ct-post__handle">Pasted text</span><time class="ct-post__date" datetime="2026-10-13">13 Oct 2026</time></span></div>
+                    <p class="ct-post__text is-cut" id="cat-long-post-text">From next month all city buses will be free on weekends, the council confirmed today. The change covers every route the city runs, including the late buses on Saturday nights, and starts on the first weekend of November. Councillors voted for the plan on Tuesday evening after a six-month trial on two routes in the north of the city.
+
+The council says the trial routes carried a third more passengers on weekends than the same months last year, and that most of the new riders were families and older residents. Shops along both routes reported more visitors on Saturdays, although the council has not yet published the figures behind that claim.
+
+Free weekend travel will cost about 2.4 million a year, according to the council’s own estimate. Most of that is fares the city will no longer collect. The rest pays for extra buses on the busiest routes, where the trial showed queues at stops near the market and the station on Saturday mornings.
+
+Some councillors voted against the plan. They argue that the money would do more good on weekdays, when people travel to work and school, and that free travel on weekends mostly helps people who already have other ways to get around. They asked for a review after one year, and the council agreed to report back next autumn.</p>
+                    <button class="ct-link ct-post__more" type="button" aria-expanded="false" aria-controls="cat-long-post-text">Show all</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item cat-item--wide">
+            <p class="cat-note">How this score was built as the website’s dialog (22e). Score history (22f) is the same dialog with the history list</p>
+            <div class="cat-frame cat-frame--dialog">
+              <div class="ct-web">
+                <div class="ct-scrim" aria-hidden="true"></div>
+                <section class="ct-sheet" role="dialog" aria-modal="true" aria-labelledby="cat-22e-built-title">
+                  <div class="ct-sheet__head"><h2 class="ct-sheet__title" id="cat-22e-built-title">How this score was built</h2><button class="ct-iconbutton" type="button" aria-label="Close"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M480 -416.3 287.8 -224.2Q275.2 -211.5 256 -211.5Q236.8 -211.5 224.2 -224.2Q211.5 -236.8 211.5 -256Q211.5 -275.2 224.2 -287.8L416.3 -480L224.2 -672.2Q211.5 -684.8 211.5 -704Q211.5 -723.2 224.2 -735.8Q236.8 -748.5 256 -748.5Q275.2 -748.5 287.8 -735.8L480 -543.7L672.2 -735.8Q684.8 -748.5 704 -748.5Q723.2 -748.5 735.8 -735.8Q748.5 -723.2 748.5 -704Q748.5 -684.8 735.8 -672.2L543.7 -480L735.8 -287.8Q748.5 -275.2 748.5 -256Q748.5 -236.8 735.8 -224.2Q723.2 -211.5 704 -211.5Q684.8 -211.5 672.2 -224.2Z" /></svg><span class="ct-tip ct-tip--end" aria-hidden="true">Close</span></button></div>
+                  <ol class="ct-ledger" aria-label="Every step from 50, in order">
+                    <li class="ct-ledger__row ct-ledger__row--sub"><p class="ct-ledger__head"><span>Starting point</span><span class="ct-ledger__value">50</span></p></li>
+                    <li class="ct-ledger__row">
+                      <p class="ct-ledger__head"><span>Author’s record</span><span class="ct-ledger__value ct-ledger__value--word">none</span></p>
+                      <p class="ct-ledger__text">Pasted text has no author, so there is no record to score.</p>
+                    </li>
+                    <li class="ct-ledger__row">
+                      <p class="ct-ledger__head"><span>Post text</span><span class="ct-ledger__value">+4</span></p>
+                      <p class="ct-ledger__text">The wording reads slightly more like posts that turned out true.</p>
+                      <button class="ct-link ct-words__toggle" type="button" aria-expanded="false" aria-controls="cat-22e-words"><span class="ct-words__ask">Which words mattered</span><span class="ct-words__hide" hidden>Hide words</span></button>
+                      <div class="ct-words" id="cat-22e-words" hidden></div>
+                      <template class="ct-words__asking">
+                        <p class="ct-words__status" id="cat-22e-words-status" role="status">Working out which words mattered…</p>
+                        <div class="ct-progress" role="progressbar" aria-labelledby="cat-22e-words-status" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="ct-progress__fill"></span></div>
+                      </template>
+                    </li>
+                    <li class="ct-ledger__row ct-ledger__row--sub"><p class="ct-ledger__head"><span>Model score</span><span class="ct-ledger__value">54</span></p></li>
+                    <li class="ct-ledger__row">
+                      <p class="ct-ledger__head"><span>Voters</span><span class="ct-ledger__value">0</span></p>
+                      <p class="ct-ledger__text">No votes yet. Voters gain weight as votes add up and agree.</p>
+                    </li>
+                    <li class="ct-ledger__row">
+                      <p class="ct-ledger__head"><span>Fact-check</span><span class="ct-ledger__value ct-ledger__value--word">none yet</span></p>
+                      <p class="ct-ledger__text">Rechecked daily until 12 Nov 2026.</p>
+                    </li>
+                    <li class="ct-ledger__row ct-ledger__row--total"><p class="ct-ledger__head"><span>Trust Index</span><span class="ct-ledger__value">54</span></p></li>
+                    <li class="ct-ledger__row ct-ledger__row--record"><p class="ct-status ct-status--top"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M280 -271.9Q193.7 -271.9 132.8 -332.8Q71.9 -393.7 71.9 -480Q71.9 -566.3 132.8 -627.2Q193.7 -688.1 280 -688.1H390.9Q410.1 -688.1 423.2 -675Q436.4 -661.8 436.4 -642.6Q436.4 -623.5 423.2 -610.3Q410.1 -597.1 390.9 -597.1H280Q231.2 -597.1 197 -563Q162.9 -528.8 162.9 -480Q162.9 -431.2 197 -397Q231.2 -362.9 280 -362.9H390.9Q410.1 -362.9 423.2 -349.7Q436.4 -336.5 436.4 -317.4Q436.4 -298.2 423.2 -285Q410.1 -271.9 390.9 -271.9ZM356.4 -438.1Q338.7 -438.1 326.6 -450.2Q314.5 -462.3 314.5 -480Q314.5 -497.7 326.6 -509.8Q338.7 -521.9 356.4 -521.9H603.6Q621.3 -521.9 633.4 -509.8Q645.5 -497.7 645.5 -480Q645.5 -462.3 633.4 -450.2Q621.3 -438.1 603.6 -438.1ZM569.1 -271.9Q549.9 -271.9 536.8 -285Q523.6 -298.2 523.6 -317.4Q523.6 -336.5 536.8 -349.7Q549.9 -362.9 569.1 -362.9H680Q728.8 -362.9 763 -397Q797.1 -431.2 797.1 -480Q797.1 -528.8 763 -563Q728.8 -597.1 680 -597.1H569.1Q549.9 -597.1 536.8 -610.3Q523.6 -623.5 523.6 -642.6Q523.6 -661.8 536.8 -675Q549.9 -688.1 569.1 -688.1H680Q766.3 -688.1 827.2 -627.2Q888.1 -566.3 888.1 -480Q888.1 -393.7 827.2 -332.8Q766.3 -271.9 680 -271.9Z" /></svg><span><span class="ct-status__key">Recorded on Ethereum on 13 Oct 2026.</span><a class="ct-link ct-status__link ct-status__link--own-line" href="https://sepolia.etherscan.io/tx/0x5a1e0c7d3f2b9e8a4c6d1f0b7e2a9c3d5f8b1e4a7c0d2f6b9e3a8c1d4f7b0e2a" target="_blank" rel="noopener">View record<span class="ct-sr"> on Sepolia Etherscan, opens in a new tab</span></a></span></p></li>
+                  </ol>
+                </section>
               </div>
             </div>
           </div>
@@ -971,7 +1192,7 @@ For now, the council’s message to residents is simple: from the first weekend 
             <div class="cat-frame">
               <div class="ct-web">
                 <footer class="ct-footer">
-                  <a href="#">Privacy</a>
+                  <a href="screens/web/30-privacy.html">Privacy</a>
                   <a href="#">Get the Chrome extension</a>
                 </footer>
               </div>

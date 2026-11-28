@@ -20,7 +20,7 @@
       <main class="ct-result">
         <section class="ct-group">
           <p class="ct-intro">Open a post on X, or paste a link or text below.</p>
-          <form class="ct-paste" action="#" onsubmit="return false"><label class="ct-sr" for="paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="paste" name="paste" placeholder="Paste a link to a post, or the text itself"></textarea><button class="ct-button ct-button--primary ct-button--block" type="submit">Check</button><p class="ct-paste__hint">Or right-click a post on X and choose Check with CrowdTrust.</p></form>
+          <form class="ct-paste" action="#" onsubmit="return false"><label class="ct-sr" for="paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="paste" name="paste" placeholder="Paste a link to a post, or the text itself" enterkeyhint="go" aria-describedby="paste-note paste-keys"></textarea><p class="ct-paste__note" id="paste-note"><span>Paste public posts only.</span> <span>Pasted text is stored with its result.</span></p><p class="ct-sr" id="paste-keys">Press Enter to check. Shift and Enter starts a new line.</p><button class="ct-button ct-button--primary ct-button--block" type="submit">Check</button><p class="ct-paste__hint">Or right-click a post on X and choose Check with CrowdTrust.</p></form>
         </section>
       </main>
     </div>

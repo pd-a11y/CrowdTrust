@@ -1,5 +1,7 @@
 // @vitest-environment node
+import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import Ajv2020 from 'ajv/dist/2020';
 import { createApi } from '@shared/api/client';
 import * as f from '../../../shared/mock/fixtures.ts';
 import { server, textPostId } from '../../../shared/mock/server.ts';
@@ -19,11 +21,13 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
-const anon = () => createApi({ baseUrl: base, token: async () => null, fetch: recording });
+const anon = (pollMs = 1000) => createApi({ baseUrl: base, token: async () => null, fetch: recording, pollMs });
 const signedIn = () => createApi({ baseUrl: base, token: async () => 'mock-token-sample', fetch: recording });
+const play = async (name: string) => (await (await fetch(`${base}/__mock/scenario?name=${name}`)).json()) as { scenario: string };
 
 test('hashes pasted text like the PostId schema', () => {
-  expect(textPostId(` ${f.texts.buses}\u200b `)).toBe(f.ids.pasted);
+  const zeroWidthSpace = String.fromCharCode(0x200b);
+  expect(textPostId(` ${f.texts.buses}${zeroWidthSpace} `)).toBe(f.ids.pasted);
 });
 
 test('every response matches the spec', async () => {
@@ -40,19 +44,28 @@ test('every response matches the spec', async () => {
   await anon().report(f.ids.b, { problem: 'link', details: 'The fact-check link gives a 404.' });
 });
 
+test('a deleted post’s link is a 422 with reason deleted (04)', async () => {
+  await expect(anon().check({ url: f.urls.unreadable })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'deleted' });
+});
+
+test('a link X didn’t answer for is a 422 with reason unavailable (04b, API v1.3)', async () => {
+  await expect(anon().check({ url: f.urls.unavailable })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'unavailable' });
+});
+
+test('a private post’s link is a 422 with reason private, its page text discarded (04c)', async () => {
+  await expect(anon().check({ url: f.urls.private, page_text: 'Only for my followers.' })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'private' });
+});
+
+test('a short link or a link to another site is a 422 with reason unsupported_link (04d)', async () => {
+  await expect(anon().check({ url: f.urls.shortLink })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'unsupported_link' });
+  await expect(anon().check({ url: 'https://www.facebook.com/some/post' })).rejects.toMatchObject({ reason: 'unsupported_link' });
+});
+
 test('every request body matches the spec', () => {
   for (const { path, body } of sent.filter((s) => s.body)) {
     const schema = path === '/checks' ? 'CheckRequest' : path.endsWith('/helpful') ? 'HelpfulRequest' : path.endsWith('/report') ? 'ReportRequest' : 'VoteRequest';
     expect(validate(schema, body)).toEqual([]);
   }
-});
-
-test('an unreadable link is a 422 with its reason', async () => {
-  await expect(anon().check({ url: f.urls.unreadable })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'private' });
-});
-
-test('a link X didn’t answer for is a 422 with reason unavailable (04b, API v1.3)', async () => {
-  await expect(anon().check({ url: f.urls.unavailable })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'unavailable' });
 });
 
 test('feedback on a post with no result is a 404', async () => {
@@ -61,4 +74,148 @@ test('feedback on a post with no result is a 404', async () => {
 
 test('a post with no result is a 404 (22b)', async () => {
   await expect(anon().getPost('x:1845000000000000099')).rejects.toMatchObject({ status: 404, code: 'not_found' });
+});
+
+test('a pasted text the mock has checked can be read again, with its history (22, 22f)', async () => {
+  const text = `${f.texts.buses} The council said so on Tuesday.`;
+  const { result } = await anon().check({ text });
+  const again = await anon().getPost(textPostId(text));
+  expect(again).toEqual(result);
+  expect(validate('Result', again)).toEqual([]);
+  const history = await anon().getHistory(textPostId(text));
+  expect(validate('History', history)).toEqual([]);
+  expect(history.entries.map((e) => [e.cause, e.after])).toEqual([['first_check', 54]]);
+});
+
+describe('scenarios', () => {
+  afterEach(() => play('normal'));
+
+  test('a name the mock doesn’t know plays normal', async () => {
+    expect(await play('reasons_pending')).toEqual({ scenario: 'normal' });
+  });
+
+  test.each([
+    ['busy', { status: 503, code: 'service_unavailable', retryAfter: 30 }],
+    ['rate_limited', { status: 429, code: 'rate_limited', retryAfter: 60 }],
+    ['check_failed', { status: 422, code: 'check_failed' }],
+    ['no_connection', { status: 0, code: 'network' }],
+    ['unknown_answer', { status: 200, code: 'unknown' }],
+  ])('%s fails the check the way its state needs (20 to 20e)', async (name, error) => {
+    await play(name);
+    await expect(anon().check({ text: f.texts.buses })).rejects.toMatchObject(error);
+  });
+
+  test('a link that can’t be read stays unreadable when the check would fail (04)', async () => {
+    await play('check_failed');
+    await expect(anon().check({ url: f.urls.unreadable })).rejects.toMatchObject({ code: 'post_unreadable', reason: 'deleted' });
+  });
+
+  test('slow keeps a check running (06b) until another scenario is picked', async () => {
+    await play('slow');
+    const stages: string[] = [];
+    const pending = anon(5).check({ url: f.urls.b }, { onProgress: (p) => stages.push(p.stage) });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(stages.length).toBeGreaterThan(2);
+    await play('normal');
+    const { result } = await pending;
+    expect(result.score?.trust_index).toBe(51);
+  });
+
+  test('author_removed plays 09e and 09f on Sample B', async () => {
+    await play('author_removed');
+    const { result } = await anon().check({ url: f.urls.b });
+    expect(result).toEqual(f.b12Removed());
+    expect(await anon().getHistory(f.ids.b)).toEqual(f.history.b12Removed);
+    expect(validate('Result', result)).toEqual([]);
+  });
+
+  test.each([
+    ['high_weight', f.d14()],
+    ['rechecks_ended', f.d13Nov()],
+  ])('%s plays its state on Sample D (10c, 12c)', async (name, expected) => {
+    await play(name);
+    expect((await anon().check({ url: f.urls.d })).result).toEqual(expected);
+    expect(await anon().getPost(f.ids.d)).toEqual(expected);
+  });
+});
+
+describe('Which words mattered (system design B.6, ahead of contract v1.4)', () => {
+  /** The answer of GET /posts/{post_id}/explanation as appendix B.6 gives it; contract v1.4 has no schema for it yet. */
+  const shape = new Ajv2020({ strict: false, allErrors: true }).compile({
+    type: 'object',
+    additionalProperties: false,
+    required: ['status', 'words', 'model_version', 'text_sha256'],
+    properties: {
+      status: { enum: ['ready', 'unavailable'] },
+      words: {
+        type: 'array',
+        maxItems: 10,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['word', 'direction', 'weight'],
+          properties: { word: { type: 'string', minLength: 1 }, direction: { enum: ['real', 'fake'] }, weight: { type: 'number', minimum: 0, maximum: 1 } },
+        },
+      },
+      model_version: { type: 'string', minLength: 1 },
+      text_sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' },
+    },
+  });
+  const errorsOf = (value: unknown) => (shape(value) ? [] : (shape.errors ?? []).map((e) => `${e.instancePath} ${e.message}`));
+  const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+  const raw = async (postId: string) => fetch(`${base}/posts/${encodeURIComponent(postId)}/explanation`);
+
+  afterEach(() => play('normal'));
+
+  test.each([
+    ['B', f.ids.b, f.b13(), f.words.b],
+    ['the pasted text', f.ids.pasted, f.pasted13(), f.words.b],
+    ['A', f.ids.a, f.a13(), f.words.a],
+    ['D', f.ids.d, f.d13(), f.words.d],
+  ])('Sample %s’s words have the shape B.6 gives, with the model version and text hash its score was made with', async (_, postId, result, words) => {
+    const answer = await anon().explanation(postId);
+    expect(errorsOf(answer)).toEqual([]);
+    expect(answer).toEqual({ status: 'ready', words, model_version: result.score!.model_version, text_sha256: sha256(result.post.text) });
+  });
+
+  test('Sample C has words once it is checked anyway (05b), and none before (a 404, as for a post with no result)', async () => {
+    await expect(anon().explanation(f.ids.c)).rejects.toMatchObject({ status: 404, code: 'not_found' });
+    await anon().check({ url: f.urls.c, override_gate: true });
+    expect(await anon().explanation(f.ids.c)).toMatchObject({ status: 'ready', words: f.words.c, text_sha256: sha256(f.c13().post.text) });
+  });
+
+  test('a pasted text’s hash is the one in its post ID', async () => {
+    expect((await anon().explanation(f.ids.pasted)).text_sha256).toBe(f.ids.pasted.slice('text:'.length));
+  });
+
+  test('a text outside the samples has no word details (16g)', async () => {
+    const text = `${f.texts.buses} Twice.`;
+    await anon().check({ text });
+    const answer = await anon().explanation(textPostId(text));
+    expect(errorsOf(answer)).toEqual([]);
+    expect(answer).toMatchObject({ status: 'unavailable', words: [], text_sha256: sha256(text) });
+  });
+
+  test('a post with no result is a 404 (16g)', async () => {
+    await expect(anon().explanation('x:1845000000000000099')).rejects.toMatchObject({ status: 404, code: 'not_found' });
+  });
+
+  test('words_unavailable answers every post with no word details (16g, 22k), and checks are as in normal', async () => {
+    await play('words_unavailable');
+    const answer = await anon().explanation(f.ids.pasted);
+    expect(errorsOf(answer)).toEqual([]);
+    expect(answer).toMatchObject({ status: 'unavailable', words: [] });
+    expect((await anon().check({ url: f.urls.b })).result).toEqual(f.b13());
+  });
+
+  test.each([
+    ['words_busy', { status: 503, code: 'service_unavailable', retryAfter: 2 }],
+    ['words_rate_limited', { status: 429, code: 'rate_limited', retryAfter: 60 }],
+  ])('%s fails the ask the way its line needs, with retry_after (16h, 22l)', async (name, error) => {
+    await play(name);
+    await expect(anon().explanation(f.ids.pasted)).rejects.toMatchObject(error);
+    const res = await raw(f.ids.pasted);
+    expect(validate('Error', await res.json())).toEqual([]);
+    expect((await anon().check({ text: f.texts.buses })).result.score?.trust_index).toBe(54);
+  });
 });

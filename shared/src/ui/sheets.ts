@@ -4,7 +4,7 @@ import type { AuthErrorCode } from '../auth/port';
 import type { Problem, ProblemReport } from '../feedback';
 import { h, type Child } from './h';
 import { icon } from './icons';
-import { backButton, iconButton, link } from './parts';
+import { backButton, iconButton } from './parts';
 
 export type Sheet =
   | { kind: 'vote_sign_in'; vote: Vote }
@@ -46,7 +46,13 @@ export interface SheetHandlers {
 
 export interface SheetLinks {
   howItWorks: string;
+  /** The privacy policy (30). */
   privacy: string;
+  /**
+   * Where the privacy policy opens: the panel opens the website's page in a new tab (14b, 25); the website opens its own
+   * page in the same tab (27c). The default is the panel's.
+   */
+  privacyOpens?: 'new_tab' | 'same_tab';
 }
 
 const voteWord = (v: Vote) => (v === 'real' ? 'Real' : 'Fake');
@@ -96,6 +102,7 @@ const alertLine = (text: string | null) => text && h('p', { class: 'ct-alert', r
 const errorLine = (code: AuthErrorCode | null) => alertLine(code && ERRORS[code]);
 
 export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, titleId = 'sheet-title'): HTMLDialogElement {
+  const privacy = (text: string, cls: string) => (links.privacyOpens === 'same_tab' ? h('a', { class: cls, href: links.privacy }, text) : newTab(text, links.privacy, cls));
   const dialog = (title: string, head: 'close' | 'back', ...body: Child[]) => {
     const titleEl = h('h2', { class: 'ct-sheet__title', id: titleId }, title);
     const headEl =
@@ -145,7 +152,7 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
           sheet.overResult && h('li', null, action('Check another post', on.newCheck, 'ct-menu__item')),
           h('li', null, sheet.email ? action('Account', on.account, 'ct-menu__item') : action('Sign in', on.signIn, 'ct-menu__item')),
           h('li', null, newTab('How it works', links.howItWorks, 'ct-menu__item')),
-          h('li', null, newTab('Privacy', links.privacy, 'ct-menu__item')),
+          h('li', null, privacy('Privacy', 'ct-menu__item')),
           sheet.overResult && h('li', null, action('Report a problem', on.report, 'ct-menu__item')),
         ),
       );
@@ -162,8 +169,10 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
           h('li', null, 'Your votes, never shown with your name'),
           h('li', null, 'Your IP address, for 30 days, to limit abuse'),
         ),
+        // Where the data is stored (system design 4.1.7; Pass 7.8.1).
+        h('p', { class: 'ct-sheet__meta' }, 'Sign-in is run by Google in the United States. Everything else is stored in Singapore.'),
         h('p', { class: 'ct-sheet__meta' }, 'Votes are weighted by how often they match later ', h('span', { class: 'ct-nowrap' }, 'fact-checks.'), ' If you delete your account, your votes stay, no longer linked to you.'),
-        h('p', { class: 'ct-sheet__link' }, link('Read the privacy policy', links.privacy)),
+        h('p', { class: 'ct-sheet__link' }, privacy('Read the privacy policy', 'ct-link')),
         primary('Agree and continue', on.agree),
         secondary('Not now', on.close),
       );
@@ -213,7 +222,7 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
         h('p', { class: 'ct-sheet__text' }, 'Open the link sent to ', h('b', null, sheet.email), ', then come back here.'),
         sheet.notYet
           ? h('p', { class: 'ct-sheet__meta', role: 'alert' }, 'Not verified yet. Open the link in the email first.')
-          : sheet.vote && h('p', { class: 'ct-sheet__meta' }, `Your vote for ${voteWord(sheet.vote)} counts once your email is verified.`),
+          : h('p', { class: 'ct-sheet__meta' }, sheet.vote ? `Your vote for ${voteWord(sheet.vote)} counts once your email is verified.` : 'Signed-in votes count once your email is verified.'),
         primary('I’ve verified it', on.verified),
         h('p', { class: 'ct-sheet__links' }, action('Resend the link', on.resend), action('Use a different email', on.differentEmail)),
       );

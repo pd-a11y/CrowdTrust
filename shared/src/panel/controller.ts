@@ -1,11 +1,13 @@
-// Side panel behaviour: check flow, progress, errors, sub-pages, state 13, late reasons (09b) and the helpful answer.
+// Side panel behaviour: check flow, progress, errors, sub-pages, state 13, the helpful answer and Which words mattered.
 import type { Api } from '../api/client';
 import { ApiError } from '../api/errors';
 import type { CheckRequest, History, Result, Vote, VoteList } from '../api/types';
 import type { Feedback } from '../feedback';
 import { MAX_TEXT, toRequest } from '../model/input';
-import type { Change, Draft, Notice } from '../ui/parts';
-import { renderView, type Links, type View } from './view';
+import { drawable } from '../model/known';
+import { draftOf, type Change, type Draft, type Notice } from '../ui/parts';
+import { answerWords } from '../ui/words';
+import { renderView, type Alert, type Links, type View } from './view';
 
 export type Renderer = typeof renderView;
 
@@ -29,6 +31,11 @@ export interface PanelHost {
   account?: { myVotes(): void; signOut(): void; delete(): void; clearData?(): Promise<void> };
   /** The website lays the same views out as pages. */
   render?: Renderer;
+  /**
+   * Where a rendered view goes; by default it is the root's only child. The website's result page puts it in place of the
+   * page's main, so the header, the main and the footer stay children of body and the page fills its window (Pass 7.8).
+   */
+  mount?(content: HTMLElement): void;
   initial?: View;
   /** Back with nothing to go back to (website pages). */
   onExit?(): void;
@@ -40,14 +47,20 @@ export interface CheckInput {
 }
 
 const TYPICAL_MS = 10000;
-/** 09b: the panel asks for late reasons every 2 seconds, up to 30 times, then shows 09c. */
-const REASONS_EVERY_MS = 2000;
-const REASONS_TRIES = 30;
 
-interface ReasonsPoll {
-  id: string;
-  tries: number;
-  timer: ReturnType<typeof setTimeout> | null;
+/**
+ * What the box says when a check fails (table 4.5): busy (20), too many checks (20b), a post that can't be checked (20c),
+ * no connection (20d). A code this version doesn't map gives 20e, an answer it doesn't know.
+ */
+const CHECK_ALERTS: Record<string, Alert> = { service_unavailable: 'busy', rate_limited: 'rate_limited', check_failed: 'check_failed', network: 'network' };
+
+export const checkAlert = (code: string): Alert => (Object.hasOwn(CHECK_ALERTS, code) ? CHECK_ALERTS[code]! : 'unknown');
+
+/** The check that gives a result again: the post's own link, or its pasted text. */
+function inputOf(result: Result | null): CheckInput | null {
+  if (!result) return null;
+  const { post } = result;
+  return { request: post.url ? { url: post.url } : { text: post.text }, draft: draftOf(post) };
 }
 
 export class Panel {
@@ -58,7 +71,6 @@ export class Panel {
   private abort: AbortController | null = null;
   private progress: CtProgress | null = null;
   private stack: { view: View; focus: string | null }[] = [];
-  private poll: ReasonsPoll | null = null;
 
   constructor(
     readonly root: HTMLElement,
@@ -71,6 +83,9 @@ export class Panel {
         host.openExternal((a as HTMLAnchorElement).href);
       }
     });
+    // Which words mattered: js/ct.js opens the section on the details page and sends ct-words-ask;
+    // the answer for that page's post goes in the section, in place, while it is open and the latest ask.
+    answerWords(root, (signal) => (this.view.kind === 'details' ? this.host.api.explanation(this.view.result.post.post_id, { signal }) : null));
     if (host.initial) this.view = host.initial;
     this.render();
   }
@@ -83,11 +98,15 @@ export class Panel {
     return this.result;
   }
 
-  /** From the paste box. The box is checked before anything is sent (01b, 01c). */
+  /** From the paste box. The box is checked before anything is sent (01b, 01c), and focus stays in it. */
   checkText(text: string): void {
     const request = toRequest(text);
-    if (!request) return this.show({ kind: 'start', text, alert: 'empty' });
-    if (request.text && request.text.length > MAX_TEXT) return this.show({ kind: 'start', text, alert: 'too_long' });
+    const alert = !request ? 'empty' : request.text && request.text.length > MAX_TEXT ? 'too_long' : null;
+    if (!request || alert) {
+      this.show({ kind: 'start', text, alert });
+      this.root.querySelector<HTMLTextAreaElement>('#paste')?.focus();
+      return;
+    }
     const draft: Draft = { handle: null, date: null, text: request.url ?? request.text ?? '', pasted: true };
     void this.run({ request, draft });
   }
@@ -95,7 +114,6 @@ export class Panel {
   /** From the toolbar or the context menu, with what the page showed. */
   async run(input: CheckInput): Promise<void> {
     this.abort?.abort();
-    this.stopPoll();
     const abort = (this.abort = new AbortController());
     this.last = input;
     this.result = null;
@@ -109,6 +127,7 @@ export class Panel {
       });
       if (this.abort !== abort) return;
       this.progress?.finish();
+      if (!drawable(result)) return this.showError(new ApiError(200, 'unknown'), input);
       await this.showResult(result);
     } catch (e) {
       if (this.abort !== abort) return;
@@ -116,7 +135,9 @@ export class Panel {
     }
   }
 
+  /** A result, from a check, a row of Your votes or a stored result; one this version can't draw gives 20e. */
   async showResult(result: Result, notice: Notice | null = null, isNewAccount = false): Promise<void> {
+    if (!drawable(result)) return this.unknownAnswer(result);
     this.stack = [];
     this.result = result;
     this.history = null;
@@ -124,26 +145,42 @@ export class Panel {
     this.show({ kind: 'result', result, change, notice, isNewAccount, helpful });
     this.host.onResult?.(result);
     window.CT?.glide(this.root.querySelector('.ct-strip'));
-    this.watchReasons(result);
   }
 
   /** Re-render the open result, for example after a vote. */
   update(result: Result, notice: Notice | null = null, isNewAccount = false): void {
     if (this.view.kind !== 'result') return;
+    if (!drawable(result)) return this.unknownAnswer(result);
     this.result = result;
     this.show({ ...this.view, result, notice, isNewAccount });
-    this.watchReasons(result);
   }
 
   newCheck(text = ''): void {
     const running = this.abort;
     this.abort = null;
     running?.abort();
-    this.stopPoll();
     this.result = null;
     this.host.onResult?.(null);
     this.show({ kind: 'start', text, alert: null });
     this.root.querySelector<HTMLTextAreaElement>('#paste')?.focus();
+  }
+
+  /**
+   * Check anyway (05, FR-RG-5): the same check again, with the gate overridden. A result this panel didn't check itself
+   * has no check to repeat (the website's result page is handed its result by the home, or reads it by its link), so the
+   * post it shows is checked by its own link, or its text.
+   */
+  private checkAnyway(): void {
+    const input = this.last ?? inputOf(this.result);
+    if (input) void this.run({ ...input, request: { ...input.request, override_gate: true } });
+  }
+
+  /** 20e: an answer this version can't show. The post's link, or its text, stays in the box with Try again. */
+  private unknownAnswer(result: Result | null | undefined): void {
+    const post = result && typeof result === 'object' ? result.post : null;
+    this.result = null;
+    this.host.onResult?.(null);
+    this.show({ kind: 'start', text: post?.url ?? post?.text ?? '', alert: 'unknown' });
   }
 
   private async change(result: Result): Promise<Change | null> {
@@ -170,48 +207,23 @@ export class Panel {
     void this.host.feedback?.rate(this.result.post.post_id, helpful).catch(() => undefined);
   }
 
-  /** 09b: the score came back before its reasons, which fill in when ready; after 30 tries, 09c. */
-  private watchReasons(result: Result): void {
-    this.stopPoll();
-    if (result.reasons_status !== 'pending') return;
-    const poll: ReasonsPoll = { id: result.post.post_id, tries: 0, timer: null };
-    this.poll = poll;
-    const tick = async () => {
-      poll.timer = null;
-      if (this.poll !== poll || this.result?.post.post_id !== poll.id) return;
-      if (this.view.kind === 'result') {
-        const fresh = await this.host.api.getPost(poll.id).catch(() => null);
-        const shown = this.result;
-        if (this.poll !== poll || shown?.post.post_id !== poll.id) return;
-        poll.tries += 1;
-        if (this.view.kind === 'result') {
-          if (fresh && fresh.reasons_status !== 'pending') return this.update(fresh);
-          if (poll.tries >= REASONS_TRIES) return this.update({ ...shown, reasons_status: 'unavailable' });
-        }
-      }
-      poll.timer = setTimeout(tick, REASONS_EVERY_MS);
-    };
-    poll.timer = setTimeout(tick, REASONS_EVERY_MS);
-  }
-
-  private stopPoll(): void {
-    if (this.poll?.timer) clearTimeout(this.poll.timer);
-    this.poll = null;
-  }
-
   private async loadHistory(): Promise<History> {
     if (!this.result) throw new Error('no result');
     this.history ??= await this.host.api.getHistory(this.result.post.post_id);
     return this.history;
   }
 
+  /**
+   * A check that didn't give a result (table 4.5). Cancel returns to the box with its text. A link that can't be read
+   * gives 04 to 04d by its reason. Otherwise the text stays in the box under the alert for the code; anything this version
+   * doesn't know, an error that isn't the API's among them, gives 20e.
+   */
   private showError(e: unknown, input: CheckInput): void {
-    const code = e instanceof ApiError ? e.code : 'service_unavailable';
+    const error = e instanceof ApiError ? e : new ApiError(0, 'unknown');
     const text = input.request.url ?? input.request.text ?? '';
-    if (code === 'aborted') return this.show({ kind: 'start', text, alert: null });
-    if (code === 'post_unreadable') return this.show({ kind: 'unreadable', text, reason: e instanceof ApiError ? e.reason : null });
-    const alert = code === 'rate_limited' ? 'rate_limited' : 'busy';
-    this.show({ kind: 'start', text, alert });
+    if (error.code === 'aborted') return this.show({ kind: 'start', text, alert: null });
+    if (error.code === 'post_unreadable') return this.show({ kind: 'unreadable', text, reason: error.reason });
+    this.show({ kind: 'start', text, alert: checkAlert(error.code) });
   }
 
   private restartProgress(typical: number): void {
@@ -271,7 +283,7 @@ export class Panel {
       this.view,
       {
         check: (text) => this.checkText(text),
-        checkAnyway: () => this.last && void this.run({ ...this.last, request: { ...this.last.request, override_gate: true } }),
+        checkAnyway: () => this.checkAnyway(),
         newCheck: () => this.newCheck(),
         menu: () => this.host.onMenu?.(),
         cancel: () => this.abort?.abort(),
@@ -291,17 +303,26 @@ export class Panel {
     );
     this.progress?.stop();
     this.progress = null;
-    this.root.replaceChildren(content);
+    // js/ct.js stops the bar of Which words mattered when the bar leaves its section; a page replaced while the section
+    // is open would otherwise keep the bar's timer running.
+    this.root.querySelectorAll('.ct-words').forEach((section) => section.replaceChildren());
+    if (this.host.mount) this.host.mount(content);
+    else this.root.replaceChildren(content);
     if (this.view.kind === 'checking') {
       this.progress = window.CT?.progress(this.root.querySelector('.ct-progress'), { typical: this.view.typical, elapsed: this.view.elapsed }) ?? null;
     }
   }
 
-  /** A row in Your votes (19c) opens that post's result. */
+  /** A row in Your votes (19c) opens that post's result. Without it the box says busy, or no connection (20d) or too many checks (20b). */
   async openPost(postId: string): Promise<void> {
-    const result = await this.host.api.getPost(postId).catch(() => null);
-    if (result) await this.showResult(result);
-    else this.show({ kind: 'start', text: '', alert: 'busy' });
+    let result: Result;
+    try {
+      result = await this.host.api.getPost(postId);
+    } catch (e) {
+      const code = e instanceof ApiError ? e.code : null;
+      return this.show({ kind: 'start', text: '', alert: code === 'network' || code === 'rate_limited' ? code : 'busy' });
+    }
+    await this.showResult(result);
   }
 
   private async open(kind: 'details' | 'history', from: string): Promise<void> {

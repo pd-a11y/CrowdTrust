@@ -10,17 +10,30 @@ export const screenUrl = (path: string) => pathToFileURL(`${uiDir}/screens/${pat
 
 export const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
+/** The page's script has started (startSite): its header, its box and its dialogs answer from now on. */
+export const ready = (page: Page) => page.waitForFunction(() => document.documentElement.dataset.ready === 'true');
+
+/** The home, ready to be typed in. */
+export async function home(page: Page) {
+  await page.goto('/');
+  await ready(page);
+}
+
 export async function settled(page: Page) {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(100);
 }
 
-/** Screenshots the package screen, then compares the app with it. */
-/** With `app` null, the page as it stands is the build; the reference opens in a second tab. */
-export async function matchesReference(page: Page, app: string | null, reference: string, name: string, info: TestInfo, fullPage = true) {
+/**
+ * Screenshots the package screen, then compares the app with it. With `app` null, the page as it stands is the build;
+ * the reference opens in a second tab. `fix` applies a documented difference to the reference before it is drawn, as
+ * shared/src/test/parity.ts does to the markup.
+ */
+export async function matchesReference(page: Page, app: string | null, reference: string, name: string, info: TestInfo, fullPage = true, fix?: (ref: Page) => Promise<unknown>) {
   const refPage = app === null ? await page.context().newPage() : page;
   if (app === null) await refPage.setViewportSize(page.viewportSize()!);
   await refPage.goto(pathToFileURL(`${uiDir}/screens/${reference}`).href);
+  if (fix) await fix(refPage);
   await settled(refPage);
   const ref = await refPage.screenshot({ fullPage });
   if (app === null) await refPage.close();

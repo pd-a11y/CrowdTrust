@@ -38,7 +38,10 @@ function rename(el: Element, tag: string): Element {
   return next;
 }
 
-/** One line per node; hrefs, form handlers and indentation dropped. */
+/**
+ * One line per node; hrefs, form handlers and indentation dropped. A template's children are its content (they are not
+ * the element's own, in a parsed screen as in rendered markup), so a template is compared by what it holds.
+ */
 export function lines(root: Element): string[] {
   const out: string[] = [];
   const walk = (node: Node, depth: number) => {
@@ -55,7 +58,10 @@ export function lines(root: Element): string[] {
       .map((a) => (a.name === 'href' ? 'href' : `${a.name}="${a.value}"`))
       .sort();
     out.push(`${pad}<${node.tagName.toLowerCase()}${attrs.length ? ' ' + attrs.join(' ') : ''}>`);
-    node.childNodes.forEach((c) => walk(c, depth + 1));
+    if (!(node instanceof HTMLTemplateElement)) return node.childNodes.forEach((c) => walk(c, depth + 1));
+    node.content.childNodes.forEach((c) => walk(c, depth + 1));
+    // js/ct.js clones the content; children of the element itself would never be shown, so they count as a difference.
+    if (node.childNodes.length) out.push(`${pad}  (${node.childNodes.length} nodes outside the template's content)`);
   };
   walk(root, 0);
   return out;

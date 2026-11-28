@@ -23,6 +23,7 @@ export interface FlowOptions {
   api: Api;
   auth: AuthPort;
   consent: ConsentStore;
+  /** How it works and the privacy policy, which opens in a new tab unless the host asks for the same one (the website, 27c). */
   links: SheetLinks;
   /** Where Report a problem goes (FR-CL-8). */
   feedback?: Feedback;

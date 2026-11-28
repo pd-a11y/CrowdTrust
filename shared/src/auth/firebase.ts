@@ -24,6 +24,8 @@ export interface FirebaseAuthModule {
   sendPasswordResetEmail(auth: FbAuth, email: string): Promise<void>;
   verifyPasswordResetCode(auth: FbAuth, code: string): Promise<string>;
   confirmPasswordReset(auth: FbAuth, code: string, password: string): Promise<void>;
+  /** What an action code is for; for email verification, `data.email` is the address the link was sent to. */
+  checkActionCode(auth: FbAuth, code: string): Promise<{ data: { email?: string | null } }>;
   applyActionCode(auth: FbAuth, code: string): Promise<void>;
 }
 
@@ -85,6 +87,12 @@ export function firebaseAuthPort(fb: FirebaseAuthModule, auth: FbAuth, google: (
     sendPasswordReset: (email) => guard(() => fb.sendPasswordResetEmail(auth, email)),
     checkResetLink: (code) => guard(() => fb.verifyPasswordResetCode(auth, code)),
     confirmPasswordReset: (code, password) => guard(() => fb.confirmPasswordReset(auth, code, password)),
-    verifyEmail: (code) => guard(() => fb.applyActionCode(auth, code)),
+    // 29 names the email: checkActionCode reads it before applyActionCode uses the code up.
+    verifyEmail: (code) =>
+      guard(async () => {
+        const { data } = await fb.checkActionCode(auth, code);
+        await fb.applyActionCode(auth, code);
+        return data.email ?? '';
+      }),
   };
 }

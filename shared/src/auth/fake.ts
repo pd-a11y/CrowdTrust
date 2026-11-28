@@ -48,6 +48,7 @@ export function fakeAuth(options: FakeOptions = {}): AuthPort & { options: FakeO
     },
     async verifyEmail(code) {
       if (code !== 'sample-verify-code') throw new AuthError('link_expired');
+      return 'sample.reader@example.com';
     },
     async confirmPasswordReset(code, password) {
       if (code !== 'sample-reset-code') throw new AuthError('link_expired');

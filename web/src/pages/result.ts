@@ -1,16 +1,29 @@
 import { ApiError } from '@shared/api/errors';
 import { Panel } from '@shared/panel/controller';
-import { api, feedback, links, pageView, PENDING, startSite } from '../site';
+import { api, feedback, handedOver, links, pageView, PENDING, startSite } from '../site';
+import { ResultDialogs } from '../dialogs';
+import { watchMore } from '../more';
 import { notChecked, renderWebView } from '../view';
 
-const root = document.getElementById('app')!;
+// The page's main is the panel's view, in place of the main the page loads with: the header, the main and the footer
+// stay children of body, so the page fills its window (Pass 7.8). Dialogs open over the page, in body.
+const root = document.body;
+const fitMore = watchMore();
+const mount = (content: HTMLElement) => {
+  document.querySelector('body > main')?.replaceWith(content);
+  fitMore();
+};
 let flow: ReturnType<typeof startSite> | null = null;
+
+// How this score was built and Score history open as dialogs over the result, not as pages of their own (22e, 22f).
+const dialogs = new ResultDialogs({ api, howItWorks: links.howItWorks, currentResult: () => panel.currentResult });
 
 const panel = new Panel(root, {
   api,
   links,
   feedback,
-  render: renderWebView,
+  render: (view, on, pageLinks) => renderWebView(view, { ...on, details: () => void dialogs.details(), history: () => void dialogs.history() }, pageLinks),
+  mount,
   initial: { kind: 'start', text: '', alert: null },
   onVote: (result, vote) => void flow?.start(result, vote),
   onReport: () => flow?.report(),
@@ -32,20 +45,26 @@ flow = startSite(
   }),
 );
 
+/** 22b: Check this post goes to the home, which checks the post there (21c); a pasted text's link has no text to check. */
+function checkOnHome(id: string) {
+  if (id.startsWith('x:')) sessionStorage.setItem(PENDING, `https://x.com/i/status/${id.slice(2)}`);
+  location.assign('./');
+}
+
 const id = new URLSearchParams(location.search).get('post');
-const pending = sessionStorage.getItem(PENDING);
-if (id) {
+// The home hands over the result of its check, so the page shows it at once; a reload or a shared link reads the post.
+const handed = id ? handedOver(id) : null;
+if (handed) {
+  void panel.showResult(handed);
+} else if (id) {
   api.getPost(id).then(
     (r) => panel.showResult(r),
     (e: unknown) => {
-      // 22b: never checked, or its record deleted at the author's request (UC-12). Check this post starts a new check.
+      // 22b: never checked, or its record deleted at the author's request (UC-12).
       if (e instanceof ApiError && e.code === 'not_found') {
-        root.replaceChildren(notChecked(() => (id.startsWith('x:') ? panel.checkText(`https://x.com/i/status/${id.slice(2)}`) : location.assign('./'))));
+        mount(notChecked(() => checkOnHome(id)));
         document.title = 'CrowdTrust: Not checked yet';
       } else panel.newCheck();
     },
   );
-} else if (pending) {
-  sessionStorage.removeItem(PENDING);
-  panel.checkText(pending);
 }

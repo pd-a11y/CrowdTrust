@@ -3,10 +3,11 @@ import type { Api } from '../api/client';
 import { ApiError } from '../api/errors';
 import type { Vote } from '../api/types';
 import { Panel } from '../panel/controller';
+import { renderSheet, type SheetHandlers, type SheetLinks } from '../ui/sheets';
 import { fakeAuth, type FakeOptions } from './fake';
 import { VoteFlow } from './flow';
 
-function setup(options: FakeOptions = {}, voteError?: ApiError) {
+function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLinks = { howItWorks: '/h', privacy: '/privacy' }) {
   const calls: string[] = [];
   const auth = fakeAuth(options);
   const api = {
@@ -36,7 +37,7 @@ function setup(options: FakeOptions = {}, voteError?: ApiError) {
     onMenu: () => ref.flow!.menu(),
     account: { myVotes: () => void ref.flow!.account.myVotes(), signOut: () => void ref.flow!.account.signOut(), delete: () => ref.flow!.account.delete() },
   });
-  ref.flow = new VoteFlow({ panel, api, auth, consent: { get: async () => agreed, set: async () => void (agreed = true) }, links: { howItWorks: '/h', privacy: '/h#d' } });
+  ref.flow = new VoteFlow({ panel, api, auth, consent: { get: async () => agreed, set: async () => void (agreed = true) }, links });
   return { root, panel, calls, auth };
 }
 
@@ -95,6 +96,48 @@ test('email: 14c → 14d → I’ve verified it → vote sent', async () => {
   expect(calls).toEqual([]);
   await click(root, 'I’ve verified it');
   expect(calls).toEqual([`vote ${f.ids.b} fake mock-token-sample-email`]);
+});
+
+test('the privacy notice says where the data is stored and opens the policy in a new tab (14b)', async () => {
+  const { root, panel } = setup();
+  await openResult(root, panel);
+  await click(root, 'Real');
+  await click(root, 'Continue with Google');
+  expect(sheetTitle(root)).toBe('Before you sign up');
+  expect(Array.from(root.querySelectorAll('dialog .ct-sheet__meta'), (p) => p.textContent)).toEqual([
+    'Sign-in is run by Google in the United States. Everything else is stored in Singapore.',
+    'Votes are weighted by how often they match later fact-checks. If you delete your account, your votes stay, no longer linked to you.',
+  ]);
+  const policy = root.querySelector<HTMLAnchorElement>('dialog .ct-sheet__link a')!;
+  expect([policy.getAttribute('href'), policy.target, policy.rel, policy.textContent]).toEqual(['/privacy', '_blank', 'noopener', 'Read the privacy policy, opens in a new tab']);
+});
+
+test('a host can open the privacy policy in the same tab, as the website does (27c)', () => {
+  const on = new Proxy({}, { get: () => () => {} }) as SheetHandlers;
+  const links: SheetLinks = { howItWorks: 'how-it-works.html', privacy: 'privacy.html', privacyOpens: 'same_tab' };
+  const policy = renderSheet({ kind: 'privacy', next: 'email' }, on, links).querySelector<HTMLAnchorElement>('.ct-sheet__link a')!;
+  expect([policy.getAttribute('href'), policy.hasAttribute('target'), policy.textContent]).toEqual(['privacy.html', false, 'Read the privacy policy']);
+  const menu = renderSheet({ kind: 'menu', email: null, overResult: false }, on, links);
+  const privacy = Array.from(menu.querySelectorAll<HTMLAnchorElement>('.ct-menu__item')).find((a) => a.textContent === 'Privacy')!;
+  expect(privacy.hasAttribute('target')).toBe(false);
+});
+
+test('signing up from the menu, with no vote waiting: signed-in votes count once the email is verified (14d, 27e)', async () => {
+  const { root, panel, calls } = setup();
+  await openResult(root, panel);
+  root.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!.click();
+  await click(root, 'Sign in');
+  await click(root, 'Use email');
+  await click(root, 'Create an account');
+  await click(root, 'Agree and continue');
+  expect(sheetTitle(root)).toBe('Create an account');
+  root.querySelector<HTMLInputElement>('#email')!.value = 'sample.reader@example.com';
+  root.querySelector<HTMLInputElement>('#password')!.value = 'samplepassword';
+  root.querySelector('dialog form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await settle();
+  expect(sheetTitle(root)).toBe('Verify your email');
+  expect(root.querySelector('dialog .ct-sheet__meta')?.textContent).toBe('Signed-in votes count once your email is verified.');
+  expect(calls).toEqual([]);
 });
 
 test('a closed Google window shows 14e2 and sends nothing', async () => {

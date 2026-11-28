@@ -1,0 +1,72 @@
+<!doctype html>
+<!-- Page 21c Home, checking. Check pressed on 21: the progress bar where the box was, about 1 second in, until the result page opens. Responsive: check at 1280 and 390 px. Sample data; see README.md. -->
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CrowdTrust: Home, checking</title>
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../components.css">
+    <script src="../../js/ct.js" defer></script>
+  </head>
+  <body class="ct ct-web">
+    <header class="ct-site">
+      <a class="ct-lockup" href="21-home.html" aria-label="CrowdTrust home"><svg viewBox="0 0 128 128" width="28" height="28" aria-hidden="true" focusable="false"><rect width="128" height="128" rx="28" fill="#f2b705" /><g transform="translate(16 12) scale(3)"><g fill="#15181c"><rect x="2.5" y="20.5" width="27" height="2.8" rx="1.4" /><rect x="2.95" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="9.20" y="18" width="1.1" height="2" rx=".55" /><rect x="15.45" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="27.95" y="18" width="1.1" height="2" rx=".55" /><path d="M16.3 7.5h10.4a1.2 1.2 0 0 1 1 1.8l-5.2 9.4a1.2 1.2 0 0 1-2.1 0l-5.2-9.4a1.2 1.2 0 0 1 1.1-1.8z" /></g></g></svg><span class="ct-lockup__word" aria-hidden="true">CrowdTrust</span></a>
+      <nav class="ct-site__nav" aria-label="Main">
+        <a href="23-how-it-works.html">How it works</a>
+        <a href="27-sign-in.html">Sign in</a>
+      </nav>
+    </header>
+    <main>
+      <section class="ct-hero">
+        <div class="ct-hero__inner">
+          <h1 class="ct-hero__title">Check a post before you share it.</h1>
+          <p class="ct-hero__lead">Paste a link to a post on X, or the text of any post. CrowdTrust weighs the evidence and shows where it balances, from 0 to 100.</p>
+          <div class="ct-hero__card ct-hero__card--checking">
+            <div class="ct-hero__kept" aria-hidden="true" inert><label class="ct-sr" for="paste">Paste a link to a post, or the text itself</label><textarea class="ct-paste__box" id="paste" name="paste" placeholder="Paste a link to a post, or the text itself" enterkeyhint="go" aria-describedby="paste-note paste-keys"></textarea><p class="ct-paste__note" id="paste-note"><span>Paste public posts only.</span> <span>Pasted text is stored with its result.</span></p><p class="ct-sr" id="paste-keys">Press Enter to check. Shift and Enter starts a new line.</p><button class="ct-button ct-button--primary" type="submit">Check</button></div>
+            <section class="ct-group ct-message" aria-labelledby="checking-title">
+              <h2 class="ct-message__title" id="checking-title">Checking this post…</h2>
+              <div class="ct-progress" role="progressbar" aria-labelledby="checking-title" aria-describedby="checking-hint" aria-valuemin="0" aria-valuemax="100" aria-valuenow="10" data-ct-elapsed="1000" data-ct-typical="10000" data-ct-cancel="checking-cancel"><span class="ct-progress__fill" style="width: 10%"></span></div>
+              <p class="ct-progress__hint" id="checking-hint" role="status"></p>
+              <button class="ct-button ct-progress__cancel" id="checking-cancel" type="button" hidden>Cancel</button>
+            </section>
+          </div>
+        </div>
+      </section>
+      <section class="ct-section" aria-labelledby="example-title">
+        <div class="ct-section__inner">
+          <h2 class="ct-section__title" id="example-title">Example result</h2>
+          <div class="ct-example">
+            <div class="ct-post ct-post--plain ct-post--full">
+              <div class="ct-post__top"><span class="ct-post__who"><span class="ct-post__handle">@sample_city_news</span><time class="ct-post__date" datetime="2026-10-12">12 Oct 2026</time></span></div>
+              <p class="ct-post__text">From next month all city buses will be free on weekends, the council confirmed today.</p>
+            </div>
+            <div class="ct-example__result">
+              <section class="ct-group ct-verdict" aria-labelledby="verdict-title">
+                <h3 class="ct-sr" id="verdict-title">Trust Index 51 out of 100: Uncertain</h3>
+                <div aria-hidden="true">
+                  <p class="ct-label">Trust Index</p>
+                  <p class="ct-verdict__row"><span class="ct-verdict__score"><span class="ct-verdict__num">51</span><span class="ct-verdict__max">/100</span></span><span class="ct-verdict__band"><svg class="ct-icon ct-tone-uncertain" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M325.5 -434.5H634.5Q653.7 -434.5 666.8 -447.7Q680 -460.8 680 -480Q680 -499.2 666.8 -512.3Q653.7 -525.5 634.5 -525.5H325.5Q306.3 -525.5 293.2 -512.3Q280 -499.2 280 -480Q280 -460.8 293.2 -447.7Q306.3 -434.5 325.5 -434.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg>Uncertain</span></p>
+                </div>
+                <p class="ct-verdict__line">The evidence doesn’t point clearly either way yet.</p>
+                <div class="ct-strip" data-ct-glide="view" data-ct-score="51" style="--ct-score: 51" aria-hidden="true">
+                  <svg class="ct-strip__marker" viewBox="0 0 12 10" aria-hidden="true" focusable="false"><path d="M1.2.4h9.6a.9.9 0 0 1 .78 1.35L6.78 9.1a.9.9 0 0 1-1.56 0L.42 1.75A.9.9 0 0 1 1.2.4z" /></svg>
+                  <div class="ct-strip__zones">
+                    <span class="ct-strip__zone ct-strip__zone--fake">Fake</span>
+                    <span class="ct-strip__zone ct-strip__zone--uncertain is-current">Uncertain</span>
+                    <span class="ct-strip__zone ct-strip__zone--real">Real</span>
+                  </div>
+                </div>
+              </section>
+              <button class="ct-button" type="button">Try this example</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="ct-footer">
+      <a href="30-privacy.html">Privacy</a>
+      <a href="#">Get the Chrome extension</a>
+    </footer>
+  </body>
+</html>

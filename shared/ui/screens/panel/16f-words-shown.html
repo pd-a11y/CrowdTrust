@@ -1,0 +1,71 @@
+<!doctype html>
+<!-- State 16f Words shown. The words that mattered, on 16d: two groups, each an ordered list, largest first, with a bar for each word’s relative weight. Sample data throughout; see README.md. -->
+<html lang="en-GB" class="ct-preview">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CrowdTrust panel 16f: Words shown</title>
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../components.css">
+    <script src="../../js/ct.js" defer></script>
+  </head>
+  <body class="ct">
+    <div class="ct-panel">
+      <header class="ct-appbar"><a class="ct-iconbutton" href="#" aria-label="Back"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M326.2 -434.5 512.8 -247.8Q526.5 -234.2 526.1 -215.8Q525.7 -197.4 512.1 -183.7Q498.4 -171 480 -170.6Q461.6 -170.3 447.9 -183.9L183.9 -447.9Q177.2 -454.7 174.1 -462.8Q171 -471 171 -480Q171 -489 174.1 -497.2Q177.2 -505.3 183.9 -512.1L448.2 -776.3Q461.1 -789.2 479.7 -789.2Q498.4 -789.2 512.1 -776.3Q525.7 -762.6 525.7 -743.9Q525.7 -725.1 512.1 -711.4L326.2 -525.5H762.6Q781.8 -525.5 795 -512.3Q808.1 -499.2 808.1 -480Q808.1 -460.8 795 -447.7Q781.8 -434.5 762.6 -434.5Z" /></svg><span class="ct-tip ct-tip--start" aria-hidden="true">Back</span></a><h1 class="ct-appbar__title">How this score was built</h1></header>
+      <header class="ct-post" aria-label="Post being checked">
+        <div class="ct-post__top"><span class="ct-post__who"><span class="ct-post__handle">@sample_city_news</span><time class="ct-post__date" datetime="2026-10-12">12 Oct 2026</time></span></div>
+        <p class="ct-post__text">From next month all city buses will be free on weekends, the council confirmed today.</p>
+      </header>
+      <main class="ct-result">
+        <section class="ct-group">
+          <ol class="ct-ledger" aria-label="Every step from 50, in order">
+            <li class="ct-ledger__row ct-ledger__row--sub"><p class="ct-ledger__head"><span>Starting point</span><span class="ct-ledger__value">50</span></p></li>
+            <li class="ct-ledger__row">
+              <p class="ct-ledger__head"><span>Author’s record</span><span class="ct-ledger__value">−6</span></p>
+              <p class="ct-ledger__text">Fact-checkers rated 1 of the author’s posts true and 2 false.</p>
+            </li>
+            <li class="ct-ledger__row">
+              <p class="ct-ledger__head"><span>Post text</span><span class="ct-ledger__value">+4</span></p>
+              <p class="ct-ledger__text">The wording reads slightly more like posts that turned out true.</p>
+              <button class="ct-link ct-words__toggle" type="button" aria-expanded="true" aria-controls="words"><span class="ct-words__ask" hidden>Which words mattered</span><span class="ct-words__hide">Hide words</span></button>
+              <div class="ct-words" id="words">
+                <p class="ct-words__status" role="status"></p>
+                <div class="ct-words__group">
+                  <p class="ct-words__label">Reads more like true posts<span class="ct-sr">, largest first</span></p>
+                  <ol class="ct-words__list">
+                    <li class="ct-word"><span class="ct-word__text">council</span><span class="ct-word__bar" aria-hidden="true"><span class="ct-word__fill" style="width: 100%"></span></span></li>
+                    <li class="ct-word"><span class="ct-word__text">confirmed</span><span class="ct-word__bar" aria-hidden="true"><span class="ct-word__fill" style="width: 76%"></span></span></li>
+                    <li class="ct-word"><span class="ct-word__text">today</span><span class="ct-word__bar" aria-hidden="true"><span class="ct-word__fill" style="width: 44%"></span></span></li>
+                  </ol>
+                </div>
+                <div class="ct-words__group">
+                  <p class="ct-words__label">Reads more like false posts<span class="ct-sr">, largest first</span></p>
+                  <ol class="ct-words__list">
+                    <li class="ct-word"><span class="ct-word__text">all</span><span class="ct-word__bar" aria-hidden="true"><span class="ct-word__fill" style="width: 60%"></span></span></li>
+                    <li class="ct-word"><span class="ct-word__text">free</span><span class="ct-word__bar" aria-hidden="true"><span class="ct-word__fill" style="width: 32%"></span></span></li>
+                  </ol>
+                </div>
+                <p class="ct-words__note">These show direction and relative size only. They don’t add up to the <span class="ct-nowrap">points above.</span></p>
+              </div>
+              <template class="ct-words__asking">
+                <p class="ct-words__status" id="words-status" role="status">Working out which words mattered…</p>
+                <div class="ct-progress" role="progressbar" aria-labelledby="words-status" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="ct-progress__fill"></span></div>
+              </template>
+            </li>
+            <li class="ct-ledger__row ct-ledger__row--sub"><p class="ct-ledger__head"><span>Model score</span><span class="ct-ledger__value">48</span></p></li>
+            <li class="ct-ledger__row">
+              <p class="ct-ledger__head"><span>Voters</span><span class="ct-ledger__value">+3</span></p>
+              <p class="ct-ledger__text">7% weight: 90% Real from about 3 weighted votes.</p>
+            </li>
+            <li class="ct-ledger__row">
+              <p class="ct-ledger__head"><span>Fact-check</span><span class="ct-ledger__value ct-ledger__value--word">none yet</span></p>
+              <p class="ct-ledger__text">Rechecked daily until 11 Nov 2026.</p>
+            </li>
+            <li class="ct-ledger__row ct-ledger__row--total"><p class="ct-ledger__head"><span>Trust Index</span><span class="ct-ledger__value">51</span></p></li>
+            <li class="ct-ledger__row ct-ledger__row--record"><p class="ct-status ct-status--top"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M280 -271.9Q193.7 -271.9 132.8 -332.8Q71.9 -393.7 71.9 -480Q71.9 -566.3 132.8 -627.2Q193.7 -688.1 280 -688.1H390.9Q410.1 -688.1 423.2 -675Q436.4 -661.8 436.4 -642.6Q436.4 -623.5 423.2 -610.3Q410.1 -597.1 390.9 -597.1H280Q231.2 -597.1 197 -563Q162.9 -528.8 162.9 -480Q162.9 -431.2 197 -397Q231.2 -362.9 280 -362.9H390.9Q410.1 -362.9 423.2 -349.7Q436.4 -336.5 436.4 -317.4Q436.4 -298.2 423.2 -285Q410.1 -271.9 390.9 -271.9ZM356.4 -438.1Q338.7 -438.1 326.6 -450.2Q314.5 -462.3 314.5 -480Q314.5 -497.7 326.6 -509.8Q338.7 -521.9 356.4 -521.9H603.6Q621.3 -521.9 633.4 -509.8Q645.5 -497.7 645.5 -480Q645.5 -462.3 633.4 -450.2Q621.3 -438.1 603.6 -438.1ZM569.1 -271.9Q549.9 -271.9 536.8 -285Q523.6 -298.2 523.6 -317.4Q523.6 -336.5 536.8 -349.7Q549.9 -362.9 569.1 -362.9H680Q728.8 -362.9 763 -397Q797.1 -431.2 797.1 -480Q797.1 -528.8 763 -563Q728.8 -597.1 680 -597.1H569.1Q549.9 -597.1 536.8 -610.3Q523.6 -623.5 523.6 -642.6Q523.6 -661.8 536.8 -675Q549.9 -688.1 569.1 -688.1H680Q766.3 -688.1 827.2 -627.2Q888.1 -566.3 888.1 -480Q888.1 -393.7 827.2 -332.8Q766.3 -271.9 680 -271.9Z" /></svg><span><span class="ct-status__key">Recorded on Ethereum on 13 Oct 2026.</span><a class="ct-link ct-status__link ct-status__link--own-line" href="https://sepolia.etherscan.io/tx/0x5a1e0c7d3f2b9e8a4c6d1f0b7e2a9c3d5f8b1e4a7c0d2f6b9e3a8c1d4f7b0e2a" target="_blank" rel="noopener">View record<span class="ct-sr"> on Sepolia Etherscan, opens in a new tab</span></a></span></p></li>
+          </ol>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

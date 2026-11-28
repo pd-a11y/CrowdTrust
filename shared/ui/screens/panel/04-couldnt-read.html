@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- State 04 Couldn’t read the post. A link to a private or deleted post. Sample data throughout; see README.md. -->
+<!-- State 04 Couldn’t read the post. A link to a post that was deleted or can’t be found. Sample data throughout; see README.md. -->
 <html lang="en-GB" class="ct-preview">
   <head>
     <meta charset="utf-8">
@@ -20,11 +20,11 @@
       <main class="ct-result">
         <section class="ct-group ct-message">
           <h2 class="ct-message__title">Couldn’t read this post</h2>
-          <p class="ct-message__body">It may be private or deleted.</p>
+          <p class="ct-message__body">It may have been deleted.</p>
         </section>
         <section class="ct-group">
           <label class="ct-label" for="paste">Paste the text instead</label>
-          <form class="ct-paste" action="#" onsubmit="return false"><textarea class="ct-paste__box" id="paste" name="paste" placeholder="Paste a link to a post, or the text itself">https://x.com/sample_city_news/status/1845123456789012345</textarea><button class="ct-button ct-button--primary ct-button--block" type="submit">Check</button></form>
+          <form class="ct-paste" action="#" onsubmit="return false"><textarea class="ct-paste__box" id="paste" name="paste" placeholder="Paste a link to a post, or the text itself" enterkeyhint="go" aria-describedby="paste-note paste-keys">https://x.com/sample_city_news/status/1845123456789012345</textarea><p class="ct-paste__note" id="paste-note"><span>Paste public posts only.</span> <span>Pasted text is stored with its result.</span></p><p class="ct-sr" id="paste-keys">Press Enter to check. Shift and Enter starts a new line.</p><button class="ct-button ct-button--primary ct-button--block" type="submit">Check</button></form>
         </section>
       </main>
     </div>

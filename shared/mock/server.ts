@@ -2,17 +2,51 @@
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import type { CheckRequest, Result, Vote } from '../src/api/types.ts';
+import type { CheckRequest, History, Result, Vote } from '../src/api/types.ts';
 import * as f from './fixtures.ts';
 
 const port = Number(process.env.MOCK_PORT ?? 4010);
 
-/** `reasons_pending` and `not_searched` play the v1.3 states (09b, 12b); the first two reads of Sample B come back without reasons. */
-type Scenario = 'normal' | 'busy' | 'rate_limited' | 'after_fact_check' | 'reasons_pending' | 'not_searched';
+/**
+ * `GET /__mock/scenario?name=` picks one; each plays a state of the UI package (shared/README.md, `mock/`).
+ * - `normal`: the samples as drawn; `busy` (20), `rate_limited` (20b), `check_failed` (20c), `no_connection` (20d) and
+ *   `unknown_answer` (20e) fail every check; `slow` keeps a check running (06b) until another scenario is picked.
+ * - `after_fact_check` (13, 18), `not_searched` (12b) and `author_removed` (09e, 09f) change Sample B's result;
+ *   `high_weight` (10c) and `rechecks_ended` (12c) change Sample D's.
+ * - Which words mattered (16f to 16h; 22j to 22l): `words_unavailable` answers every post with no word details,
+ *   `words_busy` with 503 and `words_rate_limited` with 429; checks and results are as in `normal`.
+ */
+export const SCENARIOS = [
+  'normal',
+  'busy',
+  'rate_limited',
+  'check_failed',
+  'no_connection',
+  'unknown_answer',
+  'slow',
+  'after_fact_check',
+  'not_searched',
+  'author_removed',
+  'high_weight',
+  'rechecks_ended',
+  'words_unavailable',
+  'words_busy',
+  'words_rate_limited',
+] as const;
+type Scenario = (typeof SCENARIOS)[number];
+
 let scenario: Scenario = 'normal';
-let reads = 0;
 const votes = new Map<string, Vote>();
-const checked = new Set<string>();
+/** Every result the mock has answered a check with, by post ID, so GET /posts/{id} can read it again (pasted texts too). */
+const checked = new Map<string, Result>();
+/** Checks still running in `slow`, by check ID. */
+const running = new Map<string, Result>();
+/** Posts whose word details were worked out since the scenario was picked: later asks read what was saved (B.6). */
+const explained = new Set<string>();
+let checks = 0;
+
+const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+const delay = () => new Promise((r) => setTimeout(r, Number(process.env.MOCK_DELAY_MS ?? 2500)));
 
 export function textPostId(text: string): string {
   const t = text.normalize('NFC').replace(/\u200b|\u200c|\u200d|\ufeff/g, '').split(/\s+/).filter(Boolean).join(' ');
@@ -22,15 +56,21 @@ export function textPostId(text: string): string {
 function sampleB(signedIn: boolean): Result {
   if (scenario === 'after_fact_check') return f.b14();
   if (scenario === 'not_searched') return f.b13NotSearched(signedIn);
-  if (scenario === 'reasons_pending') return reads++ < 2 ? f.b12Pending(signedIn) : f.b12(signedIn);
+  if (scenario === 'author_removed') return f.b12Removed(signedIn);
   return f.b13(signedIn);
+}
+
+function sampleD(): Result {
+  if (scenario === 'high_weight') return f.d14();
+  if (scenario === 'rechecks_ended') return f.d13Nov();
+  return f.d13();
 }
 
 const byId = (signedIn: boolean): Record<string, () => Result> => ({
   [f.ids.b]: () => sampleB(signedIn),
   [f.ids.a]: f.a13,
   [f.ids.c]: f.c13,
-  [f.ids.d]: f.d13,
+  [f.ids.d]: sampleD,
   [f.ids.pasted]: f.pasted13,
 });
 
@@ -43,8 +83,16 @@ function withUser(result: Result, signedIn: boolean): Result {
 }
 
 const UNAVAILABLE_ID = /\/status\/1845567890123456789$/;
+const PRIVATE_ID = /\/status\/1845345678901234567$/;
 
-function lookup(req: CheckRequest, signedIn: boolean): Result | { status: number; code: string; reason?: string } {
+type Failure = { status: number; code: string; reason?: string };
+
+/**
+ * A link to a post the mock knows gives its sample; Sample D's other link, X not responding (04b); the private post's,
+ * private (04c), with its page text discarded; any other post on X, its page text scored as pasted text when the extension
+ * sent it, or deleted (04); any other link, unsupported_link (04d).
+ */
+function lookup(req: CheckRequest, signedIn: boolean): Result | Failure {
   if (req.text !== undefined) {
     const id = textPostId(req.text);
     const base = f.pasted13();
@@ -54,6 +102,7 @@ function lookup(req: CheckRequest, signedIn: boolean): Result | { status: number
   const match = /^https:\/\/(?:mobile\.)?(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/.exec(url);
   if (!match) return { status: 422, code: 'post_unreadable', reason: 'unsupported_link' };
   if (UNAVAILABLE_ID.test(url)) return { status: 422, code: 'post_unreadable', reason: 'unavailable' };
+  if (PRIVATE_ID.test(url)) return { status: 422, code: 'post_unreadable', reason: 'private' };
   const make = byId(signedIn)[`x:${match[1]}`];
   if (make) {
     const result = make();
@@ -67,7 +116,21 @@ function lookup(req: CheckRequest, signedIn: boolean): Result | { status: number
     const base = f.pasted13();
     return { ...base, post: { ...base.post, post_id: `x:${match[1]}`, source: 'x', read_via: 'page_text', url, text: req.page_text } };
   }
-  return { status: 422, code: 'post_unreadable', reason: 'private' };
+  return { status: 422, code: 'post_unreadable', reason: 'deleted' };
+}
+
+/** A post's result now: the sample in this scenario, or what an earlier check of it answered. */
+const stored = (postId: string, signedIn: boolean): Result | null => byId(signedIn)[postId]?.() ?? checked.get(postId) ?? null;
+
+function historyFor(postId: string): History | null {
+  if (postId === f.ids.b) return scenario === 'after_fact_check' ? f.history.b14 : scenario === 'author_removed' ? f.history.b12Removed : f.history.b13;
+  if (postId === f.ids.a) return f.history.a13;
+  if (postId === f.ids.pasted) return f.history.pasted13;
+  const result = checked.get(postId);
+  if (!result?.score) return null;
+  // Any other checked post: its one entry, first checked, on chain, as for the pasted sample (22f).
+  const first = f.history.pasted13.entries[0]!;
+  return { post_id: postId, post_key: f.history.pasted13.post_key, entries: [{ ...first, after: result.score.trust_index, machine: result.machine?.m ?? result.score.trust_index }] };
 }
 
 function send(res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}) {
@@ -87,6 +150,8 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 // Any Bearer token counts as signed in: fake sign-in or a real Firebase token (docs/setup/firebase.md). Nothing is verified here.
 const tokenOf = (req: IncomingMessage) => /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
 
+const PROGRESS = { stage: 'scoring', typical_seconds: 10 } as const;
+
 export const server = createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', req.headers.origin ?? '*');
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
@@ -100,30 +165,64 @@ export const server = createServer(async (req, res) => {
   const postId = /^\/posts\/([^/]+)/.exec(path)?.[1] ?? '';
 
   switch (route) {
-    case 'GET /__mock/scenario':
-      scenario = (url.searchParams.get('name') as Scenario) ?? 'normal';
-      reads = 0;
+    case 'GET /__mock/scenario': {
+      // A name the mock doesn't know plays `normal`; the answer says which scenario is on.
+      const name = url.searchParams.get('name') ?? 'normal';
+      scenario = (SCENARIOS as readonly string[]).includes(name) ? (name as Scenario) : 'normal';
       votes.clear();
+      explained.clear();
       return send(res, 200, { scenario });
+    }
     case 'POST /checks': {
       if (scenario === 'busy') return error(res, 503, 'service_unavailable', { retry_after: 30 });
-      if (scenario === 'rate_limited') return error(res, 429, 'rate_limited', { retry_after: 120 });
+      if (scenario === 'rate_limited') return error(res, 429, 'rate_limited', { retry_after: 60 });
+      // 20d: the request never gets an answer.
+      if (scenario === 'no_connection') return void req.socket.destroy();
       const found = lookup((await readJson(req)) as CheckRequest, signedIn);
       if ('code' in found) return error(res, found.status, found.code, { reason: found.reason ?? null });
+      // 20c: three failed checks of this post under this model version, so the answer stands (system design B.2).
+      if (scenario === 'check_failed') return error(res, 422, 'check_failed');
+      const checkId = `chk_${++checks}`;
+      // 20e: a status this version doesn't know.
+      if (scenario === 'unknown_answer') return send(res, 200, { check_id: checkId, post_id: found.post.post_id, status: 'queued' });
+      if (scenario === 'slow') {
+        running.set(checkId, found);
+        return send(res, 202, { check_id: checkId, post_id: found.post.post_id, status: 'running', progress: PROGRESS });
+      }
       const fromCache = checked.has(found.post.post_id);
-      if (!fromCache) await new Promise((r) => setTimeout(r, Number(process.env.MOCK_DELAY_MS ?? 2500)));
-      checked.add(found.post.post_id);
-      return send(res, 200, { check_id: `chk_${checked.size}`, post_id: found.post.post_id, status: 'done', from_cache: fromCache, result: withUser(found, signedIn) });
+      if (!fromCache) await delay();
+      checked.set(found.post.post_id, found);
+      return send(res, 200, { check_id: checkId, post_id: found.post.post_id, status: 'done', from_cache: fromCache, result: withUser(found, signedIn) });
     }
-    case 'GET /checks/{id}':
-      return error(res, 404, 'not_found');
+    case 'GET /checks/{id}': {
+      const checkId = path.slice('/checks/'.length);
+      const found = running.get(checkId);
+      if (!found) return error(res, 404, 'not_found');
+      if (scenario === 'slow') return send(res, 200, { check_id: checkId, post_id: found.post.post_id, status: 'running', progress: PROGRESS });
+      running.delete(checkId);
+      checked.set(found.post.post_id, found);
+      return send(res, 200, { check_id: checkId, post_id: found.post.post_id, status: 'done', from_cache: false, result: withUser(found, signedIn) });
+    }
     case 'GET /posts/{id}': {
-      const make = byId(signedIn)[postId];
-      return make ? send(res, 200, withUser(make(), signedIn)) : error(res, 404, 'not_found');
+      const result = stored(postId, signedIn);
+      return result ? send(res, 200, withUser(result, signedIn)) : error(res, 404, 'not_found');
     }
     case 'GET /posts/{id}/history': {
-      const h = postId === f.ids.b ? (scenario === 'after_fact_check' ? f.history.b14 : f.history.b13) : postId === f.ids.a ? f.history.a13 : postId === f.ids.pasted ? f.history.pasted13 : null;
+      const h = historyFor(postId);
       return h ? send(res, 200, h) : error(res, 404, 'not_found');
+    }
+    case 'GET /posts/{id}/explanation': {
+      // Which words mattered, ahead of contract v1.4 (system design B.6): no sign-in. The words of the text that
+      // was scored, with that score's model version and the text's SHA-256; a text outside the samples has none.
+      if (scenario === 'words_busy') return error(res, 503, 'service_unavailable', { retry_after: 2 });
+      if (scenario === 'words_rate_limited') return error(res, 429, 'rate_limited', { retry_after: 60 });
+      const result = [stored(postId, signedIn), checked.get(postId)].find((r) => r?.score);
+      if (!result?.score) return error(res, 404, 'not_found');
+      const words = scenario === 'words_unavailable' ? null : f.wordsFor(result.post.text);
+      // Worked out on the first ask, which takes as long as a check (16e), then saved; `unavailable` computes nothing.
+      if (words && !explained.has(postId)) await delay();
+      if (words) explained.add(postId);
+      return send(res, 200, { status: words ? 'ready' : 'unavailable', words: words ?? [], model_version: result.score.model_version, text_sha256: sha256(result.post.text) });
     }
     case 'POST /posts/{id}/vote': {
       if (!signedIn) return error(res, 401, 'unauthorized');
@@ -135,7 +234,7 @@ export const server = createServer(async (req, res) => {
     }
     case 'POST /posts/{id}/helpful':
     case 'POST /posts/{id}/report': {
-      if (!byId(signedIn)[postId] && !checked.has(postId)) return error(res, 404, 'not_found');
+      if (!stored(postId, signedIn)) return error(res, 404, 'not_found');
       const body = (await readJson(req)) as Record<string, unknown> | undefined;
       const valid = route.endsWith('/helpful') ? typeof body?.helpful === 'boolean' : ['fact_check', 'link', 'other'].includes(String(body?.problem));
       return valid ? send(res, 204) : error(res, 400, 'invalid_request');

@@ -1,69 +1,57 @@
+// 21 Home: the box, its messages and the check, which runs here (21b, 21c), and the example, which plays its check once.
+// Sign in's dialogs open over it (27 to 27g).
 import { config } from '@shared/config';
-import { MAX_TEXT, toRequest } from '@shared/model/input';
-import { ALERTS } from '@shared/panel/view';
-import { h } from '@shared/ui/h';
-import { draftOf, verdict } from '@shared/ui/parts';
-import { icon } from '@shared/ui/icons';
-import { api, PENDING, startSite } from '../site';
-import { HOME_ERROR, webPostHeader, type HomeMessage } from '../view';
+import { drawable } from '@shared/model/known';
+import { Example } from '../example';
+import { Hero } from '../hero';
+import { api, openResult, PENDING, startSite } from '../site';
+import { HOME_ERROR, type HomeMessage } from '../view';
 
 startSite('home');
 
-const box = document.querySelector<HTMLTextAreaElement>('#paste')!;
-const form = document.querySelector<HTMLFormElement>('form.ct-hero__card')!;
+const take = (key: string) => {
+  const value = sessionStorage.getItem(key);
+  sessionStorage.removeItem(key);
+  return value;
+};
 
-/** 21b, and 01b and 01c on the website: the input stays in the field, with the message under it. */
-function showError({ key, rest }: HomeMessage) {
-  clearError();
-  box.setAttribute('aria-invalid', 'true');
-  box.setAttribute('aria-describedby', 'paste-error');
-  box.after(h('p', { class: 'ct-alert', id: 'paste-error', role: 'alert' }, icon('info-fill'), h('span', null, h('span', { class: 'ct-status__key' }, key), ` ${rest}`)));
-}
+// The page opens at 21, or at a later moment: sent back from the result page with a message for the box (21b), or from
+// 22b's Check this post with a link to check (21c). The example is drawn at rest at a later moment.
+const error = take(HOME_ERROR);
+const pending = take(PENDING);
+const example = new Example(document.querySelector('.ct-example')!, error !== null || pending !== null);
+const hero = new Hero({
+  form: document.querySelector<HTMLFormElement>('form.ct-hero__card')!,
+  api,
+  onResult: openResult,
+  onLeave: () => example.rest(),
+});
 
-/** Editing the box clears the message about it. */
-function clearError() {
-  box.removeAttribute('aria-invalid');
-  box.removeAttribute('aria-describedby');
-  document.getElementById('paste-error')?.remove();
-}
+// A dialog over the page (27 to 27g) is a later moment too: the example is at rest under it.
+new MutationObserver((records) => {
+  if (records.some((r) => Array.from(r.addedNodes).some((n) => n instanceof HTMLDialogElement))) example.rest();
+}).observe(document.body, { childList: true });
 
-const error = sessionStorage.getItem(HOME_ERROR);
 if (error) {
-  sessionStorage.removeItem(HOME_ERROR);
-  const { text, key, rest } = JSON.parse(error) as { text: string; key?: string; rest?: string };
-  box.value = text;
-  if (key) showError({ key, rest: rest ?? '' });
+  const { text, key, rest, invalid } = JSON.parse(error) as { text?: string } & Partial<HomeMessage>;
+  hero.box.value = text ?? '';
+  if (key) hero.show({ key, rest: rest ?? '', invalid: invalid ?? true });
+} else if (pending) {
+  hero.box.value = pending;
+  hero.submit();
 }
 
-box.addEventListener('input', clearError);
-// Ctrl+Enter (Cmd+Enter on a Mac) checks from inside the box; Enter alone keeps adding lines to pasted text.
-box.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
-  e.preventDefault();
-  form.requestSubmit();
+// Back from the result page, a page kept in the browser's cache would still be checking: it shows the box, with its text.
+addEventListener('pageshow', (e) => {
+  if (e.persisted && hero.checking) hero.cancel();
 });
 
-form.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const request = toRequest(box.value);
-  if (!request) return showError(ALERTS.empty);
-  if (request.text && request.text.length > MAX_TEXT) return showError(ALERTS.too_long);
-  sessionStorage.setItem(PENDING, box.value.trim());
-  location.assign('result.html');
-});
-
-/** The example is a live post, hidden when it can't be read. */
-async function example() {
+/** The example is a live post: Sample B's result, which Try this example opens; hidden when it can't be read or drawn. */
+async function loadExample() {
   if (!config.examplePostId) return;
   const result = await api.getPost(config.examplePostId).catch(() => null);
-  const example = document.querySelector('.ct-example');
-  if (!result?.score || !example) return;
-  example.append(
-    webPostHeader(draftOf(result.post), false),
-    h('div', { class: 'ct-example__result' }, verdict(result, null, 'h3'), h('button', { class: 'ct-button', type: 'button', onclick: () => location.assign(`result.html?post=${encodeURIComponent(result.post.post_id)}`) }, 'Try this example')),
-  );
-  example.closest('section')?.removeAttribute('hidden');
-  window.CT.glide(example.querySelector('.ct-strip'));
+  if (!result?.score || !drawable(result)) return;
+  example.show(result, () => openResult(result));
 }
 
-void example();
+void loadExample();

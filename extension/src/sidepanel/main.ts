@@ -23,6 +23,12 @@ const auth: AuthPort =
 const api = createApi({ baseUrl: config.apiBaseUrl, token: () => auth.token() });
 const web = (path: string) => new URL(path, config.webBaseUrl).href;
 
+/**
+ * The website's pages that the panel and its sheets link to: How it works, How your vote is weighted, and the privacy
+ * policy (30), which the Menu (25), the privacy notice (14b) and the account page (19) open. Each opens in a new tab.
+ */
+const links = { howItWorks: web('how-it-works.html'), weighting: web('how-it-works.html#evidence'), privacy: web('privacy.html') };
+
 const consent = {
   get: async () => (await chrome.storage.local.get('privacyAgreed')).privacyAgreed === true,
   set: () => chrome.storage.local.set({ privacyAgreed: true }),
@@ -37,7 +43,7 @@ const feedback = apiFeedback(api, {
 let flow: VoteFlow | null = null;
 const panel = new Panel(document.body, {
   api,
-  links: { howItWorks: web('how-it-works.html'), weighting: web('how-it-works.html#evidence'), privacy: web('how-it-works.html#data') },
+  links,
   feedback,
   onVote: (result, vote) => void flow?.start(result, vote),
   onMenu: () => flow?.menu(),
@@ -49,6 +55,8 @@ const panel = new Panel(document.body, {
     clearData: () => clearDeviceData(),
   },
   lastSeen: chromeLastSeen(),
+  // The panel hands over every http(s) link clicked in it or in its sheets (the website's pages, Read the fact-check,
+  // View record on Sepolia Etherscan), so each opens in a tab of its own.
   openExternal: (url) => void chrome.tabs.create({ url }),
   onResult: (result) => {
     if (tabId === null) return;
@@ -57,7 +65,7 @@ const panel = new Panel(document.body, {
   },
 });
 
-flow = new VoteFlow({ panel, api, auth, consent, feedback, links: { howItWorks: web('how-it-works.html'), privacy: web('how-it-works.html#data') } });
+flow = new VoteFlow({ panel, api, auth, consent, feedback, links: { howItWorks: links.howItWorks, privacy: links.privacy, privacyOpens: 'new_tab' } });
 
 function inputFor(post: PagePost): CheckInput {
   return {

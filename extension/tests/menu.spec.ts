@@ -1,4 +1,4 @@
-import { expect, tabIdOf, test } from './fixtures';
+import { expect, newTabLink, tabIdOf, test, WEB } from './fixtures';
 
 test('over a result the Menu starts with Check another post and ends with Report a problem (FR-CL-8)', async ({ worker, xTab, openPanel }) => {
   const tabId = await tabIdOf(worker, xTab.url());
@@ -7,6 +7,9 @@ test('over a result the Menu starts with Check another post and ends with Report
   await panel.getByRole('button', { name: 'Menu' }).click();
   const menu = panel.getByRole('dialog', { name: 'Menu' });
   await expect(menu.getByRole('link')).toHaveText(['Check another post', 'Sign in', 'How it works, opens in a new tab', 'Privacy, opens in a new tab', 'Report a problem']);
+  // The two new-tab rows go to the website: How it works (23) and, since Pass 7.7, the privacy policy (30).
+  await expect(newTabLink(menu, 'How it works')).toHaveAttribute('href', `${WEB}/how-it-works.html`);
+  await expect(newTabLink(menu, 'Privacy')).toHaveAttribute('href', `${WEB}/privacy.html`);
   await menu.getByRole('link', { name: 'Report a problem' }).click();
   const report = panel.getByRole('dialog', { name: 'Report a problem' });
   await expect(report).toBeVisible();

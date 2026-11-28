@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
-import { axe, matchesReference, overflowX, settled } from './helpers';
+import { axe, home, matchesReference, overflowX, screenUrl, settled, tabOrder } from './helpers';
 
 const USER = JSON.stringify({ uid: 'sample-email', email: 'sample.reader@example.com', emailVerified: true, provider: 'password' });
+const EMAIL = 'sample.reader@example.com';
 const SIZES = [
   { width: 1280, height: 800 },
   { width: 390, height: 844 },
@@ -14,15 +15,60 @@ async function signIn(page: Page) {
 
 const loaded = (page: Page) => page.waitForFunction(() => document.documentElement.dataset.loaded === 'true');
 
-const flows: Record<string, { reference: string; dialog?: boolean; run: (page: Page) => Promise<void> }> = {
+/** The home, then Sign in in its header (27). */
+async function signInDialog(page: Page) {
+  await page.goto('/');
+  await expect(page.locator('.ct-example .ct-verdict')).toBeVisible();
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  await expect(page.getByRole('dialog', { name: 'Sign in' })).toBeVisible();
+}
+
+/** 27 → Use email (27b) → Create an account: the privacy notice comes first, on a first sign-up (27c). */
+async function privacyNotice(page: Page) {
+  await signInDialog(page);
+  await page.getByRole('button', { name: 'Use email' }).click();
+  await page.getByRole('link', { name: 'Create an account' }).click();
+  await expect(page.getByRole('dialog', { name: 'Before you sign up' })).toBeVisible();
+}
+
+/** 27c → Agree and continue: Create an account (27d), filled in as drawn. */
+async function signUp(page: Page) {
+  await privacyNotice(page);
+  await page.getByRole('button', { name: 'Agree and continue' }).click();
+  await expect(page.getByRole('dialog', { name: 'Create an account' })).toBeVisible();
+  await page.locator('#email').fill(EMAIL);
+  await page.locator('#password').fill('samplepassword');
+  await page.locator('#password').blur();
+}
+
+/** 27b → Forgot password?: Reset your password (27f), filled in as drawn. */
+async function reset(page: Page) {
+  await signInDialog(page);
+  await page.getByRole('button', { name: 'Use email' }).click();
+  await page.getByRole('link', { name: 'Forgot password?' }).click();
+  await expect(page.getByRole('dialog', { name: 'Reset your password' })).toBeVisible();
+  await page.locator('#email').fill(EMAIL);
+  await page.locator('#email').blur();
+}
+
+/** 29 draws the clause about a waiting vote, which the website can't know; the page leaves it out. */
+const withoutVote = (ref: Page) =>
+  ref.evaluate(() => {
+    const line = document.querySelector('.ct-article > p:not([class])')!;
+    line.textContent = line.textContent!.replace(': your vote for Real will count', '');
+  });
+
+const flows: Record<string, { reference: string; dialog?: boolean; fix?: (ref: Page) => Promise<unknown>; run: (page: Page) => Promise<void> }> = {
   '21b': {
     reference: 'web/21b-home-couldnt-read.html',
     run: async (page) => {
-      await page.goto('/');
+      await home(page);
       await page.getByRole('textbox', { name: 'Paste a link to a post, or the text itself' }).fill('https://x.com/sample_city_news/status/1845123456789012345');
       await page.getByRole('button', { name: 'Check' }).click();
       await expect(page.locator('#paste-error')).toBeVisible();
       await expect(page.locator('.ct-example .ct-verdict')).toBeVisible();
+      // Focus is back in the box, which keeps its link; the screen is drawn at rest, with nothing focused.
+      await page.locator('#paste').blur();
     },
   },
   '26': {
@@ -48,24 +94,52 @@ const flows: Record<string, { reference: string; dialog?: boolean; run: (page: P
   '27': {
     reference: 'web/27-sign-in.html',
     dialog: true,
-    run: async (page) => {
-      await page.goto('/');
-      await expect(page.locator('.ct-example .ct-verdict')).toBeVisible();
-      await page.getByRole('link', { name: 'Sign in' }).click();
-      await expect(page.getByRole('dialog', { name: 'Sign in' })).toBeVisible();
-    },
+    run: signInDialog,
   },
   '27b': {
     reference: 'web/27b-sign-in-email.html',
     dialog: true,
     run: async (page) => {
-      await page.goto('/');
-      await expect(page.locator('.ct-example .ct-verdict')).toBeVisible();
-      await page.getByRole('link', { name: 'Sign in' }).click();
+      await signInDialog(page);
       await page.getByRole('button', { name: 'Use email' }).click();
-      await page.locator('#email').fill('sample.reader@example.com');
+      await page.locator('#email').fill(EMAIL);
       await page.locator('#password').fill('samplepassword');
       await page.locator('#password').blur();
+    },
+  },
+  '27c': {
+    reference: 'web/27c-privacy-notice.html',
+    dialog: true,
+    run: privacyNotice,
+  },
+  '27d': {
+    reference: 'web/27d-sign-up-email.html',
+    dialog: true,
+    run: signUp,
+  },
+  '27e': {
+    reference: 'web/27e-verify-email.html',
+    dialog: true,
+    run: async (page) => {
+      await signUp(page);
+      await page.getByRole('button', { name: 'Create account' }).click();
+      await expect(page.getByRole('dialog', { name: 'Verify your email' })).toBeVisible();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    },
+  },
+  '27f': {
+    reference: 'web/27f-reset-password.html',
+    dialog: true,
+    run: reset,
+  },
+  '27g': {
+    reference: 'web/27g-check-email.html',
+    dialog: true,
+    run: async (page) => {
+      await reset(page);
+      await page.getByRole('button', { name: 'Send link' }).click();
+      await expect(page.getByRole('dialog', { name: 'Check your email' })).toBeVisible();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     },
   },
   '28': {
@@ -94,15 +168,30 @@ const flows: Record<string, { reference: string; dialog?: boolean; run: (page: P
       await loaded(page);
     },
   },
+  '29': {
+    reference: 'web/29-email-verified.html',
+    fix: withoutVote,
+    run: async (page) => {
+      await page.goto('/new-password.html?mode=verifyEmail&oobCode=sample-verify-code');
+      await loaded(page);
+    },
+  },
+  '29b': {
+    reference: 'web/29b-verification-link-expired.html',
+    run: async (page) => {
+      await page.goto('/new-password.html?mode=verifyEmail&oobCode=old-code');
+      await loaded(page);
+    },
+  },
 };
 
-for (const [name, { reference, dialog, run }] of Object.entries(flows)) {
+for (const [name, { reference, dialog, fix, run }] of Object.entries(flows)) {
   for (const size of SIZES) {
     test(`${name} looks like its screen at ${size.width} px`, async ({ page }, info) => {
       await page.setViewportSize(size);
       await run(page);
       await settled(page);
-      await matchesReference(page, null, reference, `${name}-${size.width}`, info, !dialog);
+      await matchesReference(page, null, reference, `${name}-${size.width}`, info, !dialog, fix);
     });
   }
 
@@ -115,14 +204,53 @@ for (const [name, { reference, dialog, run }] of Object.entries(flows)) {
   });
 }
 
-test('Forgot password on the website sends the link (27b → 14g → 14h)', async ({ page }) => {
-  await page.goto('/');
+test('26 keeps the screen’s focus order', async ({ page }) => {
+  await page.goto(screenUrl('web/26-account.html'));
+  const expected = await tabOrder(page);
+  await signIn(page);
+  await page.goto('/account.html');
+  await loaded(page);
+  await settled(page);
+  expect(await tabOrder(page)).toEqual(expected);
+});
+
+test('Forgot password on the website sends the link (27b → 27f → 27g)', async ({ page }) => {
+  await home(page);
   await page.getByRole('link', { name: 'Sign in' }).click();
   await page.getByRole('button', { name: 'Use email' }).click();
   await page.getByRole('link', { name: 'Forgot password?' }).click();
-  await page.locator('#email').fill('sample.reader@example.com');
+  await page.locator('#email').fill(EMAIL);
   await page.getByRole('button', { name: 'Send link' }).click();
-  await expect(page.getByRole('dialog', { name: 'Check your email' })).toContainText('sample.reader@example.com');
+  await expect(page.getByRole('dialog', { name: 'Check your email' })).toContainText(EMAIL);
+});
+
+test('27c: Read the privacy policy opens it in the same tab', async ({ page }) => {
+  await privacyNotice(page);
+  await page.getByRole('link', { name: 'Read the privacy policy' }).click();
+  await expect(page).toHaveURL(/\/privacy\.html$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Privacy' })).toBeVisible();
+});
+
+test('27e: with no vote waiting, the line says signed-in votes count once the email is verified', async ({ page }) => {
+  await signUp(page);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByRole('dialog', { name: 'Verify your email' })).toContainText('Signed-in votes count once your email is verified.');
+});
+
+test('a dialog over the home closes on Escape and gives focus back to Sign in', async ({ page }) => {
+  await signInDialog(page);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeFocused();
+});
+
+test('29 names the email, and leaves out the vote it can’t know', async ({ page }) => {
+  await page.goto('/new-password.html?mode=verifyEmail&oobCode=sample-verify-code');
+  await loaded(page);
+  await expect(page.locator('.ct-article__lead')).toHaveText(`${EMAIL} is verified.`);
+  await expect(page.locator('main')).toContainText('Open the side panel and choose I’ve verified it. You can close this tab.');
+  await expect(page.getByRole('button')).toHaveCount(0);
+  await expect(page.locator('main .ct-button')).toHaveCount(0);
 });
 
 test('28c: Get a new link opens Reset your password', async ({ page }) => {

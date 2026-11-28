@@ -1,5 +1,6 @@
 // Copy rules from the UI package README (Sample data: Rules the samples follow).
-import type { Band, Crowd, HistoryEntry } from '../api/types';
+import type { Band, Crowd, Score } from '../api/types';
+import { isBand, lookup } from './known';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -30,16 +31,12 @@ export const bandLine: Record<Band, string> = {
   real: 'The evidence points to the claim being true.',
 };
 
-/** The words for a score without a fact-check, as in "Without the fact-check, it would be 51 (Evenly balanced)." */
-export function leaning(score: number): string {
-  if (score <= 14) return 'Very likely false';
-  if (score <= 29) return 'Likely false';
-  if (score <= 44) return 'Leans false';
-  if (score <= 55) return 'Evenly balanced';
-  if (score <= 69) return 'Leans true';
-  if (score <= 84) return 'Likely true';
-  return 'Very likely true';
-}
+/**
+ * The score without its fact-check takes its band word (Pass 7.8: one set of words): "21 (Fake)." in "Without the
+ * fact-check, it would be 21 (Fake)." A missing or unknown `blended_band` is left out: "21." (README, 20d and 20e).
+ */
+export const withoutFactCheck = (score: Pick<Score, 'blended_index' | 'blended_band'>): string =>
+  isBand(score.blended_band) ? `${score.blended_index} (${bandWord[score.blended_band]}).` : `${score.blended_index}.`;
 
 /** The muted note under the band's definition while no one has voted (FR-MS-3), rounded to the nearest 10. */
 export function calibrationNote(score: number): string {
@@ -66,15 +63,14 @@ export function votersSentence(crowd: Crowd): string | null {
   return `${percent(crowd.weight)} weight: ${side} from about ${Math.round(crowd.n_eff)} weighted votes.`;
 }
 
-export const causeLabel: Record<HistoryEntry['cause'], string> = {
-  first_check: 'First checked',
-  votes: 'Voters',
-  fact_check: 'Fact-check published',
-};
+/** Before you vote, Voters gives its level: "low weight", "medium weight" or "high weight"; null for a level this version doesn't know. */
+export const weightLevel = (crowd: Crowd): string | null => lookup({ low: 'low weight', medium: 'medium weight', high: 'high weight' }, crowd.weight_level);
 
-/** Cause in the 13 change line. */
-export const changeCause: Record<HistoryEntry['cause'], string> = {
-  first_check: 'first checked',
-  votes: 'votes',
-  fact_check: 'fact-check published',
-};
+/**
+ * A cause in Score history (18). `correction` (system design B.8) has no words in the design yet, so it is left out like
+ * any cause this version doesn't know, and the entry reads without it.
+ */
+export const causeLabel = (cause: string): string | null => lookup({ first_check: 'First checked', votes: 'Voters', fact_check: 'Fact-check published' }, cause);
+
+/** The cause in 13's line, "Changed from 51 on 14 Oct 2026: fact-check published." (the handover copy: fact-check published, or voters). */
+export const changeCause = (cause: string): string | null => lookup({ first_check: 'first checked', votes: 'voters', fact_check: 'fact-check published' }, cause);

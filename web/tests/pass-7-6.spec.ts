@@ -1,17 +1,17 @@
 // Pass 7.6: the states the documents describe, the helpful question, Report a problem and the tooltips.
 import { expect, test, type Page } from '@playwright/test';
 import { texts } from '../../shared/mock/fixtures';
-import { axe, matchesReference, overflowX, settled } from './helpers';
+import { axe, home, matchesReference, overflowX, settled } from './helpers';
 
 async function pasteBuses(page: Page) {
-  await page.goto('/');
+  await home(page);
   await page.getByRole('textbox', { name: 'Paste a link to a post, or the text itself' }).fill(texts.buses);
   await page.getByRole('button', { name: 'Check' }).click();
   await expect(page.locator('#verdict-title')).toHaveText('Trust Index 54 out of 100: Uncertain');
 }
 
 test('an empty box says what to paste, and editing clears the message (01b on the website)', async ({ page }) => {
-  await page.goto('/');
+  await home(page);
   await page.getByRole('button', { name: 'Check' }).click();
   await expect(page.locator('#paste-error')).toHaveText('Nothing to check yet. Paste a link to a post, or the text itself.');
   await expect(page.locator('#paste')).toHaveAttribute('aria-invalid', 'true');
@@ -21,7 +21,7 @@ test('an empty box says what to paste, and editing clears the message (01b on th
 });
 
 test('over 5,000 characters stays in the box with the message under it (01c on the website)', async ({ page }) => {
-  await page.goto('/');
+  await home(page);
   await page.locator('#paste').fill(texts.article);
   await page.getByRole('button', { name: 'Check' }).click();
   await expect(page.locator('#paste-error')).toHaveText('Over 5,000 characters. Paste just the part that makes the claim.');
@@ -38,7 +38,7 @@ for (const width of [1280, 390]) {
   });
 }
 
-test('22b passes axe, fits at 360 px, and Check this post starts a check', async ({ page }, info) => {
+test('22b passes axe, fits at 360 px, and Check this post checks the post on the home', async ({ page }, info) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto('/result.html?post=x%3A1845000000000000099');
   await expect(page.getByRole('heading', { name: 'Not checked yet' })).toBeVisible();
@@ -46,7 +46,8 @@ test('22b passes axe, fits at 360 px, and Check this post starts a check', async
   expect(await overflowX(page)).toBe(0);
   expect(await axe(page, info)).toEqual([]);
   await page.getByRole('link', { name: 'Check this post' }).click();
-  await expect(page.locator('#paste-error')).toHaveText('Couldn’t read this post. It may be private or deleted. Paste the text instead.');
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.locator('#paste-error')).toHaveText('Couldn’t read this post. It may have been deleted. Paste the text instead.');
 });
 
 test('a thumb under the explanation goes to the API and stays pressed on the next visit (FR-CL-7)', async ({ page }) => {
@@ -115,9 +116,12 @@ test('the Menu moves through its rows with the arrow keys, Home and End', async 
   await expect(menu.getByRole('link', { name: 'Check another post' })).toBeFocused();
 });
 
-test('Ctrl+Enter in the paste box checks', async ({ page }) => {
-  await page.goto('/');
+test('Enter in the paste box checks, once (Pass 7.8: js/ct.js submits the form)', async ({ page }) => {
+  await home(page);
   await page.locator('#paste').fill(texts.buses);
-  await page.keyboard.press('Control+Enter');
+  const checks: string[] = [];
+  page.on('request', (r) => r.method() === 'POST' && r.url().endsWith('/checks') && checks.push(r.url()));
+  await page.locator('#paste').press('Enter');
   await expect(page.locator('#verdict-title')).toHaveText('Trust Index 54 out of 100: Uncertain');
+  expect(checks).toHaveLength(1);
 });

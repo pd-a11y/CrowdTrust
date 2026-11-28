@@ -45,13 +45,36 @@ test('a failed check throws its error', async () => {
 });
 
 test.each([
+  ['a status this version doesn’t know', { check_id: 'c', post_id: 'x:1', status: 'queued' }],
+  ['a finished check without its result', { check_id: 'c', post_id: 'x:1', status: 'done' }],
+])('%s is an answer it can’t show (20e)', async (_, body) => {
+  const { f } = fakeFetch([json(200, body)]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f });
+  await expect(api.check({ text: 'x' })).rejects.toMatchObject({ code: 'unknown' });
+});
+
+test('a running check that turns into a status this version doesn’t know stops polling (20e)', async () => {
+  const { f, calls } = fakeFetch([json(202, running), json(200, { ...running, status: 'paused' })]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, pollMs: 1 });
+  await expect(api.check({ text: 'x' })).rejects.toMatchObject({ code: 'unknown' });
+  expect(calls).toHaveLength(2);
+});
+
+test.each([
   [422, { code: 'post_unreadable', message: 'm', reason: 'deleted' }, { code: 'post_unreadable', reason: 'deleted' }],
+  [422, { code: 'check_failed', message: 'm' }, { code: 'check_failed' }],
   [429, { code: 'rate_limited', message: 'm', retry_after: 60 }, { code: 'rate_limited', retryAfter: 60 }],
   [503, { code: 'service_unavailable', message: 'm' }, { code: 'service_unavailable' }],
 ])('maps HTTP %i to its error code', async (status, body, expected) => {
   const { f } = fakeFetch([json(status, body)]);
   const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f });
   await expect(api.check({ text: 'x' })).rejects.toMatchObject({ status, ...expected });
+});
+
+test.each([429, 503])('a %i without an Error object comes from the platform, so it is busy (B.4)', async (status) => {
+  const { f } = fakeFetch([new Response('Rate exceeded.', { status })]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f });
+  await expect(api.check({ text: 'x' })).rejects.toMatchObject({ status, code: 'service_unavailable' });
 });
 
 test('a network failure is `network`', async () => {
@@ -67,6 +90,29 @@ test('Cancel aborts the poll', async () => {
   const pending = api.check({ text: 'x' }, { signal: ctl.signal });
   setTimeout(() => ctl.abort(), 5);
   await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+});
+
+test('the word details need no sign-in, and their errors keep retry_after (B.6, ahead of the contract)', async () => {
+  const answer = { status: 'ready', words: [{ word: 'council', direction: 'real', weight: 1 }], model_version: '4i4o-2026-10', text_sha256: 'a'.repeat(64) };
+  const { f, calls } = fakeFetch([
+    json(200, answer),
+    json(503, { code: 'service_unavailable', message: 'm', retry_after: 2 }),
+    json(429, { code: 'rate_limited', message: 'm', retry_after: 60 }),
+    json(404, { code: 'not_found', message: 'm' }),
+  ]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => 'tok', fetch: f });
+  await expect(api.explanation('x:1')).resolves.toEqual(answer);
+  await expect(api.explanation('x:1')).rejects.toMatchObject({ status: 503, code: 'service_unavailable', retryAfter: 2 });
+  await expect(api.explanation('x:1')).rejects.toMatchObject({ status: 429, code: 'rate_limited', retryAfter: 60 });
+  await expect(api.explanation('x:1')).rejects.toMatchObject({ status: 404, code: 'not_found' });
+  expect(calls.map((c) => [c.method, c.url, c.auth])).toEqual(Array.from({ length: 4 }, () => ['GET', 'https://api.test/posts/x%3A1/explanation', null]));
+});
+
+test('a later ask calls the word details off', async () => {
+  const ctl = new AbortController();
+  ctl.abort();
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: fakeFetch([new TypeError('The operation was aborted.')]).f });
+  await expect(api.explanation('x:1', { signal: ctl.signal })).rejects.toMatchObject({ status: 0, code: 'aborted' });
 });
 
 test('votes and account calls need a token; history never sends one (FR-VT-1, FR-HS-2)', async () => {

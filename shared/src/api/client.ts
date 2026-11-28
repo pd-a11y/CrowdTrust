@@ -1,5 +1,5 @@
 import { ApiError, errorFrom } from './errors';
-import type { Check, CheckRequest, HelpfulRequest, History, NeedsVotesList, PostId, Progress, ReportRequest, Result, User, Vote, VoteList, VoteResult } from './types';
+import type { Check, CheckRequest, Explanation, HelpfulRequest, History, NeedsVotesList, PostId, Progress, ReportRequest, Result, User, Vote, VoteList, VoteResult } from './types';
 
 /** Current Firebase ID token, or null when signed out. */
 export type TokenSource = () => Promise<string | null>;
@@ -46,9 +46,11 @@ export function createApi({ baseUrl, token, fetch: f = globalThis.fetch.bind(glo
 
   const json = async <T>(res: Response) => (await res.json()) as T;
 
+  /** A status this version doesn't know, or a finished check without its result, is an answer it can't show (20e). */
   function done(check: Check): Result {
+    if (check.status === 'done' && check.result) return check.result as Result;
     if (check.status === 'failed') throw new ApiError(200, check.error?.code ?? 'service_unavailable', check.error?.reason ?? null, check.error?.retry_after ?? null);
-    return check.result as Result;
+    throw new ApiError(200, 'unknown');
   }
 
   const wait = (ms: number, signal?: AbortSignal) =>
@@ -70,6 +72,11 @@ export function createApi({ baseUrl, token, fetch: f = globalThis.fetch.bind(glo
     },
     getPost: async (id: PostId) => json<Result>(await request('GET', `/posts/${enc(id)}`, 'optional')),
     getHistory: async (id: PostId) => json<History>(await request('GET', `/posts/${enc(id)}/history`, 'none')),
+    /**
+     * Which words mattered, ahead of the contract (system design B.6): no sign-in; worked out and saved on the
+     * first request. Errors: 404 not_found, 429 rate_limited and 503 service_unavailable, both with retry_after.
+     */
+    explanation: async (id: PostId, { signal }: { signal?: AbortSignal } = {}) => json<Explanation>(await request('GET', `/posts/${enc(id)}/explanation`, 'none', undefined, signal)),
     vote: async (id: PostId, vote: Vote) => json<VoteResult>(await request('POST', `/posts/${enc(id)}/vote`, 'required', { vote })),
     /** FR-CL-7: Was this explanation helpful? Counted per post; it never changes a score. */
     helpful: async (id: PostId, helpful: boolean) => void (await request('POST', `/posts/${enc(id)}/helpful`, 'optional', { helpful } satisfies HelpfulRequest)),

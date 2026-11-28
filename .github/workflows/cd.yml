@@ -113,7 +113,7 @@ jobs:
             --service-account "$RUN_SERVICE_ACCOUNT" \
             --cpu 1 --memory 2Gi --concurrency "$CLOUD_RUN_CONCURRENCY" --timeout "$CLOUD_RUN_TIMEOUT" \
             --min-instances "$CLOUD_RUN_MIN_INSTANCES" --max-instances "$CLOUD_RUN_MAX_INSTANCES" \
-            --no-cpu-throttling --cpu-boost --execution-environment gen2 --port 8080 \
+            --cpu-throttling --cpu-boost --execution-environment gen2 --port 8080 \
             --ingress all --allow-unauthenticated \
             --startup-probe "httpGet.path=/healthz,httpGet.port=8080,initialDelaySeconds=0,periodSeconds=5,failureThreshold=24,timeoutSeconds=5" \
             --env-vars-file "$RUNNER_TEMP/env.yaml" \

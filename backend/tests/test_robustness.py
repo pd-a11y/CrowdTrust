@@ -14,7 +14,15 @@ from fastapi.testclient import TestClient
 
 from backend.auth import Identity
 from backend.main import create_app
-from backend.pipeline import GateResult, MachineResult, Pipeline, ReadPost, Unreadable
+from backend.pipeline import (
+    GateResult,
+    MachineResult,
+    Pipeline,
+    ReadPost,
+    ReasonItem,
+    Unreadable,
+    text_hash,
+)
 from backend.settings import Settings
 from backend.store import MemoryStore, StoreUnavailable
 
@@ -25,14 +33,12 @@ FAST = Settings(
     firebase_project_id="test",
     external_timeout_s=0.05,
     gate_timeout_s=0.03,
-    explain_timeout_s=0.05,
-    explain_fill_timeout_s=0.4,
     check_lease_s=0.2,
     task_lease_s=0.5,
     new_account_days=0,
 )
 HANG = 1.0  # far over every budget above; a test waits for none of it
-SLOW = 0.15  # over the explanation's budget, under its fill
+SLOW = 0.15  # under a budget of 2 s, long enough for other requests to find the check running
 
 
 class Mode:
@@ -83,13 +89,21 @@ class FakeFactChecks(Mode):
 
 
 class FakeMachine(Mode):
-    def score(self, post):
-        return self.act(MachineResult(m=54, c=54, s=None, author=None, website_rating=None))
+    def score(self, post, author):
+        return self.act(
+            MachineResult(
+                m=54,
+                c=54,
+                s=None,
+                website_rating=None,
+                author=author,
+                items=[ReasonItem("content", 4, "Reads like news.")],
+                text_sha256=text_hash(post.text),
+            )
+        )
 
-
-class FakeExplainer(Mode):
-    def explain(self, post, machine):
-        return self.act([{"factor": "content", "effect": 4, "label": "Reads like news."}])
+    def explain_words(self, text, before_batch=None):
+        raise NotImplementedError  # no word details
 
 
 class ManyUsers:
@@ -128,7 +142,6 @@ def make(settings=FAST, store=None, verifier=None, **deps):
         gate=deps.get("gate") or FakeGate(),
         fact_checks=deps.get("fact_checks") or FakeFactChecks(),
         machine=deps.get("machine") or FakeMachine(),
-        explainer=deps.get("explainer") or FakeExplainer(),
     )
     app = create_app(
         settings,
@@ -138,16 +151,6 @@ def make(settings=FAST, store=None, verifier=None, **deps):
         scheduler=FakeScheduler(),
     )
     return TestClient(app, raise_server_exceptions=False), pipeline
-
-
-def wait_until(fn, timeout=2.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = fn()
-        if value:
-            return value
-        time.sleep(0.02)
-    return fn()
 
 
 SCHED = {"Authorization": "Bearer sched-ok"}
@@ -171,9 +174,6 @@ SCHED = {"Authorization": "Bearer sched-ok"}
         ("fact_checks", "error", None, 200, {"searched": False}),
         ("machine", "hang", None, 503, {"code": "service_unavailable"}),
         ("machine", "error", None, 503, {"code": "service_unavailable"}),
-        ("explainer", "slow", None, 200, {"reasons_status": "pending", "then": "ready"}),
-        ("explainer", "hang", None, 200, {"reasons_status": "pending", "then": "unavailable"}),
-        ("explainer", "error", None, 200, {"reasons_status": "unavailable"}),
     ],
 )
 def test_a_failing_dependency_degrades_as_table_4_9_says(
@@ -184,7 +184,6 @@ def test_a_failing_dependency_degrades_as_table_4_9_says(
         "gate": FakeGate(),
         "fact_checks": FakeFactChecks(),
         "machine": FakeMachine(),
-        "explainer": FakeExplainer(),
     }
     fakes[dependency].mode = mode
     client, _ = make(**fakes)
@@ -205,6 +204,11 @@ def test_a_failing_dependency_degrades_as_table_4_9_says(
         return
     result = data["result"]
     assert schema_errors("Result", result) == []
+    # Reasons have no degradation of their own (4.1.5): a scored post always has them.
+    assert result["reasons_status"] == "ready"
+    reasons = result["reasons"]
+    total = reasons["baseline"] + sum(i["effect"] for i in reasons["items"])
+    assert total == result["score"]["blended_index"]
     if "read_via" in expect:
         assert result["post"]["read_via"] == expect["read_via"]
         assert result["machine"]["s"] is None
@@ -215,22 +219,6 @@ def test_a_failing_dependency_degrades_as_table_4_9_says(
         fc = result["fact_check"]
         assert fc["searched"] is False and fc["last_searched_at"] is None
         assert fc["next_recheck_at"] is not None and result["score"]["basis"] == "blended"
-    if "reasons_status" in expect:
-        assert result["reasons_status"] == expect["reasons_status"]
-        assert result["reasons"] is None and result["score"]["trust_index"] == 54
-        if "then" in expect:
-            post_id = data["post_id"]
-            later = wait_until(
-                lambda: (lambda r: r if r["reasons_status"] != "pending" else None)(
-                    client.get(f"/posts/{post_id}").json()
-                )
-            )
-            assert later["reasons_status"] == expect["then"]
-            if expect["then"] == "ready":
-                items = later["reasons"]["items"]
-                assert sum(i["effect"] for i in items) + 50 == later["score"]["blended_index"]
-            else:
-                assert later["reasons"] is None
 
 
 def test_degraded_checks_are_counted_for_the_logs():

@@ -1,6 +1,7 @@
 """The store's contract (system design 4.1.4): the same tests run on MemoryStore and, with
 CROWDTRUST_TEST_STORE=firestore on the emulator, on FirestoreStore."""
 
+import hashlib
 import os
 import uuid
 
@@ -79,6 +80,15 @@ def test_a_post_round_trips_with_its_nested_parts(store):
     record.helpful["helpful"] += 1
     store.put_post(record)
     assert store.get_post("x:1").helpful == {"helpful": 1, "not_helpful": 0}
+
+
+def test_the_hash_of_the_text_scored_and_m_unrounded_are_kept_with_the_post(store):
+    digest = hashlib.sha256(b"Buses are free.").hexdigest()
+    store.put_post(post(text_sha256=digest, m_unrounded=48.3))
+    kept = store.get_post("x:1")
+    assert (kept.text_sha256, kept.m_unrounded) == (digest, 48.3)
+    store.put_post(post("x:2"))
+    assert (store.get_post("x:2").text_sha256, store.get_post("x:2").m_unrounded) == (None, None)
 
 
 def test_one_vote_per_account_per_post_is_the_key(store):

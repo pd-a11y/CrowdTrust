@@ -60,16 +60,10 @@ class Settings:
     crowd_k: int = field(default_factory=lambda: _int("CROWD_K", 40))
 
     # 4.2.3, rule six: every call to a module or an external service has a cap. N for the external
-    # ones
-    # (oEmbed, Fact Check Tools, the model's prediction); the gate and the explanation have their
-    # own.
+    # ones (oEmbed, Fact Check Tools, the model's prediction, which brings its reasons with it);
+    # the gate has its own.
     external_timeout_s: float = field(default_factory=lambda: _float("EXTERNAL_TIMEOUT_S", 2.0))
     gate_timeout_s: float = 0.3
-    # The explanation (SHAP) within the request; past it the score goes out first and the reasons
-    # fill in
-    # in the background, for this long in all, before they are marked unavailable.
-    explain_timeout_s: float = 1.5
-    explain_fill_timeout_s: float = 10.0
 
     # 4.2.2: a running check's lease; after it the registration counts as expired and is taken over.
     check_lease_s: float = field(default_factory=lambda: _float("CHECK_LEASE_S", 60.0))

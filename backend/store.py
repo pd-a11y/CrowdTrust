@@ -36,9 +36,18 @@ class PostRecord:
 
     post: dict
     gate: dict
+    # The contract's Machine object: M, C and S rounded half up (B.9), and the author's record as
+    # the service built it for the score (B.10).
     machine: dict | None = None
-    # The source and content reasons; empty while the explanation is pending or unavailable.
+    # M as the model returned it: the blend starts from it, so that M and the blended index are
+    # each rounded once (B.9). None on a record written before it was kept; machine.m stands in.
+    m_unrounded: float | None = None
+    # The machine's reasons (source and content) in whole points that add up to machine.m minus
+    # 50 (B.9); the crowd's item is added when the result is shown.
     items: list[dict] = field(default_factory=list)
+    # The SHA-256 of the text the model scored, which is post.text (objective O3, 4.1.5): never in
+    # the API; the word-level explanation (B.6) is matched to it.
+    text_sha256: str | None = None
     fact_check: dict | None = None
     score: dict | None = None
     crowd: dict | None = None
@@ -48,6 +57,8 @@ class PostRecord:
     real_votes: int = 0
     fake_votes: int = 0
     history_seq: int = 0
+    # Always ready: the reasons come with the score (4.1.5). Kept because the contract (v1.4)
+    # still carries the field.
     reasons_status: str = "ready"
     # FR-CL-7, FR-CL-8: counts and reports, with no account or IP (NFR-PR-1).
     helpful: dict[str, int] = field(default_factory=lambda: {"helpful": 0, "not_helpful": 0})

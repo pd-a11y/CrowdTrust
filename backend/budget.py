@@ -1,16 +1,11 @@
 """Time budgets (system design, rule six and table 4.9): every call to a module or an external
-service
-has a cap.
+service has a cap.
 
-A step runs in a worker thread. When its budget runs out the caller moves on: the step's result is
-dropped, or kept
-for a background fill (the explanation). A thread cannot be stopped, so a step that hangs keeps a
-worker busy until
-it returns; the pool is sized for that, and a module that honours its own deadline never gets this
-far.
+A step runs in a worker thread. When its budget runs out the caller moves on and the step's result
+is dropped. A thread cannot be stopped, so a step that hangs keeps a worker busy until it returns;
+the pool is sized for that, and a module that honours its own deadline never gets this far.
 """
 
-import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -53,7 +48,3 @@ class Budgets:
 
     def run(self, step: str, fn: Callable[[], T], seconds: float) -> T:
         return self.wait(step, self.submit(fn), seconds)
-
-    def later(self, fn: Callable[[], None]) -> None:
-        """Work after the response was sent (the explanation's fill), on a daemon thread."""
-        threading.Thread(target=fn, name="fill", daemon=True).start()

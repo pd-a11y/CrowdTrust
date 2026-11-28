@@ -5,9 +5,9 @@ to end on the real client (4.3, the audit's acceptance test on a test chain)."""
 
 import pytest
 
-from backend.audit import EMPTY_ROOT
-from backend.chain import ChainError, Record
-from backend.verify import check_days, check_history, passed
+from backend.adapters.chain import ChainError, Record
+from backend.pipeline.audit import EMPTY_ROOT
+from backend.pipeline.verify import check_days, check_history, passed
 
 from .test_chain import DAY_1, DAY_2, Clock, run, two_days
 
@@ -22,7 +22,7 @@ def chain():
     from eth_account import Account
     from web3 import EthereumTesterProvider, Web3
 
-    from backend.ethereum import EthereumChain, load_artifact
+    from backend.adapters.ethereum import EthereumChain, load_artifact
 
     w3 = Web3(EthereumTesterProvider())
     funder = w3.eth.accounts[0]

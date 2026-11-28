@@ -1,4 +1,4 @@
-from backend.ids import text_post_id, x_post_id
+from backend.service.post_id import text_post_id, x_post_id
 
 
 def test_x_links_in_any_form_give_one_id():

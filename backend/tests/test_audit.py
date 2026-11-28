@@ -8,7 +8,7 @@ import json
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from backend.audit import (
+from backend.pipeline.audit import (
     EMPTY_ROOT,
     ZERO,
     MerkleLog,

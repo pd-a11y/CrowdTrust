@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
-from backend.pipeline import Pipeline
+from backend.pipeline.pipeline import Pipeline
 from backend.settings import Settings
 
 from .conftest import ReadingStub, auth, make_store

@@ -1,0 +1,122 @@
+"""Scoring (figure 4.4, «stateless»): the score composed from the blend and the fact-check, the
+reasons, and the crowd as a viewer sees it (FR-VT-5, B.9). Plain data in and out: no store."""
+
+import pytest
+
+from backend.adapters.store import VoteRecord
+from backend.service.identity import Identity
+from backend.service.scoring import Scoring
+
+VERIFIED = Identity("alice", "alice@example.com", True, True)
+UNVERIFIED = Identity("carol", "carol@example.com", False, False)
+OWN = VoteRecord("x:1", "alice", "real", 0.5, "2026-11-07T10:00:00Z")
+APPLIES = {"applies": True, "mapped_score": 10}
+CROWD = {
+    "weight_level": "low",
+    "low_weight_reason": "few_votes",
+    "weight": 0.0123,
+    "real_share": 100.0,
+    "n_eff": 0.5,
+    "real_votes": 1,
+    "fake_votes": 0,
+    "effect": 1,
+    "label": "Most weighted votes say Real.",
+}
+HIDDEN = ("weight", "real_share", "n_eff", "real_votes", "fake_votes")
+
+
+def blend(trust_index):
+    return {"trust_index": trust_index}
+
+
+# ------------------------------------------------------------------ compose
+
+
+def test_a_fact_check_that_applies_sets_the_trust_index():
+    score = Scoring.compose(APPLIES, blend(68.4))
+    assert score == {
+        "trust_index": 10,
+        "band": "fake",
+        "basis": "fact_check",
+        "blended_index": 68,
+    }
+
+
+@pytest.mark.parametrize(
+    "fact_check",
+    [None, {}, {"applies": False, "mapped_score": 10}, {"applies": True, "mapped_score": None}],
+    ids=["none", "empty", "does_not_apply", "no_mapped_score"],
+)
+def test_without_a_fact_check_that_applies_the_blended_index_counts(fact_check):
+    score = Scoring.compose(fact_check, blend(51.2))
+    assert score == {
+        "trust_index": 51,
+        "band": "uncertain",
+        "basis": "blended",
+        "blended_index": 51,
+    }
+
+
+@pytest.mark.parametrize(
+    "trust_index, blended",
+    [(48.5, 49), (69.5, 70), (29.5, 30), (-3.2, 0), (100.4, 100), (100.5, 100)],
+)
+def test_the_blended_index_is_rounded_half_up_and_kept_within_0_and_100(trust_index, blended):
+    assert Scoring.compose(None, blend(trust_index))["blended_index"] == blended
+
+
+@pytest.mark.parametrize(
+    "trust_index, band",
+    [(29.4, "fake"), (29.5, "uncertain"), (69.4, "uncertain"), (69.5, "real")],
+)
+def test_the_band_is_the_whole_numbers(trust_index, band):
+    # 29.5 rounds to 30, which is uncertain; 69.5 to 70, which is real.
+    assert Scoring.compose(None, blend(trust_index))["band"] == band
+
+
+# ------------------------------------------------------------------ reasons
+
+
+def test_the_crowds_item_is_added_only_when_shown():
+    items = [{"factor": "content", "effect": 18, "label": "Reads like news."}]
+    hidden = Scoring.reasons(items, CROWD, shown=False)
+    shown = Scoring.reasons(items, CROWD, shown=True)
+    assert hidden == {"baseline": 50, "items": items}
+    assert shown == {
+        "baseline": 50,
+        "items": [*items, {"factor": "crowd", "effect": 1, "label": CROWD["label"]}],
+    }
+    assert items == [{"factor": "content", "effect": 18, "label": "Reads like news."}]
+
+
+# ------------------------------------------------------------------ crowd_view
+
+
+@pytest.mark.parametrize(
+    "closed, own, viewer, reason",
+    [
+        (False, None, None, "signed_out"),
+        (True, None, None, "signed_out"),
+        (True, None, VERIFIED, "verdict_published"),
+        (True, OWN, VERIFIED, "verdict_published"),
+        (False, OWN, VERIFIED, "already_voted"),
+        (False, None, UNVERIFIED, "email_not_verified"),
+        (False, None, VERIFIED, None),
+    ],
+)
+def test_every_reason_a_viewer_cannot_vote(closed, own, viewer, reason):
+    view = Scoring.crowd_view(CROWD, closed, own, viewer)
+    assert view["cannot_vote_reason"] == reason
+    assert view["can_vote"] is (reason is None)
+    assert view["user_vote"] == (own.choice if own else None)
+
+
+def test_the_numbers_stay_hidden_before_a_vote_and_show_after_one_or_a_verdict():
+    before = Scoring.crowd_view(CROWD, False, None, VERIFIED)
+    assert all(before[key] is None for key in HIDDEN)
+    assert (before["weight_level"], before["low_weight_reason"]) == ("low", "few_votes")
+    for view in (
+        Scoring.crowd_view(CROWD, False, OWN, VERIFIED),
+        Scoring.crowd_view(CROWD, True, None, None),
+    ):
+        assert {key: view[key] for key in HIDDEN} == {key: CROWD[key] for key in HIDDEN}

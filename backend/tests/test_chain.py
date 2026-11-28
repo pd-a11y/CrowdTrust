@@ -7,7 +7,10 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
-from backend.audit import (
+from backend.adapters.chain import FakeChain
+from backend.adapters.memory_store import MemoryStore
+from backend.main import create_app
+from backend.pipeline.audit import (
     ZERO,
     audit_fields,
     consistency_proof,
@@ -16,12 +19,9 @@ from backend.audit import (
     merkle_root,
     verify_consistency,
 )
-from backend.chain import FakeChain
-from backend.main import create_app
-from backend.pipeline import Pipeline
+from backend.pipeline.pipeline import Pipeline
+from backend.pipeline.verify import check_days, check_history, passed
 from backend.settings import Settings
-from backend.store import MemoryStore
-from backend.verify import check_days, check_history, passed
 
 from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store
 from .test_robustness import FOUND_FALSE, FakeFactChecks

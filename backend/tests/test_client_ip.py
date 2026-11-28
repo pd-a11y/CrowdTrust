@@ -3,7 +3,7 @@ the caller wrote (FR-VT-4, system design 4.3.3)."""
 
 from dataclasses import dataclass, field
 
-from backend.main import client_ip
+from backend.api.rate_limiter import client_ip
 
 
 @dataclass

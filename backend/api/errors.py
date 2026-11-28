@@ -1,0 +1,79 @@
+"""The Error model (figure 4.1, API layer): every failure is answered with the Error schema and a
+status, never 500 (FR-HS-9). The service raises codes; only this module knows their statuses."""
+
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
+
+from .. import logs
+from ..adapters.store import StoreUnavailable
+from ..metrics import Metrics
+from ..service.errors import ServiceError
+from ..settings import Settings
+
+log = logging.getLogger(logs.LOGGER)
+
+STATUS = {
+    "invalid_request": 400,
+    "unauthorized": 401,
+    "email_not_verified": 403,
+    "not_found": 404,
+    "already_voted": 409,
+    "voting_closed": 409,
+    "already_running": 409,
+    "post_unreadable": 422,
+    "rate_limited": 429,
+    "service_unavailable": 503,
+}
+
+
+def error_response(error: ServiceError) -> JSONResponse:
+    headers = {"Retry-After": str(error.retry_after)} if error.retry_after else None
+    return JSONResponse(error.body(), status_code=STATUS[error.code], headers=headers)
+
+
+def install(app: FastAPI, metrics: Metrics, settings: Settings) -> None:
+    """Registers the handlers that turn every exception into the Error schema."""
+
+    @app.exception_handler(ServiceError)
+    async def service_error(_: Request, error: ServiceError):
+        return error_response(error)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_: Request, error: RequestValidationError):
+        return error_response(ServiceError("invalid_request", "The request is malformed."))
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_: Request, error: HTTPException):
+        if error.status_code == 404:
+            return error_response(ServiceError("not_found", "No such path."))
+        return JSONResponse({"detail": error.detail}, status_code=error.status_code)
+
+    # Table 4.9: the store is the one dependency that never degrades; it answers 503 and the client
+    # retries.
+    @app.exception_handler(StoreUnavailable)
+    async def store_unavailable(_: Request, error: StoreUnavailable):
+        metrics.event("store_unavailable")
+        return error_response(
+            ServiceError(
+                "service_unavailable",
+                "The store did not answer.",
+                retry_after=settings.store_retry_after_s,
+            )
+        )
+
+    # FR-HS-9: anything a module throws becomes 503, never 500, and the process goes on.
+    @app.exception_handler(Exception)
+    async def anything_else(_: Request, error: Exception):
+        log.exception("unhandled error")
+        metrics.event("unhandled_error", kind=type(error).__name__)
+        return error_response(
+            ServiceError(
+                "service_unavailable",
+                "Something went wrong.",
+                retry_after=settings.service_retry_after_s,
+            )
+        )

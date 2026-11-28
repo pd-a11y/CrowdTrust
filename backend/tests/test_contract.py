@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from fastapi.routing import APIRoute
 
 from backend.main import create_app
-from backend.service import day_of
+from backend.times import day_of
 
 from .conftest import SPEC, FakeVerifier, auth, schema_errors
 

@@ -1,8 +1,13 @@
-"""In-memory sliding-window limits (FR-VT-4), per instance."""
+"""In-memory sliding-window limits (FR-VT-4), per instance, and the address they count.
+
+Figure 4.1: the API layer limits, before the service is called.
+"""
 
 import threading
 import time
 from collections import defaultdict, deque
+
+from fastapi import Request
 
 
 class RateLimiter:
@@ -22,3 +27,13 @@ class RateLimiter:
                 return max(1, int(hits[0] + window - now) + 1)
             hits.append(now)
             return None
+
+
+def client_ip(request: Request) -> str:
+    """The address the rate limits count (FR-VT-4): the last entry of X-Forwarded-For, which
+    Cloud Run appends after whatever the caller sent, so a forged header changes nothing (4.3.3);
+    without the header, the peer."""
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.rsplit(",", 1)[-1].strip()
+    return request.client.host if request.client else ""

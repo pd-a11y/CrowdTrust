@@ -36,7 +36,8 @@ class PostRecord:
 
     post: dict
     gate: dict
-    # The contract's Machine object: M, C and S rounded half up (B.9).
+    # The contract's Machine object: M, C and S rounded half up (B.9), and the author's record as
+    # the service built it for the score (B.10).
     machine: dict | None = None
     # M as the model returned it: the blend starts from it, so that M and the blended index are
     # each rounded once (B.9). None on a record written before it was kept; machine.m stands in.

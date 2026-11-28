@@ -14,6 +14,7 @@ import statistics
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta, timezone
 from fractions import Fraction
 
@@ -38,6 +39,8 @@ from .errors import ApiError
 from .ids import text_post_id, x_post_id
 from .metrics import Metrics
 from .pipeline import (
+    FACTORS,
+    AuthorRecord,
     GateResult,
     MachineResult,
     Pipeline,
@@ -48,8 +51,8 @@ from .pipeline import (
 )
 from .ratelimit import RateLimiter
 from .settings import Settings
+from .store import AuthorRecord as StoredAuthor
 from .store import (
-    AuthorRecord,
     PostRecord,
     Store,
     Transaction,
@@ -89,7 +92,7 @@ def band(score: int) -> str:
 
 
 # B.9: when two reasons' fractional parts are equal, the missing point goes to the earlier factor.
-TIE_ORDER = {"source": 0, "content": 1, "website": 2}
+TIE_ORDER = {factor: rank for rank, factor in enumerate(FACTORS)}
 
 
 def half_up(x: float) -> int:
@@ -458,7 +461,8 @@ class Service:
             "m": half_up(machine.m),
             "c": half_up(machine.c),
             "s": None if machine.s is None else half_up(machine.s),
-            "author": machine.author,
+            # The record the service built and passed in, never the module's copy of it.
+            "author": None if author is None else asdict(author),
             "website_rating": machine.website_rating,
         }
         record.m_unrounded = float(machine.m)
@@ -507,33 +511,43 @@ class Service:
         return record
 
     def _author(self, handle: str | None) -> AuthorRecord | None:
-        """The author's record for the machine score, read by key (B.10), outside a transaction:
-        one of the four reads of a new post's check (4.1.4).
+        """The author's record as the contract has it, for the machine score and the API, from the
+        stored record read by key (B.10) outside a transaction: one of the four reads of a new
+        post's check (4.1.4).
 
-        None for a post without an author (pasted text, page text). An author without a record
-        yet gets one with zero counts, the prior; a removed author (UC-12) gets one with zero
-        counts that says so, so their record never enters the score (NFR-PR-4).
+        None for a post without an author (pasted text, page text). A stored record gives its
+        counts and their reputation (crowd.reputation); an author without one gets the prior, the
+        same formula on zero counts; a removed author (UC-12) gets reputation None and zero counts,
+        so nothing of the record enters the score or the API (NFR-PR-4).
         """
         if not handle:
             return None
         stored = self.store.get_author(handle)
-        if stored is None:
-            return AuthorRecord(handle)
-        if stored.removed:
-            return AuthorRecord(handle, removed=True)
-        return stored
+        if stored is not None and stored.removed:
+            return AuthorRecord(handle, reputation=None, true_count=0, false_count=0)
+        true_count, false_count = (stored.true_count, stored.false_count) if stored else (0, 0)
+        return AuthorRecord(handle, reputation(true_count, false_count), true_count, false_count)
 
     def _machine(
         self, read: ReadPost, author: AuthorRecord | None
     ) -> tuple[MachineResult, list[dict]]:
         """Step 5b: the machine score, and its reasons in whole points (B.9).
 
-        A result that breaks the interface counts as a failed score: the hash of a text other
-        than the post's (objective O3, 4.1.5), or reasons that cannot share M − 50.
+        A result that breaks the interface counts as a failed score, so that nothing is stored
+        that the API could not return: the hash of a text other than the post's (objective O3,
+        4.1.5); a factor the contract cannot carry, a factor twice, or more items than factors;
+        or reasons that cannot share M − 50.
         """
         machine = self.pipeline.machine.score(read, author)
         if machine.text_sha256 != text_hash(read.text):
             raise ValueError("the machine score's text_sha256 is not the post text's")
+        factors = [item.factor for item in machine.items]
+        if (
+            len(factors) > len(FACTORS)
+            or len(set(factors)) < len(factors)
+            or not set(factors) <= set(FACTORS)
+        ):
+            raise ValueError(f"reasons with the factors {factors}: at most one each of {FACTORS}")
         return machine, machine_points(half_up(machine.m), machine.items)
 
     # ------------------------------------------------------------------ scoring
@@ -1027,7 +1041,7 @@ class Service:
         if handle:
 
             def author(tx: Transaction):
-                current = tx.get_author(handle) or AuthorRecord(handle)
+                current = tx.get_author(handle) or StoredAuthor(handle)
                 true_count, false_count = update_author(
                     current.true_count, current.false_count, verdict
                 )

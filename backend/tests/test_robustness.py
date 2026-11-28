@@ -96,11 +96,14 @@ class FakeMachine(Mode):
                 c=54,
                 s=None,
                 website_rating=None,
-                author=None,
+                author=author,
                 items=[ReasonItem("content", 4, "Reads like news.")],
                 text_sha256=text_hash(post.text),
             )
         )
+
+    def explain_words(self, text, before_batch=None):
+        raise NotImplementedError  # no word details
 
 
 class ManyUsers:

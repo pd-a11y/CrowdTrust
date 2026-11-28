@@ -2,38 +2,47 @@
 its reasons are rounded, the hash of the text it scored, and the stub's word-level explanation."""
 
 import hashlib
+import inspect
+from dataclasses import asdict
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
 from backend.pipeline import (
+    AuthorRecord,
     MachineResult,
+    MachineScorer,
     Pipeline,
     ReadPost,
     ReasonItem,
     StubMachine,
-    WordExplainer,
     text_hash,
 )
 from backend.service import half_up, machine_points
 from backend.settings import Settings
-from backend.store import AuthorRecord
+from backend.store import AuthorRecord as StoredAuthor
 
 from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store, schema_errors
 from .test_robustness import FOUND_FALSE, FakeFactChecks
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
+BUSES_ID = "x:1845000000000000000"
 BUSES_TEXT = "From next month all city buses will be free on weekends."  # what ReadingStub reads
+UNREADABLE = "https://x.com/sample_city_news/status/999"  # private to ReadingStub
 PASTED = ReadPost("text", "pasted", None, None, None, "Buses are free.")
+# Stored records: two posts rated true and one false; a removal whose tombstone kept its counts.
+STORED = StoredAuthor("sample_city_news", right=2, wrong=1, true_count=2, false_count=1)
+TOMBSTONE = StoredAuthor("sample_city_news", 3, 1, true_count=3, false_count=1, removed=True)
 
 
 class Scorer:
-    """A machine score with set numbers and no word-level explanation; it keeps the author each
-    call was given."""
+    """A machine score with set numbers that offers no word details; it keeps the author each
+    call was given and hands it back, or `echo` instead."""
 
-    def __init__(self, m=50.0, items=(("content", 0.0),), c=None, s=None, sha256=None):
+    def __init__(self, m=50.0, items=(("content", 0.0),), c=None, s=None, sha256=None, echo=None):
         self.m, self.items, self.c, self.s, self.sha256 = m, items, c, s, sha256
+        self.echo = echo
         self.authors = []
 
     def score(self, post, author):
@@ -43,10 +52,13 @@ class Scorer:
             c=self.m if self.c is None else self.c,
             s=self.s,
             website_rating=None,
-            author=None,
+            author=author if self.echo is None else self.echo,
             items=[ReasonItem(factor, effect, f"The {factor}.") for factor, effect in self.items],
             text_sha256=self.sha256 or text_hash(post.text),
         )
+
+    def explain_words(self, text, before_batch=None):
+        raise NotImplementedError
 
 
 def make(machine, facts=None):
@@ -70,6 +82,10 @@ def points(m, *items):
     return [i["effect"] for i in machine_points(m, [ReasonItem(f, e, "") for f, e in items])]
 
 
+def parameters(function):
+    return [(p.name, p.kind, p.default) for p in inspect.signature(function).parameters.values()]
+
+
 # ------------------------------------------------------------------ the interface and the stub
 
 
@@ -78,6 +94,8 @@ def test_the_stub_scores_50_with_one_content_reason_and_the_hash_of_the_text():
     assert (result.m, result.c, result.s, result.author) == (50, 50, None, None)
     assert [(i.factor, i.effect) for i in result.items] == [("content", 0)]
     assert result.text_sha256 == hashlib.sha256(b"Buses are free.").hexdigest()
+    author = AuthorRecord("sample_city_news", 0.5, 0, 0)
+    assert StubMachine().score(PASTED, author).author == author  # handed back as given
 
 
 def test_the_stubs_explain_words_calls_before_batch_and_finds_no_words():
@@ -100,47 +118,56 @@ def test_an_exception_from_before_batch_stops_the_explanation():
         StubMachine().explain_words("Buses are free.", over_time)
 
 
-def test_explain_words_is_optional():
-    assert isinstance(StubMachine(), WordExplainer)
-    assert not isinstance(Scorer(), WordExplainer)
-    assert make(Scorer()).post("/checks", json={"url": BUSES}).status_code == 200
+def test_a_scorer_without_word_details_is_still_a_machine_scorer():
+    # What a type checker checks of a MachineScorer, at run time: its two methods, with the same
+    # parameters. Scorer offers no word details, so its explain_words raises NotImplementedError.
+    methods = [n for n, v in vars(MachineScorer).items() if callable(v) and not n.startswith("_")]
+    assert methods == ["score", "explain_words"]
+    for scorer in (StubMachine, Scorer):
+        for name in methods:
+            assert parameters(getattr(scorer, name)) == parameters(getattr(MachineScorer, name))
+    machine: MachineScorer = Scorer()
+    with pytest.raises(NotImplementedError):
+        machine.explain_words("Buses are free.")
+    assert make(machine).post("/checks", json={"url": BUSES}).status_code == 200
 
 
 # ------------------------------------------------------------------ the author's record (B.10)
 
 
-def test_the_authors_record_is_read_by_key_and_passed_to_the_score():
+@pytest.mark.parametrize(
+    "stored, body, expected",
+    [
+        # reputation(2, 1) = (2 + 1) / (2 + 1 + 2)
+        (STORED, {"url": BUSES}, AuthorRecord("sample_city_news", 0.6, 2, 1)),
+        # No record yet: the prior, reputation(0, 0).
+        (None, {"url": BUSES}, AuthorRecord("sample_city_news", 0.5, 0, 0)),
+        # UC-12: the score and the API learn that the record was removed, and nothing else.
+        (TOMBSTONE, {"url": BUSES}, AuthorRecord("sample_city_news", None, 0, 0)),
+        (STORED, {"text": "Buses are free from Monday."}, None),
+        (STORED, {"url": UNREADABLE, "page_text": "Text the page shows."}, None),
+    ],
+    ids=["stored", "new", "removed", "pasted", "page_text"],
+)
+def test_the_score_and_the_api_get_the_contracts_author_record(stored, body, expected):
     scorer = Scorer()
     client = make(scorer)
-    record = AuthorRecord("sample_city_news", right=3, wrong=1, true_count=3, false_count=1)
-    client.app.state.service.store.put_author(record)
+    if stored is not None:
+        client.app.state.service.store.put_author(stored)
+    result = client.post("/checks", json=body).json()["result"]
+    assert scorer.authors == [expected]
+    assert result["machine"]["author"] == (None if expected is None else asdict(expected))
+    assert schema_errors("Result", result) == []
+
+
+def test_the_post_keeps_the_record_the_service_built_not_the_modules_copy():
+    # A module that hands back a reputation on a 0 to 100 scale changes nothing the API returns.
+    client = make(Scorer(echo=AuthorRecord("sample_city_news", 60.0, 2, 1)))
+    client.app.state.service.store.put_author(STORED)
     client.post("/checks", json={"url": BUSES})
-    assert scorer.authors == [record]
-
-
-def test_an_author_without_a_record_comes_with_zero_counts():
-    scorer = Scorer()
-    make(scorer).post("/checks", json={"url": BUSES})
-    assert scorer.authors == [AuthorRecord("sample_city_news")]
-
-
-def test_a_removed_authors_counts_never_reach_the_score():
-    # UC-12: the score learns that the record was removed, and nothing else from it.
-    scorer = Scorer()
-    client = make(scorer)
-    tombstone = AuthorRecord("sample_city_news", 3, 1, 3, 1, removed=True)
-    client.app.state.service.store.put_author(tombstone)
-    client.post("/checks", json={"url": BUSES})
-    assert scorer.authors == [AuthorRecord("sample_city_news", removed=True)]
-
-
-def test_pasted_text_and_page_text_have_no_author():
-    scorer = Scorer()
-    client = make(scorer)
-    client.post("/checks", json={"text": "Buses are free from Monday."})
-    unreadable = "https://x.com/sample_city_news/status/999"
-    client.post("/checks", json={"url": unreadable, "page_text": "Text the page shows."})
-    assert scorer.authors == [None, None]
+    shown = client.get(f"/posts/{BUSES_ID}")
+    assert shown.status_code == 200 and schema_errors("Result", shown.json()) == []
+    assert shown.json()["machine"]["author"]["reputation"] == 0.6
 
 
 # ------------------------------------------------------------------ rounding (B.9)
@@ -173,10 +200,6 @@ def test_negative_effects_are_rounded_down_too():
     # -5.6 and -3.7 share 41 - 50: rounded down, -6 and -4, and the missing point goes to the
     # larger fractional part (0.4); rounded one by one they would add up to -10.
     assert points(half_up(40.7), ("source", -5.6), ("content", -3.7)) == [-5, -4]
-
-
-def test_three_factors_share_the_rest_the_same_way():
-    assert points(half_up(52.3), ("source", -2.2), ("website", 1.4), ("content", 3.1)) == [-2, 1, 3]
 
 
 def test_effects_that_cannot_share_m_minus_50_are_refused():
@@ -237,13 +260,30 @@ def test_a_score_of_another_text_fails_the_check_and_stores_nothing():
     response = client.post("/checks", json={"url": BUSES})
     assert response.status_code == 503 and response.json()["code"] == "service_unavailable"
     service = client.app.state.service
-    assert service.store.get_post("x:1845000000000000000") is None
+    assert service.store.get_post(BUSES_ID) is None
     assert service.metrics.snapshot()["check_failed:error"] == 1
 
 
 def test_reasons_that_cannot_add_up_fail_the_check():
     response = make(Scorer(m=54, items=())).post("/checks", json={"url": BUSES})
     assert response.status_code == 503 and response.json()["code"] == "service_unavailable"
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        (("source", 2.0), ("website", 2.0)),  # a factor the contract (v1.4) does not name yet
+        (("content", 2.0), ("content", 2.0)),  # one factor twice
+        (("content", 4.0), ("crowd", 0.0)),  # the crowd's item is the service's
+    ],
+    ids=["website", "repeated", "crowd"],
+)
+def test_reasons_the_contract_cannot_carry_fail_the_check_and_store_nothing(items):
+    # Each set adds up to 54 - 50, so only its factors fail it.
+    client = make(Scorer(m=54, items=items))
+    response = client.post("/checks", json={"url": BUSES})
+    assert response.status_code == 503 and response.json()["code"] == "service_unavailable"
+    assert client.app.state.service.store.get_post(BUSES_ID) is None
 
 
 def test_a_scored_post_always_has_its_reasons():

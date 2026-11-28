@@ -9,16 +9,14 @@ deadline should be shorter than its budget, so that the budget is the backstop, 
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal, Protocol, get_args
 
-from .store import AuthorRecord
-
-# The factors of the machine's reasons (4.1.5): the source and the content, and the website when
-# its rating is included (B.9). The contract's ReasonItem (API v1.4) names source and content, and
-# the crowd, which the service adds; a website item, and the separate item that B.10 adds when the
-# reference input cannot give exactly 50, need a factor in the contract before a module returns
-# them.
-Factor = Literal["source", "content", "website"]
+# The factors of the machine's reasons that the contract's ReasonItem (API v1.4) can carry: the
+# source and the content (4.1.5); the crowd's item is the service's. The website, once its rating is
+# included (B.9), and the separate item that B.10 adds when the reference input cannot give exactly
+# 50 come with the contract change that names their factors.
+Factor = Literal["source", "content"]
+FACTORS: tuple[Factor, ...] = get_args(Factor)
 
 
 def text_hash(text: str) -> str:
@@ -54,6 +52,22 @@ class GateResult:
 
 
 @dataclass
+class AuthorRecord:
+    """The author's record as the contract has it (AuthorRecord in openapi.yaml), built by the
+    service from the record it reads by key (B.10).
+
+    `reputation` is the Beta reputation of the counts (crowd.reputation), 0 to 1, or None when the
+    author asked for the record to be removed (NFR-PR-4). `true_count` and `false_count` count the
+    author's posts that fact-checks rated true and false (FR-MS-6).
+    """
+
+    handle: str
+    reputation: float | None
+    true_count: int
+    false_count: int
+
+
+@dataclass
 class ReasonItem:
     """One factor's effect on M in points, unrounded: its exact Shapley value in the function that
     combines the factors (4.1.5). `label` is one English sentence.
@@ -71,13 +85,13 @@ class MachineResult:
     `m`, `c` and `s` are 0 to 100 and may be unrounded: the service rounds them half up for the
     record and the API, and splits M's rounding among the items (B.9), so a module never rounds.
     `s` is None for pasted text and for a removed author (see `MachineScorer.score`). `author` is
-    the contract's AuthorRecord (handle, reputation, true_count, false_count), None for pasted
-    text.
+    the record the module was given, returned as given: the post shows the service's own copy, so
+    a module never computes a reputation.
 
-    `items` are the reasons behind M, one per factor the post has (content alone for pasted text),
-    and add up to `m` minus 50 before rounding: the reference input gives exactly 50, or, when it
-    cannot, the difference is an item of its own (B.10). At most four, so that with the crowd's
-    there are at most five (FR-MS-5).
+    `items` are the reasons behind M, at most one for each factor in FACTORS (content alone for
+    pasted text), and add up to `m` minus 50 before rounding, the reference input giving exactly
+    50 (4.1.5). A result with any other factor, or one factor twice, fails the check: the API
+    could not return it.
 
     `text_sha256` is the hex SHA-256 of `post.text` exactly as it was passed in, in UTF-8
     (`text_hash`), before any cleaning or truncation in the module. The service checks it against
@@ -89,7 +103,7 @@ class MachineResult:
     c: float
     s: float | None
     website_rating: float | None
-    author: dict | None
+    author: AuthorRecord | None
     items: list[ReasonItem]
     text_sha256: str
 
@@ -132,11 +146,12 @@ class FactChecks(Protocol):
 
 
 class MachineScorer(Protocol):
-    """F5, ml/: the calibrated machine score and its factor-level reasons, in one step (4.1.5).
+    """F5, ml/: the calibrated machine score with its factor-level reasons, in one step (4.1.5),
+    and beside it the word-level explanation of a post's text (B.11).
 
-    Budget: N seconds; a miss fails the check (a score cannot be missing). The reasons come with
-    the score, so they have no failure of their own. The word-level explanation is the optional
-    `explain_words` of WordExplainer, below.
+    Budget of `score`: N seconds; a miss fails the check (a score cannot be missing). The reasons
+    come with the score, so they have no failure of their own. `explain_words` is never called
+    during a check.
     """
 
     def score(self, post: ReadPost, author: AuthorRecord | None) -> MachineResult:
@@ -144,35 +159,29 @@ class MachineScorer(Protocol):
 
         Plain data in and out: no database or network access, and an exception on failure.
 
-        The service reads the author's record by key and passes it in (B.10). `author` is None
-        when the post has no author: pasted text, and an X post read from its page text. An
-        author without a record yet comes with zero counts, the prior, which is the source
-        factor's reference value. `true_count` and `false_count` count the author's posts that
-        fact-checks rated true and false (FR-MS-6); `right` and `wrong` repeat them.
+        The service reads the author's record by key and passes it in as the contract's
+        AuthorRecord, reputation included (B.10). `author` is None when the post has no author:
+        pasted text, and an X post read from its page text. An author without a record yet comes
+        with zero counts and the prior's reputation, 0.5, which is the source factor's reference
+        value.
 
-        A removed author (`removed`, UC-12) comes with zero counts and is not scored (NFR-PR-4):
-        the module scores the post with the author at the reference value, as it scores pasted
-        text, and returns `s` None, `author` with `reputation` None and zero counts, and a source
-        item of 0 whose label says the record was removed at the author's request (state 09e).
+        A removed author (UC-12) comes with `reputation` None and zero counts, and is not scored
+        (NFR-PR-4): the module scores the post with the author at the reference value, as it
+        scores pasted text, and returns `s` None and a source item of 0 whose label says the
+        record was removed at the author's request (state 09e).
         """
         ...
-
-
-@runtime_checkable
-class WordExplainer(MachineScorer, Protocol):
-    """A MachineScorer with the optional `explain_words` (B.11, B.12): which words of a post's
-    text moved its content score, for `GET /posts/{post_id}/explanation` (B.6).
-
-    The method is optional, so it has a Protocol of its own: a scorer without it is still a
-    MachineScorer, and the service asks `isinstance(machine, WordExplainer)` before it offers a
-    word-level explanation. A module without one needs no stub, and "not offered" never looks
-    like a failure.
-    """
 
     def explain_words(
         self, text: str, before_batch: Callable[[], None] | None = None
     ) -> WordExplanation:
-        """The words of `text` that moved its content score most.
+        """The words of `text` that moved its content score most, for
+        `GET /posts/{post_id}/explanation` (B.6).
+
+        Word details are an optional feature beyond the requirements (4.1.5, B.11): a module that
+        offers none raises NotImplementedError. Once the route exists, the service answers that
+        with status `unavailable` and writes nothing; any other exception is a failure, which the
+        route answers with 503 and retry_after (B.6).
 
         The same rules as `score`: plain data in and out, no database or network access, and an
         exception on failure. `text` is the stored text that was scored (at most 5,000
@@ -220,7 +229,7 @@ class StubMachine:
             c=50,
             s=None,
             website_rating=None,
-            author=None,
+            author=author,
             items=[ReasonItem("content", 0, "The content model is not connected yet.")],
             text_sha256=text_hash(post.text),
         )

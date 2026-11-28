@@ -1,0 +1,227 @@
+"""«module» Routes (figure 4.4): CrowdTrust API v1 (docs/api/openapi.yaml) over the service, with
+CORS, the Error model, the caller's identity and the rate limits (figure 4.1, API layer).
+
+The routes come in two sets, the public ones and the internal ones the scheduler calls (4.1.3).
+"""
+
+import json
+import logging
+import time
+import uuid
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Path, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+
+from .. import logs
+from ..pipeline.interfaces import CheckRequest
+from ..service.errors import ServiceError
+from ..service.identity import Identity
+from ..service.service import Service
+from ..settings import Settings
+from . import errors, models
+from .errors import error_response
+from .rate_limiter import RateLimiter, client_ip
+from .verifier import InvalidToken, SchedulerVerifier, Verifier
+
+log = logging.getLogger(logs.LOGGER)
+
+
+def create_api(
+    service: Service,
+    verifier: Verifier,
+    scheduler: SchedulerVerifier,
+    settings: Settings,
+) -> FastAPI:
+    app = FastAPI(title="CrowdTrust API", version="1.4.0")
+    app.state.service = service
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.allowed_origins,
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+        expose_headers=["Location", "Retry-After"],
+    )
+
+    errors.install(app, service.metrics, settings)
+
+    @app.middleware("http")
+    async def guard_and_log(request: Request, call_next):
+        """Maintenance mode (4.2.5) in front of the public routes, and one JSON log line per request
+        (4.1.7).
+        """
+        started = time.monotonic()
+        path = request.url.path
+        public = not path.startswith("/internal") and path != "/healthz"
+        if settings.maintenance_mode and public and request.method != "OPTIONS":
+            service.metrics.event("maintenance_503")
+            response = error_response(
+                ServiceError(
+                    "service_unavailable",
+                    "CrowdTrust is in maintenance.",
+                    retry_after=settings.maintenance_retry_after_s,
+                )
+            )
+        else:
+            response = await call_next(request)
+        trace = request.headers.get("X-Cloud-Trace-Context", "").split("/")[0]
+        log.info(
+            json.dumps(
+                {
+                    "request_id": trace or uuid.uuid4().hex[:16],
+                    "method": request.method,
+                    "path": path,
+                    "status": response.status_code,
+                    "ms": round((time.monotonic() - started) * 1000),
+                }
+            )
+        )
+        return response
+
+    # Figure 4.1: the API layer limits (FR-VT-4), before the service is called; one limiter per app.
+    limits = RateLimiter()
+
+    def rate_limit(key: str, count: int, window: float, message: str) -> None:
+        wait = limits.hit(key, count, window)
+        if wait:
+            raise ServiceError("rate_limited", message, retry_after=wait)
+
+    def identity(request: Request) -> Identity | None:
+        header = request.headers.get("Authorization", "")
+        if not header:
+            return None
+        if not header.startswith("Bearer "):
+            raise ServiceError("unauthorized", "Use a Bearer token.")
+        try:
+            return verifier.verify(header.removeprefix("Bearer ").strip())
+        except InvalidToken as error:
+            raise ServiceError("unauthorized", "The ID token is not valid.") from error
+
+    def signed_in(who: Annotated[Identity | None, Depends(identity)]) -> Identity:
+        if who is None:
+            raise ServiceError("unauthorized", "Sign in first.")
+        return who
+
+    def scheduled(request: Request) -> None:
+        """NFR-SC-5: only Cloud Scheduler's OIDC token opens an internal route."""
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            raise ServiceError("unauthorized", "Cloud Scheduler's OIDC token is required.")
+        try:
+            scheduler.verify(header.removeprefix("Bearer ").strip())
+        except InvalidToken as error:
+            raise ServiceError("unauthorized", "The OIDC token is not valid.") from error
+
+    Optional = Annotated[Identity | None, Depends(identity)]
+    Required = Annotated[Identity, Depends(signed_in)]
+    Scheduled = Annotated[None, Depends(scheduled)]
+
+    public_routes(app, service, rate_limit, Optional, Required)
+    internal_routes(app, service, Scheduled)
+    return app
+
+
+def public_routes(app: FastAPI, service: Service, rate_limit, Optional, Required) -> None:
+    """The routes of the public service (4.1.3)."""
+
+    @app.get("/healthz", response_model=models.Health)
+    def healthz():
+        return service.health()
+
+    @app.post("/checks", response_model=models.Check, response_model_exclude_unset=True)
+    def create_check(
+        body: models.CheckRequest, who: Optional, request: Request, response: Response
+    ):
+        rate_limit(f"checks:{client_ip(request)}", 30, 60, "Too many checks.")
+        record = CheckRequest(body.url, body.text, body.page_text, body.override_gate)
+        check = service.check(record, who)
+        response.status_code = 200 if check["status"] == "done" else 202
+        if response.status_code == 202:
+            response.headers["Location"] = f"/checks/{check['check_id']}"
+            response.headers["Retry-After"] = "1"
+        return check
+
+    @app.get("/checks/{check_id}", response_model=models.Check, response_model_exclude_unset=True)
+    def get_check(check_id: str, who: Optional):
+        return service.get_check(check_id)
+
+    @app.get("/posts/{post_id}", response_model=models.Result)
+    def get_post(post_id: str, who: Optional):
+        return service.get_post(post_id, who)
+
+    @app.get("/posts/{post_id}/history", response_model=models.History)
+    def get_history(post_id: str):
+        return service.history(post_id)
+
+    @app.get("/audit/{day}", response_model=models.AuditDay)
+    def audit_day(day: Annotated[str, Path(pattern=r"^\d{4}-\d{2}-\d{2}$")]):
+        return service.audit_day(day)
+
+    @app.post("/posts/{post_id}/vote", response_model=models.VoteResult)
+    def vote(post_id: str, body: models.VoteRequest, who: Required):
+        for key, count, window in (
+            (f"votes:min:{who.uid}", 10, 60),
+            (f"votes:day:{who.uid}", 100, 86400),
+        ):
+            rate_limit(key, count, window, "Too many votes.")
+        return service.vote(post_id, body.vote, who)
+
+    @app.post("/posts/{post_id}/helpful", status_code=204)
+    def rate_explanation(
+        post_id: str, body: models.HelpfulRequest, who: Optional, request: Request
+    ):
+        rate_limit(f"helpful:{client_ip(request)}", 30, 60, "Too many answers.")
+        service.rate_explanation(post_id, body.helpful)
+        return Response(status_code=204)
+
+    @app.post("/posts/{post_id}/report", status_code=204)
+    def report_problem(post_id: str, body: models.ReportRequest, who: Optional, request: Request):
+        rate_limit(f"reports:{client_ip(request)}", 10, 60, "Too many reports.")
+        service.report_problem(post_id, body.problem, body.details)
+        return Response(status_code=204)
+
+    @app.get("/me", response_model=models.User)
+    def get_me(who: Required):
+        return service.me(who)
+
+    @app.delete("/me", status_code=204)
+    def delete_me(who: Required):
+        service.delete_me(who)
+        return Response(status_code=204)
+
+    @app.get("/me/votes", response_model=models.VoteList)
+    def my_votes(who: Required):
+        return service.my_votes(who)
+
+    @app.get("/needs-votes", response_model=models.NeedsVotesList)
+    def needs_votes(who: Required, limit: Annotated[int, Query(ge=1, le=50)] = 20):
+        return service.needs_votes(limit)
+
+
+def internal_routes(app: FastAPI, service: Service, Scheduled) -> None:
+    """The routes Cloud Scheduler calls (UC-09, UC-10), behind its OIDC token (NFR-SC-5)."""
+
+    @app.post(
+        "/internal/recheck", response_model=models.RunSummary, response_model_exclude_unset=True
+    )
+    def run_recheck(_: Scheduled):
+        return service.recheck()
+
+    @app.post(
+        "/internal/chain/batch",
+        response_model=models.RunSummary,
+        response_model_exclude_unset=True,
+    )
+    def run_chain_batch(_: Scheduled):
+        return service.chain_batch()
+
+    @app.post(
+        "/internal/chain/daily",
+        response_model=models.RunSummary,
+        response_model_exclude_unset=True,
+    )
+    def run_chain_daily(
+        _: Scheduled, day: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None
+    ):
+        return service.chain_daily(day)

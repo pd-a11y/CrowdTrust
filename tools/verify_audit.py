@@ -22,8 +22,14 @@ from datetime import UTC, datetime, timedelta, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from backend.ids import x_post_id  # noqa: E402
-from backend.verify import Finding, check_days, check_history, collect_days, passed  # noqa: E402
+from backend.pipeline.verify import (  # noqa: E402
+    Finding,
+    check_days,
+    check_history,
+    collect_days,
+    passed,
+)
+from backend.service.post_id import x_post_id  # noqa: E402
 
 MALAYSIA = timezone(timedelta(hours=8))
 
@@ -66,7 +72,7 @@ def run(args, fetch=None, reader=None) -> int:
     """
     fetch = fetch or api_fetcher(args.api)
     if reader is None:
-        from backend.ethereum import EthereumChain
+        from backend.adapters.ethereum import EthereumChain
 
         reader = EthereumChain(args.rpc, 0, args.contract, None, args.timeout)
     post_id = post_id_of(args.post)

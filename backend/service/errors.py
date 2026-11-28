@@ -1,10 +1,10 @@
-"""Errors returned as the Error schema."""
+"""Errors returned as the Error schema. The service knows no HTTP: it raises a code, and only the
+API layer (api/errors.py) maps the code to a status."""
 
 
-class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str, reason=None, retry_after=None):
+class ServiceError(Exception):
+    def __init__(self, code: str, message: str, reason=None, retry_after=None):
         super().__init__(message)
-        self.status = status
         self.code = code
         self.message = message
         self.reason = reason

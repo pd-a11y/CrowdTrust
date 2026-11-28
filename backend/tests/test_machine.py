@@ -8,20 +8,20 @@ from dataclasses import asdict
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.adapters.store import AuthorRecord as StoredAuthor
 from backend.main import create_app
-from backend.pipeline import (
+from backend.pipeline.interfaces import (
     AuthorRecord,
     MachineResult,
     MachineScorer,
-    Pipeline,
     ReadPost,
     ReasonItem,
-    StubMachine,
     text_hash,
 )
-from backend.service import half_up, machine_points
+from backend.pipeline.pipeline import Pipeline
+from backend.pipeline.stubs import StubMachine
+from backend.service.scoring import half_up, machine_points
 from backend.settings import Settings
-from backend.store import AuthorRecord as StoredAuthor
 
 from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store, schema_errors
 from .test_robustness import FOUND_FALSE, FakeFactChecks

@@ -2,11 +2,11 @@
 
 FastAPI, serving the paths of `docs/api/openapi.yaml`. The contract comes first: a test fails if a route is added, removed or renamed without the spec, and every response in the tests is validated against its schema.
 
-This is the skeleton of milestone 007 in the system design (chapter 4): the service's communication and degradation are complete before the real modules arrive, so the system can be measured on its own. Data lives in Firestore (4.1.4), or in memory for development and tests. The audit trail (4.1.8) is in place: every entry is hashed and chained, each day is anchored with a Merkle root, and the chain jobs run against a chain seam, with `ethereum.py` and the `CrowdTrustAudit` contract (`chain/`, `docs/chain/`) behind it. The service ships as a container (`Dockerfile`) that CD deploys to Cloud Run on every merge to main, with the database's rules and indexes, the website and the extension package (4.1.9, `docs/setup/deployment.md`); the three scheduler jobs are created once by `infra/04-scheduler.sh`.
+This is the skeleton of milestone 007 in the system design (chapter 4): the service's communication and degradation are complete before the real modules arrive, so the system can be measured on its own. Data lives in Firestore (4.1.4), or in memory for development and tests. The audit trail (4.1.8) is in place: every entry is hashed and chained, each day is anchored with a Merkle root, and the chain jobs run against a chain seam, with `adapters/ethereum.py` and the `CrowdTrustAudit` contract (`chain/`, `docs/chain/`) behind it. The service ships as a container (`Dockerfile`) that CD deploys to Cloud Run on every merge to main, with the database's rules and indexes, the website and the extension package (4.1.9, `docs/setup/deployment.md`); the three scheduler jobs are created once by `infra/04-scheduler.sh`.
 
 ## What runs
 
-- Public API: checks, posts, history, votes, feedback, account and needs votes. `store.py` defines the store's interface; `MemoryStore` (development, tests) and `firestore_store.FirestoreStore` (hosted) implement it, and the same tests run on both.
+- Public API: checks, posts, history, votes, feedback, account and needs votes. `adapters/store.py` defines the store's interface; `adapters/memory_store.MemoryStore` (development, tests) and `adapters/firestore_store.FirestoreStore` (hosted) implement it, and the same tests run on both.
 - Every history entry has a canonical form and a hash chained to the previous one (4.1.8, table 4.7). `GET /posts/{id}/history` returns the fields to recompute them and the post's pseudonym `post_key`; `GET /audit/{day}` returns the leaves a day added to the Merkle log and the day's root (FR-HS-6, FR-HS-7).
 - Every vote and account call verifies a Firebase ID token (FR-VT-1, NFR-SC-1). No key file: only `FIREBASE_PROJECT_ID` is needed. The three internal routes take only Cloud Scheduler's OIDC token (NFR-SC-5).
 - The crowd's numbers are hidden on the server until the user votes or voting closes (FR-VT-5).
@@ -19,7 +19,7 @@ This is the skeleton of milestone 007 in the system design (chapter 4): the serv
 
 ## Seams, budgets and degradation (4.2.3)
 
-The steps of a check are protocols in `pipeline.py`, each with a stub that a module replaces by passing its class to `Pipeline(...)` in `main.create_app`. The service calls every step under a time budget from `settings.py`; a step that runs over it is treated as failed, and the check degrades as table 4.9 of the system design says. The degradation is expressed in the API (v1.3), never hidden.
+The steps of a check are protocols in `pipeline/interfaces.py`, each with a stub (`pipeline/stubs.py`) that a module replaces by passing its class to `Pipeline(...)` in `main.create_app`. The pipeline (`pipeline/pipeline.py`) calls every step under a time budget from `settings.py`; a step that runs over it is treated as failed, and the check degrades as table 4.9 of the system design says. The degradation is expressed in the API (v1.3), never hidden.
 
 | Step | Seam | Budget | When it fails | The client sees |
 |---|---|---|---|---|
@@ -58,8 +58,8 @@ The stubs: every link is unreadable (so the extension's `page_text` is used), ev
 - A history entry's canonical form is the twelve fields of table 4.7 (`v`, `post_key`, `seq`, `cause`, `before`, `after`, `machine`, `real_votes`, `fake_votes`, `at` as whole UTC seconds, `day`, `prev_hash`) as RFC 8785 JSON; `entry_hash` is its SHA-256. `prev_hash` is the previous entry's hash, 64 zeros for the first, so a post's entries form a chain. `post_key = HMAC-SHA256(AUDIT_HMAC_KEY, post_id ‖ k_post)`: without the post's `k_post`, or once the key is destroyed, no record can be tied to a post (NFR-PR-7).
 - First scores and verdicts close as they are written. The day's votes accumulate on one open entry (FR-HS-2), which closes with its hash when the daily task runs or when a later entry supersedes it; a closed entry never changes (I4), and a vote that arrives while the task closes its entry is sent to a new entry by the store's conflict detection.
 - The Merkle log (RFC 6962: leaves `SHA-256(0x00 ‖ entry_hash)`, nodes `SHA-256(0x01 ‖ left ‖ right)`, split at the largest power of two) holds every closed entry, ordered by closing day, then `(post_key, seq)`. A day's anchor keeps the roots of the log's perfect subtrees, so the next day's root is computed from that anchor and the new leaves alone (4.2.4); days the task missed are caught up by the next run.
-- `verify.py` is the outsider's check in four steps (the history, each entry's event, the recomputed hash, the rebuilt log); `tests/test_chain.py` runs it against the fake chain on complete data and on tampered data. `tools/verify_audit.py` runs the same four steps against the API and any Sepolia node, with no key; `docs/chain/README.md` has the contract, the artifact, the measured gas and how to deploy.
-- `audit.py` is pure functions of public standards, tested against RFC 6962's test vectors and as properties with Hypothesis: the incremental root equals the full rebuild for any split into days, and consecutive days satisfy the consistency proof.
+- `pipeline/verify.py` is the outsider's check in four steps (the history, each entry's event, the recomputed hash, the rebuilt log); `tests/test_chain.py` runs it against the fake chain on complete data and on tampered data. `tools/verify_audit.py` runs the same four steps against the API and any Sepolia node, with no key; `docs/chain/README.md` has the contract, the artifact, the measured gas and how to deploy.
+- `pipeline/audit.py` is pure functions of public standards, tested against RFC 6962's test vectors and as properties with Hypothesis: the incremental root equals the full rebuild for any split into days, and consecutive days satisfy the consistency proof.
 
 ## Run it
 
@@ -123,29 +123,65 @@ docker run --rm -p 8080:8080 -e CROWDTRUST_STORE=memory crowdtrust-api
 - the composite indexes in `backend/firestore/firestore.indexes.json`, one per query: `firebase deploy --only firestore:indexes`
 - the TTL policy on `expires_at` in `checks`, which removes finished checks after 7 days and registrations after their lease: `gcloud firestore fields ttls update expires_at --collection-group=checks --enable-ttl`
 
-## Layout
+## Layout: the four layers of figure 4.1
 
-| File | What it does |
+The code is laid out as the system design draws it (chapter 4, figure 4.1): one package per layer, and dependencies point downwards only. `tests/test_layers.py` fails when an import points upwards, when HTTP appears outside the API layer, or when an external library is used outside its adapter.
+
+| Layer (figure 4.1) | Package | What is in it | May import |
+|---|---|---|---|
+| API layer | `api/` | The only place with HTTP: the routes, the Error model, the caller's identity, the rate limits, CORS | every layer below |
+| Service layer | `service/` | What each endpoint does, without HTTP | `pipeline/`, `adapters/` |
+| Pipeline and modules | `pipeline/` | The module interfaces, the order of a check's steps and their time limits, the chain recorder | `adapters/` |
+| Storage and external adapters | `adapters/` | One adapter per dependency: the store, the keys, Sepolia | none of the other layers |
+
+`main.py` is the composition root: it builds the adapters, the pipeline, the chain recorder, the service and the API, in that order, and is the only module that knows all four layers. `settings.py`, `logs.py`, `metrics.py` and `times.py` are shared by every layer and import nothing of the layers.
+
+### From the figures to the files
+
+| In figures 4.4 and 4.5 | In the code |
 |---|---|
-| `main.py` | Routes, errors as the `Error` schema (400 for malformed requests, 503 for anything a module throws), maintenance mode, one JSON log line per request, CORS, token checks |
-| `service.py` | What each endpoint does, without HTTP: budgets, degradation, leases, the rounding of the reasons (B.9), the scheduled jobs |
-| `pipeline.py` | The seams of a check, the records they exchange, and their stubs |
-| `budget.py` | Runs a step under its time cap |
-| `metrics.py` | Counters and log lines for degraded checks and failed external calls |
-| `scheduler.py` | Cloud Scheduler's OIDC token check |
-| `logs.py` | JSON log lines with a severity, for Cloud Logging |
-| `audit.py` | The canonical form and hash of an entry, the post's pseudonym, the RFC 6962 Merkle log and its consistency proofs |
-| `chain.py` | The chain seam: `Record`, `Chain`, `NoChain`, `FakeChain` |
-| `ethereum.py` | `EthereumChain`: the seam on web3.py against `CrowdTrustAudit` (EIP-1559, fee bumps, the ABI from `docs/chain/`); also reads the events for the outsider's check |
-| `verify.py` | The outsider's four-step check, as functions of public data |
-| `models.py` | One class per schema in `openapi.yaml` |
-| `store.py` | The records and the store's interface (4.1.4), `MemoryStore`, `StoreUnavailable` |
-| `firestore_store.py` | `FirestoreStore`: the same interface on Firestore, transactions with retries, the queries |
-| `firestore/` | The rules (deny all) and the composite indexes, deployed with `firebase deploy` |
-| `auth.py` | Firebase ID token check and account deletion |
-| `ids.py` | Post IDs: `x:<status id>` and `text:<SHA-256>` |
-| `ratelimit.py` | 30 checks, 30 helpful answers and 10 reports a minute per IP; 10 votes a minute and 100 a day per account |
-| `settings.py` | Values read from the environment (in production from `config/prod.env`), and every number chapter 4 marks "待确认", in one place |
+| «module» Routes | `api/routes.py`: `create_api`, with `public_routes` and `internal_routes` |
+| Error handler | `api/errors.py`: `STATUS` gives each error code its HTTP status; the handlers answer every failure with the `Error` schema, never 500 |
+| RateLimiter | `api/rate_limiter.py`, with `client_ip`, the address the limits count |
+| «interface» Verifier, «adapter» FirebaseVerifier | `api/verifier.py`, with the scheduler's OIDC check |
+| Request and response models | `api/models.py`: one class per schema in `openapi.yaml` |
+| Service | `service/service.py`: the facade, one method per public operation and per internal job |
+| The five boxes of the service layer | `service/check.py` (Check), `posts.py` (Posts and history), `vote.py` (Vote), `account.py` (Account), `jobs.py` (Internal jobs); `leases.py` is the registration that keeps one check per post and one run per job |
+| «stateless» Scoring | `service/scoring.py`: `compose`, `reasons`, `crowd_view`, and the rounding of B.9 |
+| «module» PostId | `service/post_id.py`: `x:<status id>` and `text:<SHA-256>` |
+| «record» Identity | `service/identity.py` |
+| The error codes of the contract | `service/errors.py`: `ServiceError`, a code with no HTTP status |
+| Reader, Gate, FactChecks, MachineScorer, Crowd and their records | `pipeline/interfaces.py`; the stubs are in `pipeline/stubs.py`; `pipeline/crowd_module.py` is `Crowd` over the repository's `crowd/` package |
+| Pipeline | `pipeline/pipeline.py`: `read`, `run`, `lookup`, each step under its time limit (`pipeline/budget.py`) |
+| ChainRecorder | `pipeline/chain_recorder.py`; `pipeline/audit.py` is the audit trail's arithmetic (the canonical form, the hashes, the RFC 6962 Merkle log) and `pipeline/verify.py` the outsider's four-step check |
+| «interface» Store and the records | `adapters/store.py`, with `StoreUnavailable` |
+| «for tests» MemoryStore | `adapters/memory_store.py` |
+| «adapter» FirestoreStore | `adapters/firestore_store.py`: transactions with retries, the queries; `firestore/` holds the rules (deny all) and the composite indexes, deployed with `firebase deploy` |
+| «adapter» Keys | `adapters/keys.py` |
+| Ethereum Sepolia JSON-RPC | `adapters/chain.py` (the port: `Chain`, `Record`, `NoChain`, `FakeChain`) and `adapters/ethereum.py` (`EthereumChain` on web3.py against `CrowdTrustAudit`: EIP-1559, fee bumps, the ABI from `docs/chain/`; it also reads the events for the outsider's check) |
+| «record» Settings | `settings.py`: the values read from the environment (in production from `config/prod.env`), and every number chapter 4 marks "待确认", in one place |
+| Observability (4.2.5) | `logs.py`: JSON log lines with a severity, for Cloud Logging; `metrics.py`: counters and log lines for degraded checks and failed external calls |
+
+### One request, top to bottom
+
+`POST /checks` for a post nobody has checked:
+
+1. `api/routes.py`, `create_check`. FastAPI has validated the body against the contract, and `identity` has verified the token if one came. The route counts the request against the limit (30 checks a minute per IP), turns the body into the plain record `CheckRequest`, and calls `Service.check`.
+2. `service/check.py`, `Checks.check`. The post gets its one ID (`post_id.py`). One transaction reads the post and registers the check (`leases.py`): a post already checked is answered from the store, and a check already running is answered with its registration, for the client to poll.
+3. `Checks._run`. `Pipeline.read` reads the post; the author's record is read by key; `Pipeline.run` calls the gate, then the fact-check lookup and the machine score side by side, each under its time limit.
+4. `Posts.apply_score`, inside one transaction. `Crowd.blend` and `Scoring.compose` give the score, the history entry is appended and closed (`ChainRecorder.close`), and the post is written.
+5. Back in the route: 200 with the result. A check found running is answered 202 with `Location`.
+
+A failure on the way is a `ServiceError` with one of the contract's codes, or an exception of a lower layer (`StoreUnavailable`, or anything a module throws); `api/errors.py` gives each its status.
+
+### Where the code differs from the figures
+
+- Figure 4.4 writes `check(request, identity, ip): (200 | 202, Check)`. `Service.check(request, identity)` returns the Check, and the route answers 200 when it is done and 202 otherwise: the service holds no HTTP status (4.1.2). It takes no IP, because the rate limits are counted in the API layer, as figure 4.1 draws them.
+- `Service` hands each call to one of five use-case classes, one per box of figure 4.1's service layer, so that each box can be read on its own. The figure draws them as one class.
+- `ChainRecorder` has figure 4.4's `post_key`, and its `entry_hash` inside `close`. `record_batch` takes the entries, and `record_day` the day's anchor, which `day_anchor` computes first: a batch is saved with its transaction hash before it is broadcast (4.2.2).
+- `Crowd` has two operations beside the figure's three: `verdict` and `author_after`, the two other functions of `crowd/` that a settlement needs.
+- The `Store` interface keeps the method names it had (`run`, `history_of` and the others), and four of the eleven records are classes so far (`PostRecord`, `VoteRecord`, `UserRecord`, `AuthorRecord`). Figure 4.5's names and the other records come with the storage work.
+- `Keys` reads the environment variables that Cloud Run fills from Secret Manager when a revision starts (`infra/config.py`).
 
 ## Constants (`settings.py`)
 
@@ -156,5 +192,5 @@ In production each of these comes from `config/prod.env` as an environment varia
 - Fact-checks are looked up daily for 30 days after a post's first check; the recheck job takes 200 posts a run.
 - History: changes from votes are one entry per post per day (FR-HS-2).
 - Budgets: N = 2 s for oEmbed, the fact-check lookup and the model, whose reasons come with it; 0.3 s for the gate. Leases: 60 s for a check, 15 min for a job. 503s ask for 1 s (store), 5 s (service) or 300 s (maintenance).
-- Firestore (`firestore_store.py`): a transaction is attempted five times, with pauses of 0.2, 0.4, 0.8 and 1.6 s (±50 %) between attempts.
-- Chain: 100 records a transaction; a transaction not mined within 30 minutes is replaced with the same nonce and fees a quarter higher per attempt; 10 s a call; a warning when the wallet holds less than 0.05 ETH (table 4.10). `AUDIT_HMAC_KEY`, `CHAIN_RPC_URL`, `CHAIN_CONTRACT_ADDRESS` and `CHAIN_PRIVATE_KEY` come from the environment (`.env.example`); the chain id is Sepolia's, 11155111. A set `CHAIN_RPC_URL` selects `EthereumChain`, otherwise `NoChain` sends nothing.
+- Firestore (`adapters/firestore_store.py`): a transaction is attempted five times, with pauses of 0.2, 0.4, 0.8 and 1.6 s (±50 %) between attempts.
+- Chain: 100 records a transaction; a transaction not mined within 30 minutes is replaced with the same nonce and fees a quarter higher per attempt; 10 s a call; a warning when the wallet holds less than 0.05 ETH (table 4.10). `AUDIT_HMAC_KEY`, `CHAIN_RPC_URL`, `CHAIN_CONTRACT_ADDRESS` and `CHAIN_PRIVATE_KEY` come from the environment (`.env.example`; the three secrets and `FACTCHECK_API_KEY` are read once at start-up by `adapters/keys.py`); the chain id is Sepolia's, 11155111. A set `CHAIN_RPC_URL` selects `EthereumChain`, otherwise `NoChain` sends nothing.

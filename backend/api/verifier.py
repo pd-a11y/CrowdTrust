@@ -1,17 +1,16 @@
-"""Firebase ID tokens (FR-VT-1, NFR-SC-1). No key file: verifying needs only the project ID."""
+"""The caller's identity (figure 4.1, API layer): Firebase ID tokens on vote and account calls
+(FR-VT-1, NFR-SC-1), and Cloud Scheduler's OIDC tokens on the internal routes (NFR-SC-5, system
+design 4.1.3).
 
-from dataclasses import dataclass
+Firebase: no key file; verifying needs only the project ID.
+
+The scheduler attaches a Google-signed OIDC token whose audience is this service's URL. Only the
+scheduler's service account is accepted; anything else is 401.
+"""
+
 from typing import Protocol
 
-
-@dataclass(frozen=True)
-class Identity:
-    uid: str
-    email: str
-    email_verified: bool
-    google: bool
-    name: str | None = None
-    picture: str | None = None
+from ..service.identity import Identity
 
 
 class InvalidToken(Exception):
@@ -57,3 +56,26 @@ class FirebaseVerifier:
     def delete_user(self, uid: str) -> None:
         auth, app = self._firebase()
         auth.delete_user(uid, app=app)
+
+
+class SchedulerVerifier(Protocol):
+    def verify(self, token: str) -> None: ...
+
+
+class GoogleOidcVerifier:
+    def __init__(self, audience: str, service_account: str):
+        self._audience = audience
+        self._service_account = service_account
+
+    def verify(self, token: str) -> None:
+        from google.auth.transport import requests
+        from google.oauth2 import id_token
+
+        try:
+            claims = id_token.verify_oauth2_token(
+                token, requests.Request(), audience=self._audience
+            )
+        except Exception as error:
+            raise InvalidToken(str(error)) from error
+        if not claims.get("email_verified") or claims.get("email") != self._service_account:
+            raise InvalidToken("not the scheduler's service account")

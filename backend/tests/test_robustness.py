@@ -12,19 +12,20 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.auth import Identity
+from backend.adapters.memory_store import MemoryStore
+from backend.adapters.store import StoreUnavailable
 from backend.main import create_app
-from backend.pipeline import (
+from backend.pipeline.interfaces import (
     GateResult,
     MachineResult,
-    Pipeline,
     ReadPost,
     ReasonItem,
     Unreadable,
     text_hash,
 )
+from backend.pipeline.pipeline import Pipeline
+from backend.service.identity import Identity
 from backend.settings import Settings
-from backend.store import MemoryStore, StoreUnavailable
 
 from .conftest import FakeScheduler, FakeVerifier, auth, make_store, schema_errors
 
@@ -255,7 +256,7 @@ def test_the_store_never_degrades_it_answers_503_and_retry_after_1():
 def test_anything_a_route_throws_is_503_never_500():
     client, _ = make()
     service = client.app.state.service
-    service.typical_seconds = lambda: 1 / 0
+    service.checks.typical_seconds = lambda: 1 / 0
     response = client.post("/checks", json={"url": BUSES})
     assert response.status_code == 503
     assert schema_errors("Error", response.json()) == []
@@ -423,10 +424,9 @@ def test_the_recheck_searches_again_what_was_not_searched_and_applies_a_verdict(
 def test_a_recheck_run_stops_after_five_failures_in_a_row_and_counts_the_rest():
     # Seven posts whose lookup failed at the first check: not searched, so all due at the next run.
     facts = FakeFactChecks("error")
-    client, _ = make(fact_checks=facts)
+    client, _ = make(Settings(**{**FAST.__dict__, "recheck_batch": 200}), fact_checks=facts)
     for n in range(7):
         client.post("/checks", json={"text": f"Claim number {n}."})
-    client.app.state.service.settings = Settings(**{**FAST.__dict__, "recheck_batch": 200})
     before = facts.calls
     summary = client.post("/internal/recheck", headers=SCHED).json()
     assert summary["processed"] == 0 and summary["failed"] == 7

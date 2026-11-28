@@ -1,0 +1,82 @@
+"""Vote (figure 4.1, service layer): one transaction writes the vote, the new score and today's
+history entry (4.1.4); and an account's own votes."""
+
+from ..adapters.store import Transaction, VoteRecord
+from ..times import iso
+from .account import Accounts
+from .base import Deps, UseCase
+from .errors import ServiceError
+from .identity import Identity
+from .posts import Posts
+
+
+class Votes(UseCase):
+    def __init__(self, deps: Deps, posts: Posts, accounts: Accounts):
+        super().__init__(deps)
+        self.posts = posts
+        self.accounts = accounts
+
+    def vote(self, post_id: str, choice: str, identity: Identity) -> dict:
+        if not identity.email_verified:
+            raise ServiceError("email_not_verified", "Verify the email first.")
+        user = self.accounts.user_for(identity)
+
+        def txn(tx: Transaction):
+            # Three reads (the post, this account's vote, the day's entry), then three writes
+            # (4.1.4).
+            record = tx.get_post(post_id)
+            if record is None or record.score is None:
+                raise ServiceError("not_found", "No such post.")
+            if record.score["basis"] == "fact_check":
+                raise ServiceError("voting_closed", "A verdict is published.")
+            if tx.get_vote(post_id, user.uid) is not None:
+                raise ServiceError("already_voted", "One vote per post.")
+            last = tx.get_history_entry(post_id, record.history_seq) if record.history_seq else None
+            standing = self.pipeline.crowd.reputation(user.right, user.wrong)
+            weight = (
+                min(standing, self.settings.new_account_cap)
+                if self.accounts.is_new(user)
+                else standing
+            )
+            vote = VoteRecord(post_id, user.uid, choice, weight, iso(self.now()), standing)
+            if choice == "real":
+                record.real_weight += weight
+                record.real_votes += 1
+            else:
+                record.fake_weight += weight
+                record.fake_votes += 1
+            self.posts.apply_score(tx, record, "votes", last)
+            tx.put_vote(vote)
+            tx.put_post(record)
+            return record, vote
+
+        record, vote = self.store.run(txn)
+        result = self.posts.result(record, identity, vote)
+        return {
+            "post_id": post_id,
+            "vote": choice,
+            "score": result["score"],
+            "reasons": result["reasons"],
+            "crowd": result["crowd"],
+        }
+
+    def my_votes(self, identity: Identity) -> dict:
+        votes = []
+        for own in sorted(
+            self.store.votes_of_user(identity.uid), key=lambda v: v.cast_at, reverse=True
+        ):
+            record = self.store.get_post(own.post_id)
+            if record is None or record.score is None:
+                continue
+            votes.append(
+                {
+                    "post_id": own.post_id,
+                    "vote": own.choice,
+                    "cast_at": own.cast_at,
+                    "author_handle": record.post["author_handle"],
+                    "text": record.post["text"],
+                    "trust_index": record.score["trust_index"],
+                    "band": record.score["band"],
+                }
+            )
+        return {"votes": votes}

@@ -14,7 +14,7 @@ from typing import Any
 
 from .chain import ChainError, NonceUsed, Receipt, Record, Signed, Underpriced
 
-ARTIFACT = pathlib.Path(__file__).resolve().parents[1] / "docs" / "chain" / "CrowdTrustAudit.json"
+ARTIFACT = pathlib.Path(__file__).resolve().parents[2] / "docs" / "chain" / "CrowdTrustAudit.json"
 FEE_BUMP = 1.25
 GAS_MARGIN = 1.2
 GWEI = 10**9

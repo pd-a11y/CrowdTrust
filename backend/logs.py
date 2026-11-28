@@ -1,8 +1,8 @@
 """Log lines as JSON on stdout, one object a line, so Cloud Logging reads their fields (system
 design 4.1.7, 4.2.5).
 
-The request line in `main.py` and the events in `metrics.py` are JSON already; the handler lifts
-their fields into the record and adds `severity`, which Cloud Logging understands, and a plain
+The request line in `api/routes.py` and the events in `metrics.py` are JSON already; the handler
+lifts their fields into the record and adds `severity`, which Cloud Logging understands, and a plain
 message becomes `{"severity": ..., "message": ...}`. Nothing personal is logged: no IP address,
 email or post text. The service's own logger (`crowdtrust`) follows `LOG_LEVEL`; libraries log
 from WARNING, through the same handler.

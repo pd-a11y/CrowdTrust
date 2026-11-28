@@ -7,7 +7,8 @@ import uuid
 
 import pytest
 
-from backend.store import MemoryStore, PostRecord, UserRecord, VoteRecord
+from backend.adapters.memory_store import MemoryStore
+from backend.adapters.store import PostRecord, UserRecord, VoteRecord
 
 STORES = ["memory"]
 if os.environ.get("CROWDTRUST_TEST_STORE") == "firestore":
@@ -18,7 +19,7 @@ if os.environ.get("CROWDTRUST_TEST_STORE") == "firestore":
 def store(request):
     if request.param == "memory":
         return MemoryStore()
-    from backend.firestore_store import FirestoreStore
+    from backend.adapters.firestore_store import FirestoreStore
 
     project = os.environ.get("GOOGLE_CLOUD_PROJECT", "demo-crowdtrust")
     return FirestoreStore(project=project, prefix=f"s{uuid.uuid4().hex[:10]}_")

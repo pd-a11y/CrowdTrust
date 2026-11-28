@@ -1,0 +1,143 @@
+"""What each endpoint does, without HTTP: the Service facade of figure 4.4, one method per public
+operation and per internal job, each handed to the box of figure 4.1's service layer that does it.
+
+The server hides the crowd numbers (FR-VT-5), keeps one running check per post and one run per job
+under a lease in the store (4.2.2), calls every module and external service under a time budget
+through the pipeline, and degrades as table 4.9 of the system design says, expressing it in the
+API rather than hiding it (4.2.3). Every transaction is a function that reads first and writes
+last, so the store can retry it on contention.
+"""
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+from ..adapters.store import Store
+from ..metrics import Metrics
+from ..pipeline.chain_recorder import ChainRecorder
+from ..pipeline.interfaces import CheckRequest
+from ..pipeline.pipeline import Pipeline
+from ..settings import Settings
+from .account import Accounts
+from .base import Deps
+from .check import Checks
+from .identity import Identity
+from .jobs import Jobs
+from .leases import Leases
+from .posts import Posts
+from .vote import Votes
+
+
+def _no_identity_provider(uid: str) -> None:
+    raise RuntimeError("no identity provider was given to delete the account from")
+
+
+class Service:
+    """The facade of figure 4.4. Routes call these methods and nothing else of the service layer;
+    each method hands the call to the use case that owns it (check.py, posts.py, vote.py,
+    account.py, jobs.py)."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        store: Store,
+        pipeline: Pipeline,
+        recorder: ChainRecorder,
+        clock: Callable[[], datetime] | None = None,
+        metrics: Metrics | None = None,
+        delete_identity: Callable[[str], None] | None = None,
+    ):
+        self.settings = settings
+        self.store = store
+        self.pipeline = pipeline
+        self.recorder = recorder
+        self.now = clock or (lambda: datetime.now(UTC))
+        self.metrics = metrics or Metrics()
+        deps = Deps(
+            settings,
+            store,
+            pipeline,
+            recorder,
+            self.now,
+            self.metrics,
+            delete_identity or _no_identity_provider,
+        )
+        self.accounts = Accounts(deps)
+        self.posts = Posts(deps, self.accounts)
+        self.leases = Leases(deps)
+        self.checks = Checks(deps, self.posts, self.leases)
+        self.votes = Votes(deps, self.posts, self.accounts)
+        self.jobs = Jobs(deps, self.posts, self.leases)
+
+    # ------------------------------------------------------------------ Check
+    # register, run the pipeline, store the result, close
+
+    def check(self, request: CheckRequest, identity: Identity | None) -> dict:
+        return self.checks.check(request, identity)
+
+    def get_check(self, check_id: str) -> dict:
+        return self.checks.get_check(check_id)
+
+    def typical_seconds(self) -> float | None:
+        return self.checks.typical_seconds()
+
+    # ------------------------------------------------------------------ Posts and history
+    # stored result; append-only history
+
+    def get_post(self, post_id: str, identity: Identity | None) -> dict:
+        return self.posts.get_post(post_id, identity)
+
+    def history(self, post_id: str) -> dict:
+        return self.posts.history(post_id)
+
+    def audit_day(self, day: str) -> dict:
+        return self.posts.audit_day(day)
+
+    def needs_votes(self, limit: int) -> dict:
+        return self.posts.needs_votes(limit)
+
+    def rate_explanation(self, post_id: str, helpful: bool) -> None:
+        return self.posts.rate_explanation(post_id, helpful)
+
+    def report_problem(self, post_id: str, problem: str, details: str) -> None:
+        return self.posts.report_problem(post_id, problem, details)
+
+    # ------------------------------------------------------------------ Vote
+    # one transaction: vote, new score, today's entry
+
+    def vote(self, post_id: str, choice: str, identity: Identity) -> dict:
+        return self.votes.vote(post_id, choice, identity)
+
+    def my_votes(self, identity: Identity) -> dict:
+        return self.votes.my_votes(identity)
+
+    # ------------------------------------------------------------------ Account
+    # me, my votes, delete
+
+    def me(self, identity: Identity) -> dict:
+        return self.accounts.me(identity)
+
+    def delete_me(self, identity: Identity) -> None:
+        return self.accounts.delete_me(identity)
+
+    # ------------------------------------------------------------------ Internal jobs
+    # recheck, chain batch, chain daily
+
+    def recheck(self) -> dict:
+        return self.jobs.run("recheck", self.jobs.recheck)
+
+    def chain_batch(self) -> dict:
+        return self.jobs.run("chain_batch", self.jobs.chain_batch)
+
+    def chain_daily(self, day: str | None = None) -> dict:
+        return self.jobs.run("chain_daily", self.jobs.chain_daily, day=day)
+
+    # ------------------------------------------------------------------ health
+
+    def health(self) -> dict:
+        """GET /healthz: the startup probe and the uptime check (4.1.9, 4.2.5)."""
+        ready = getattr(self.pipeline.machine, "ready", lambda: True)()
+        return {
+            "status": "maintenance" if self.settings.maintenance_mode else "ok",
+            "version": self.settings.model_version,
+            "model_loaded": bool(ready),
+        }

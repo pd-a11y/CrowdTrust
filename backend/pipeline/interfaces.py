@@ -1,14 +1,15 @@
-"""The steps of a new check, as seams. Each step has a stub that a module replaces with its own
-class.
+"""The steps of a new check, as seams (figure 4.4, the pipeline layer's interfaces), and the records
+they exchange. Each step has a stub (stubs.py) that a module replaces with its own class.
 
-The service calls every step under a time budget (budget.py, settings.py): a step that runs over it
-is treated as failed and the check degrades as table 4.9 of the system design says. A module's own
-deadline should be shorter than its budget, so that the budget is the backstop, not the rule.
+The pipeline (pipeline.py) calls every step under a time budget (budget.py, settings.py): a step
+that runs over it is treated as failed and the check degrades as table 4.9 of the system design
+says. A module's own deadline should be shorter than its budget, so that the budget is the
+backstop, not the rule.
 """
 
 import hashlib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal, Protocol, get_args
 
 # The factors of the machine's reasons that the contract's ReasonItem (API v1.4) can carry: the
@@ -23,6 +24,17 @@ def text_hash(text: str) -> str:
     """The hex SHA-256 of a text's UTF-8 bytes: the `text_sha256` of MachineResult and
     WordExplanation."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class CheckRequest:
+    """The request of POST /checks as a plain record, with the defaults of its API model: a link
+    (with the page text the extension read, if any) or a pasted text."""
+
+    url: str | None = None
+    text: str | None = None
+    page_text: str | None = None
+    override_gate: bool = False
 
 
 @dataclass
@@ -203,49 +215,32 @@ class MachineScorer(Protocol):
         ...
 
 
-class StubReader:
-    """The stub finds no link readable, so the extension's page_text is used."""
+class Crowd(Protocol):
+    """F6, F7, crowd/: the blend of M with the votes and the Beta reputation (figure 4.4). No
+    state: plain data in and out."""
 
-    def read(self, url: str) -> ReadPost:
-        raise Unreadable("private")
+    def blend(self, m: float, votes: list[tuple[float, str]], k: int) -> dict:
+        """crowd.blend.blend: the Trust Index of M blended with the (weight, choice) votes, and
+        the crowd's weight, n_eff, real share and weight level."""
+        ...
 
+    def reputation(self, r: int, s: int) -> float:
+        """crowd.reputation.reputation: the Beta reputation (r + 1) / (r + s + 2)."""
+        ...
 
-class StubGate:
-    def check(self, text: str) -> GateResult:
-        return GateResult("pass", None)
+    def verdict(self, mapped_score: int | None) -> str | None:
+        """crowd.reputation.verdict_from_score: a fact-check's mapped score as real, fake or
+        None."""
+        ...
 
+    def settle(
+        self, votes: list[tuple[str, str, str]], verdict: str, published: str
+    ) -> tuple[list[str], list[str]]:
+        """crowd.reputation.judge_votes: the voters (uid, choice, cast_at) who matched the verdict
+        and those who did not, counting only votes cast before it was published."""
+        ...
 
-class StubFactChecks:
-    def lookup(self, post: ReadPost) -> dict | None:
-        return None
-
-
-class StubMachine:
-    """M = 50 with one content reason of 0; no words, after one call of `before_batch`."""
-
-    def score(self, post: ReadPost, author: AuthorRecord | None) -> MachineResult:
-        return MachineResult(
-            m=50,
-            c=50,
-            s=None,
-            website_rating=None,
-            author=author,
-            items=[ReasonItem("content", 0, "The content model is not connected yet.")],
-            text_sha256=text_hash(post.text),
-        )
-
-    def explain_words(
-        self, text: str, before_batch: Callable[[], None] | None = None
-    ) -> WordExplanation:
-        if before_batch is not None:
-            before_batch()
-        # stub-0 is the skeleton's model version, the default of Settings.model_version.
-        return WordExplanation(words=[], model_version="stub-0", text_sha256=text_hash(text))
-
-
-@dataclass
-class Pipeline:
-    reader: Reader = field(default_factory=StubReader)
-    gate: Gate = field(default_factory=StubGate)
-    fact_checks: FactChecks = field(default_factory=StubFactChecks)
-    machine: MachineScorer = field(default_factory=StubMachine)
+    def author_after(self, true_count: int, false_count: int, verdict: str) -> tuple[int, int]:
+        """crowd.reputation.update_author: the author's counts after a verdict on one of their
+        posts."""
+        ...

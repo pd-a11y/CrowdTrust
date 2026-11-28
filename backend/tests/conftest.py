@@ -9,11 +9,13 @@ from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
-from backend.auth import Identity, InvalidToken
+from backend.adapters.memory_store import MemoryStore
+from backend.api.verifier import InvalidToken
 from backend.main import create_app
-from backend.pipeline import Pipeline, ReadPost
+from backend.pipeline.interfaces import ReadPost
+from backend.pipeline.pipeline import Pipeline
+from backend.service.identity import Identity
 from backend.settings import Settings
-from backend.store import MemoryStore
 
 SPEC = yaml.safe_load(
     (pathlib.Path(__file__).parents[2] / "docs/api/openapi.yaml").read_text(encoding="utf-8")
@@ -39,7 +41,7 @@ def make_store():
         raise RuntimeError(
             "CROWDTRUST_TEST_STORE=firestore needs the Firestore emulator (firebase emulators:exec)"
         )
-    from backend.firestore_store import FirestoreStore
+    from backend.adapters.firestore_store import FirestoreStore
 
     project = os.environ.get("GOOGLE_CLOUD_PROJECT", "demo-crowdtrust")
     return FirestoreStore(project=project, prefix=f"t{uuid.uuid4().hex[:10]}_")
@@ -70,7 +72,7 @@ class ReadingStub:
     """Reads sample posts by status ID; anything else is private."""
 
     def read(self, url):
-        from backend.pipeline import Unreadable
+        from backend.pipeline.interfaces import Unreadable
 
         if "/status/1845" in url:
             text = "From next month all city buses will be free on weekends."

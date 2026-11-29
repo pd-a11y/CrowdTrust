@@ -299,10 +299,29 @@ def test_twenty_concurrent_checks_of_one_post_run_the_pipeline_once():
     assert count_documents(client.app.state.service.store, "posts") == 1
 
 
+class HeldMachine(FakeMachine):
+    """The first prediction waits until the test lets it go; later ones answer at once."""
+
+    def __init__(self):
+        super().__init__("ok")
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def score(self, post, author):
+        first = not self.entered.is_set()
+        self.entered.set()
+        if first:
+            self.release.wait(5)
+        return super().score(post, author)
+
+
 def test_a_check_whose_lease_expired_is_taken_over():
-    machine = FakeMachine("hang")
+    """The first check is held inside its prediction until the lease has run out and another
+    request has taken the check over, so no store's speed decides the order."""
+    machine = HeldMachine()
+    lease = 0.5
     client, _ = make(
-        Settings(firebase_project_id="test", external_timeout_s=2.0, check_lease_s=0.2),
+        Settings(firebase_project_id="test", external_timeout_s=3.0, check_lease_s=lease),
         machine=machine,
     )
     first = {}
@@ -312,10 +331,11 @@ def test_a_check_whose_lease_expired_is_taken_over():
 
     thread = threading.Thread(target=run_first)
     thread.start()
-    time.sleep(0.05)
+    assert machine.entered.wait(5)
     assert client.post("/checks", json={"url": BUSES}).status_code == 202
-    time.sleep(0.3)
+    time.sleep(lease + 0.1)
     second = client.post("/checks", json={"url": BUSES})
+    machine.release.set()
     thread.join()
     assert second.status_code == 200 and first["response"].status_code == 200
     assert machine.calls == 2

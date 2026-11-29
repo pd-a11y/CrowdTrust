@@ -54,6 +54,12 @@ class Settings:
     google_cloud_project: str = field(
         default_factory=lambda: os.environ.get("GOOGLE_CLOUD_PROJECT", "")
     )
+    # C.4, 4.3.4: the Firestore database's id. Production uses the project's default database; a
+    # load-test revision points at a named test database, and a restore writes into a database
+    # with another id (4.2.5).
+    firestore_database: str = field(
+        default_factory=lambda: _text("FIRESTORE_DATABASE", "(default)")
+    )
     # 4.1.9: set at build time from ml/MODEL_MANIFEST.json, so every score names the weights
     # behind it; stub-0 is the skeleton's scorer.
     model_version: str = field(default_factory=lambda: _text("MODEL_VERSION", "stub-0"))
@@ -99,8 +105,8 @@ class Settings:
     gate_timeout_s: float = 1.0
     # 4.2.1: the end-to-end limit T of a public route: POST /checks ends with 503 once it passes,
     # leaving the registration to its lease; the word-level explanation keeps to it too (B.6,
-    # B.11).
-    public_timeout_s: float = 15.0
+    # B.11). C.4 lists it among the settings.
+    public_timeout_s: float = field(default_factory=lambda: _float("PUBLIC_TIMEOUT_S", 15.0))
 
     # 4.2.2: a running check's lease; after it the registration counts as expired and is taken over.
     check_lease_s: float = field(default_factory=lambda: _float("CHECK_LEASE_S", 60.0))
@@ -109,10 +115,15 @@ class Settings:
     # one oEmbed call, 0.74 s; checking the claim is the gate, which has no baseline, so its
     # budget, 0.3 s; the lookup and the model run side by side, and the model's 0.4 s is the only
     # baseline of the two. The fourth step, scoring, lasts until the check closes, so it needs no
-    # time of its own. All three are to be measured.
-    stage_reading_s: float = 0.74
-    stage_checking_claim_s: float = 0.3
-    stage_finding_fact_checks_s: float = 0.4
+    # time of its own. All three are to be measured, and C.4 lists them among the settings, so a
+    # measured value goes into config/prod.env without a build.
+    stage_reading_s: float = field(default_factory=lambda: _float("STAGE_READING_S", 0.74))
+    stage_checking_claim_s: float = field(
+        default_factory=lambda: _float("STAGE_CHECKING_CLAIM_S", 0.3)
+    )
+    stage_finding_fact_checks_s: float = field(
+        default_factory=lambda: _float("STAGE_FINDING_FACT_CHECKS_S", 0.4)
+    )
     # A scheduled job's lease equals the scheduler's attempt deadline (15 minutes).
     task_lease_s: float = 900.0
     # UC-09: posts rechecked per run, oldest due first; the rest wait for the next run.

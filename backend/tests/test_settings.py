@@ -1,9 +1,17 @@
 """Settings come from the environment in production (config/prod.env, system design 4.1.9): an
 unset value keeps the design's default, a set one is read, a wrong one stops the start."""
 
+import time
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
+from backend.adapters.store import CheckRecord
+from backend.main import admin_service, default_store
 from backend.settings import Settings
+from backend.times import stamp
+
+from .test_robustness import BUSES, FAST, FakeReader, make
 
 PROD_KEYS = (
     "MODEL_VERSION",
@@ -29,9 +37,28 @@ PROD_KEYS = (
 )
 
 
+# The other variables Settings reads, so that a developer's environment cannot leak into the
+# defaults below.
+OTHER_KEYS = (
+    "PARAMS_VERSION",
+    "STUDY",
+    "PRIVACY_NOTICE_VERSION",
+    "RECHECK_MAX_SECONDS",
+    "MAINTENANCE_MODE",
+    "SERVICE_ROLE",
+    "CROWDTRUST_STORE",
+    "GOOGLE_CLOUD_PROJECT",
+    "PUBLIC_TIMEOUT_S",
+    "STAGE_READING_S",
+    "STAGE_CHECKING_CLAIM_S",
+    "STAGE_FINDING_FACT_CHECKS_S",
+    "FIRESTORE_DATABASE",
+)
+
+
 @pytest.fixture
 def clean(monkeypatch):
-    for key in PROD_KEYS:
+    for key in PROD_KEYS + OTHER_KEYS:
         monkeypatch.delenv(key, raising=False)
     return monkeypatch
 
@@ -93,3 +120,107 @@ def test_an_empty_value_is_the_default_and_a_wrong_one_stops_the_start(clean):
 def test_keyword_overrides_still_win(clean):
     clean.setenv("RECHECK_DAYS", "45")
     assert Settings(recheck_days=3).recheck_days == 3
+
+
+# ------------------------------------------------------------------ the settings of C.4
+
+
+def test_t_the_step_times_and_the_database_have_the_designs_defaults(clean):
+    """4.2.1: T = 15 s; 4.1.3: the typical step times of figure 4.16; C.4: the default database."""
+    s = Settings()
+    assert s.public_timeout_s == 15.0
+    assert (s.stage_reading_s, s.stage_checking_claim_s, s.stage_finding_fact_checks_s) == (
+        0.74,
+        0.3,
+        0.4,
+    )
+    assert s.firestore_database == "(default)"
+
+
+def test_the_environment_sets_t_the_step_times_and_the_database(clean):
+    clean.setenv("PUBLIC_TIMEOUT_S", "20")
+    clean.setenv("STAGE_READING_S", "1.5")
+    clean.setenv("STAGE_CHECKING_CLAIM_S", "0.5")
+    clean.setenv("STAGE_FINDING_FACT_CHECKS_S", "2")
+    clean.setenv("FIRESTORE_DATABASE", "load-test")
+    s = Settings()
+    assert s.public_timeout_s == 20.0
+    assert (s.stage_reading_s, s.stage_checking_claim_s, s.stage_finding_fact_checks_s) == (
+        1.5,
+        0.5,
+        2.0,
+    )
+    assert s.firestore_database == "load-test"
+    clean.setenv("PUBLIC_TIMEOUT_S", "fifteen")
+    with pytest.raises(ValueError):
+        Settings()
+
+
+def limits_of_fast() -> dict:
+    """FAST's limits as keywords, so the rest of a Settings comes from the environment."""
+    return {
+        "firebase_project_id": FAST.firebase_project_id,
+        "external_timeout_s": FAST.external_timeout_s,
+        "gate_timeout_s": FAST.gate_timeout_s,
+        "check_lease_s": FAST.check_lease_s,
+        "task_lease_s": FAST.task_lease_s,
+    }
+
+
+def test_a_check_ends_at_the_configured_t(clean):
+    """4.2.1: with T set to 0.2 s, under the reader's own limit N, a hanging reader ends the check
+    with 503 at T; with the default T the same reader would end at N with 422 unavailable."""
+    clean.setenv("PUBLIC_TIMEOUT_S", "0.2")
+    client, _ = make(Settings(**limits_of_fast()), reader=FakeReader("hang"))
+    started = time.monotonic()
+    late = client.post("/checks", json={"url": BUSES})
+    assert late.status_code == 503 and late.json()["code"] == "service_unavailable"
+    assert time.monotonic() - started < 0.9
+
+
+def test_the_progress_follows_the_configured_step_times(clean):
+    """4.1.3, B.3: the stage of a running check comes from the time since it started and the
+    step times the environment gives: 2 s reading, 1 s checking the claim, 1 s finding
+    fact-checks, then scoring."""
+    clean.setenv("STAGE_READING_S", "2")
+    clean.setenv("STAGE_CHECKING_CLAIM_S", "1")
+    clean.setenv("STAGE_FINDING_FACT_CHECKS_S", "1")
+    client, _ = make(Settings(**limits_of_fast()))
+    checks = client.app.state.service.checks
+    started = datetime(2026, 11, 7, 10, 0, 0, tzinfo=UTC)
+    check = CheckRecord("c1", "x:1", "running", stamp(started), stamp(started))
+    stages = [checks.stage(check, started + timedelta(seconds=s)) for s in (1.5, 2.5, 3.5, 4.5)]
+    # With the default times (0.74, 0.3, 0.4) 1.5 s would already be scoring.
+    assert stages == ["reading", "checking_claim", "finding_fact_checks", "scoring"]
+
+
+class RecordingClient:
+    """Stands in for google.cloud.firestore.Client: it keeps the arguments it was built with."""
+
+    built: list[dict] = []
+
+    def __init__(self, **arguments):
+        RecordingClient.built.append(arguments)
+
+
+@pytest.fixture
+def recorded(clean):
+    from google.cloud import firestore
+
+    RecordingClient.built = []
+    clean.setattr(firestore, "Client", RecordingClient)
+    clean.setenv("CROWDTRUST_STORE", "firestore")
+    clean.setenv("GOOGLE_CLOUD_PROJECT", "demo-crowdtrust")
+    return RecordingClient.built
+
+
+def test_the_store_is_built_on_the_default_database_unless_one_is_named(recorded, clean):
+    """C.4, 4.3.4: the service's store and an administrator's script both use the database the
+    environment names; unset, the project's default database."""
+    default_store(Settings())
+    assert recorded[-1] == {"project": "demo-crowdtrust", "database": "(default)"}
+    clean.setenv("FIRESTORE_DATABASE", "load-test")
+    default_store(Settings())
+    assert recorded[-1] == {"project": "demo-crowdtrust", "database": "load-test"}
+    admin_service(Settings())
+    assert recorded[-1] == {"project": "demo-crowdtrust", "database": "load-test"}

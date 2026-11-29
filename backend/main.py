@@ -22,11 +22,15 @@ from .settings import Settings
 
 
 def default_store(settings: Settings) -> Store:
+    """The one place the store is built: Firestore in the configured project and database (C.4),
+    or the memory store of a laptop and the tests."""
     if settings.store == "firestore":
         from .adapters.firestore_store import FirestoreStore
 
         return FirestoreStore(
-            project=settings.google_cloud_project or None, timeout_s=settings.store_timeout_s
+            project=settings.google_cloud_project or None,
+            database=settings.firestore_database,
+            timeout_s=settings.store_timeout_s,
         )
     return MemoryStore()
 

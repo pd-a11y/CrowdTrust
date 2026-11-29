@@ -23,7 +23,15 @@ from backend.pipeline.stubs import StubMachine
 from backend.service.scoring import half_up, machine_points
 from backend.settings import Settings
 
-from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store, schema_errors
+from .conftest import (
+    FakeScheduler,
+    FakeVerifier,
+    ReadingStub,
+    agree,
+    auth,
+    make_store,
+    schema_errors,
+)
 from .test_robustness import FOUND_FALSE, FakeFactChecks
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
@@ -71,7 +79,7 @@ def make(machine, facts=None):
         ),
         scheduler=FakeScheduler(),
     )
-    return TestClient(app)
+    return agree(TestClient(app))
 
 
 def effects(result):

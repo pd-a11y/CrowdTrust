@@ -39,6 +39,7 @@ test('every response matches the spec', async () => {
   expect(validate('User', await signedIn().getMe())).toEqual([]);
   expect(validate('VoteList', await signedIn().listMyVotes())).toEqual([]);
   expect(validate('NeedsVotesList', await signedIn().listNeedsVotes())).toEqual([]);
+  await signedIn().recordConsent('1');
   await anon().helpful(f.ids.b, true);
   await anon().report(f.ids.b, { option: 'broken_link', note: 'The fact-check link gives a 404.' });
 });
@@ -62,7 +63,7 @@ test('a short link or a link to another site is a 422 with reason unsupported_li
 
 test('every request body matches the spec', () => {
   for (const { path, body } of sent.filter((s) => s.body)) {
-    const schema = path === '/checks' ? 'CheckRequest' : path.endsWith('/feedback') ? 'FeedbackRequest' : path.endsWith('/reports') ? 'ReportRequest' : 'VoteRequest';
+    const schema = path === '/checks' ? 'CheckRequest' : path === '/me/consent' ? 'ConsentRequest' : path.endsWith('/feedback') ? 'FeedbackRequest' : path.endsWith('/reports') ? 'ReportRequest' : 'VoteRequest';
     expect(validate(schema, body)).toEqual([]);
   }
 });
@@ -118,6 +119,27 @@ describe('scenarios', () => {
     await play('normal');
     const { result } = await pending;
     expect(result.score?.trust_index).toBe(51);
+  });
+
+  test('no_consent: the account has not agreed, so a vote is 403 consent_required until the agreement arrives (14b)', async () => {
+    await play('no_consent');
+    const me = await signedIn().getMe();
+    expect(validate('User', me)).toEqual([]);
+    expect(me.privacy_notice_version).toBeNull();
+    await expect(signedIn().vote(f.ids.b, 'real')).rejects.toMatchObject({ status: 403, code: 'consent_required' });
+    await signedIn().recordConsent('1');
+    expect((await signedIn().getMe()).privacy_notice_version).toBe('1');
+    expect(validate('VoteResult', await signedIn().vote(f.ids.b, 'real'))).toEqual([]);
+    await play('no_consent');
+    expect((await signedIn().getMe()).privacy_notice_version).toBeNull();
+  });
+
+  test('the agreement needs a token and the current version of the notice', async () => {
+    await expect(anon().recordConsent('1')).rejects.toMatchObject({ status: 401, code: 'unauthorized' });
+    await expect(signedIn().recordConsent('2')).rejects.toMatchObject({ status: 400, code: 'invalid_request' });
+    const raw = await fetch(`${base}/me/consent`, { method: 'POST', headers: { Authorization: 'Bearer mock-token-sample', 'Content-Type': 'application/json' }, body: JSON.stringify({ version: '1', at: 'now' }) });
+    expect(raw.status).toBe(400);
+    expect(validate('Error', await raw.json())).toEqual([]);
   });
 
   test('author_removed plays 09e and 09f on Sample B', async () => {

@@ -393,6 +393,7 @@ export const user = (provider: 'password' | 'google' = 'password'): User => ({
   reputation: 0.5,
   is_new_account: true,
   created_at: '2026-10-13T12:00:00Z',
+  privacy_notice_version: '1',
 });
 
 /** Your votes on 14 Oct (19c, 26): newest first, with each post's Trust Index now. */

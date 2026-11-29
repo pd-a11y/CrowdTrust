@@ -268,7 +268,7 @@ def test_a_document_with_unknown_or_missing_fields_still_reads(store):
     assert record.word_explanation is None and record.history_seq == 0
     assert record.post == post().post and not hasattr(record, "reasons_status")
     alice = UserRecord("alice", "a@example.com", None, None, "2026-10-13T12:00:00Z")
-    document = {**asdict(alice), "privacy_notice_version": "1"}
+    document = {**asdict(alice), "disabled_at": "2026-10-14T12:00:00Z"}
     del document["right"], document["wrong"]
     put_document(store, "users", "alice", document)
     assert store.get_user("alice") == alice

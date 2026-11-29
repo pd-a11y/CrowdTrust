@@ -84,7 +84,9 @@ class VoteRecord:
 
 @dataclass
 class UserRecord:
-    """users/{uid}; `right` and `wrong` are the Beta reputation's r and s (F7)."""
+    """users/{uid}; `right` and `wrong` are the Beta reputation's r and s (F7). The record is made
+    when the account agrees to the privacy notice, and keeps the version it agreed to and when the
+    server received the agreement (4.1.7, table 4.3)."""
 
     uid: str
     email: str
@@ -93,6 +95,8 @@ class UserRecord:
     created_at: str
     right: int = 0
     wrong: int = 0
+    privacy_notice_version: str | None = None
+    consented_at: str | None = None
 
 
 @dataclass

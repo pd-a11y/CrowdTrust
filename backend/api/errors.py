@@ -20,6 +20,7 @@ STATUS = {
     "invalid_request": 400,
     "unauthorized": 401,
     "email_not_verified": 403,
+    "consent_required": 403,
     "not_found": 404,
     "already_voted": 409,
     "voting_closed": 409,

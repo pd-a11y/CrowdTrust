@@ -4,7 +4,7 @@ info:
   version: 1.5.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
-    API v1: twelve public paths for the Chrome extension and the web version, which both use this one
+    API v1: thirteen public paths for the Chrome extension and the web version, which both use this one
     API (FR-CL-4), a health check, and three internal routes that only Cloud Scheduler calls.
 
     This file is the contract. Every API change starts here, then the code (NFR-MT-1).
@@ -220,7 +220,10 @@ paths:
         The response is the first point where this user sees the crowd's numbers and the crowd's
         reason item (FR-VT-5).
 
-        Limits: 10 votes per minute and 100 per day per account (FR-VT-4).
+        An account votes only once it has agreed to a version of the privacy notice (system design
+        4.1.7); without that record the vote is 403 `consent_required` and nothing is written.
+
+        Limits: 10 votes per minute and 100 per day per account (FR-VT-4); a refused vote counts too.
       x-requirements: [FR-VT-1, FR-VT-2, FR-VT-3, FR-VT-4, FR-VT-5, NFR-SC-1, NFR-PF-3]
       security:
         - firebaseIdToken: []
@@ -245,7 +248,10 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          description: The account's email is not verified (`email_not_verified`).
+          description: >-
+            The account's email is not verified (`email_not_verified`), or the account has not agreed to the
+            privacy notice (`consent_required`): the client shows the notice and, once the user agrees,
+            records it with `POST /me/consent` and sends the vote again.
           content:
             application/json:
               schema:
@@ -440,6 +446,41 @@ paths:
       responses:
         '204':
           description: The account is deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /me/consent:
+    post:
+      tags: [account]
+      operationId: recordConsent
+      summary: Record that the user agreed to the privacy notice
+      description: |
+        The privacy notice is shown before sign-up, when the server does not know the person yet, so the
+        client remembers the version the user agreed to and sends it right after sign-in (system design
+        4.1.7). The version must be the notice's current one, otherwise 400. The account's record is made
+        here, with the version and `consented_at`, the server's time of receipt. Sending the same version
+        again changes nothing, so the time of the first agreement stays; a later version replaces both.
+        An unverified email is enough: the account agrees before it verifies.
+      x-requirements: [NFR-PR-1, NFR-SC-1]
+      security:
+        - firebaseIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/ClientVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsentRequest'
+      responses:
+        '204':
+          description: The agreement is recorded.
+        '400':
+          description: The request is malformed, or the version is not the notice's current one (`invalid_request`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -1230,8 +1271,11 @@ components:
 
     User:
       type: object
-      description: The account fields the system stores (NFR-PR-1).
-      required: [uid, email, email_verified, display_name, photo_url, reputation, is_new_account, created_at]
+      description: |
+        The account fields the system stores (NFR-PR-1). Nothing is stored before the account agrees to the
+        privacy notice: until then `display_name`, `photo_url`, `created_at` and `privacy_notice_version` are
+        null, and the rest comes from the ID token.
+      required: [uid, email, email_verified, display_name, photo_url, reputation, is_new_account, created_at, privacy_notice_version]
       properties:
         uid:
           type: string
@@ -1256,8 +1300,26 @@ components:
           type: boolean
           description: True while the new-account vote weight cap applies (FR-VT-3).
         created_at:
-          type: string
+          type: [string, 'null']
           format: date-time
+          description: When the account's record was made, which is when it first agreed to the privacy notice. Null until then.
+        privacy_notice_version:
+          type: [string, 'null']
+          description: |
+            The version of the privacy notice this account agreed to (system design 4.1.7), null while it has
+            not agreed. When it is not the version the client shows, the client asks again.
+
+    ConsentRequest:
+      type: object
+      description: Only the notice's version. The time is the server's (system design 4.1.7).
+      required: [version]
+      properties:
+        version:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: The version of the privacy notice the user agreed to.
+      additionalProperties: false
 
     VoteList:
       type: object
@@ -1463,7 +1525,7 @@ components:
       properties:
         code:
           type: string
-          enum: [invalid_request, post_unreadable, check_failed, not_found, unauthorized, email_not_verified, already_voted, voting_closed, rate_limited, service_unavailable, already_running]
+          enum: [invalid_request, post_unreadable, check_failed, not_found, unauthorized, email_not_verified, consent_required, already_voted, voting_closed, rate_limited, service_unavailable, already_running]
         message:
           type: string
           description: One English sentence for logs; clients show their own text for each code.

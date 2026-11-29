@@ -7,8 +7,7 @@ from datetime import datetime, timedelta
 from ..adapters.store import FeedbackRecord, PostRecord, ReportRecord, Transaction, VoteRecord
 from ..pipeline.audit import VERSION, ZERO
 from ..times import day_of, iso, stamp
-from .account import Accounts
-from .base import Deps, UseCase
+from .base import UseCase
 from .errors import ServiceError
 from .identity import Identity
 from .scoring import Scoring, band
@@ -18,10 +17,6 @@ REPORT_KEEP_DAYS = 30
 
 
 class Posts(UseCase):
-    def __init__(self, deps: Deps, accounts: Accounts):
-        super().__init__(deps)
-        self.accounts = accounts
-
     def result(self, record: PostRecord, identity: Identity | None, own: VoteRecord | None) -> dict:
         result = {
             "post": record.post,
@@ -54,7 +49,6 @@ class Posts(UseCase):
 
     def get_post(self, post_id: str, identity: Identity | None) -> dict:
         record = self.existing(post_id)
-        self.accounts.user_for(identity)
         return self.result(record, identity, self.own_vote(record, identity))
 
     def history(self, post_id: str) -> dict:

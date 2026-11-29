@@ -134,7 +134,7 @@ test('Which words mattered asks the API for the post’s words and shows them, a
 });
 
 test('Privacy in the Menu and on the account page opens the website’s privacy page in a new tab (25, 19)', async ({ worker, xTab, openPanel }) => {
-  await worker.evaluate(() => chrome.storage.local.set({ privacyAgreed: true }));
+  await worker.evaluate(() => chrome.storage.local.set({ privacyAgreed: '1' }));
   const tabId = await tabIdOf(worker, xTab.url());
   const panel = await openPanel(`?tab=${tabId}`);
   await expect(panel.locator('#verdict-title')).toBeVisible();

@@ -1,0 +1,177 @@
+"""The record of consent to the privacy notice (4.1.7, table 4.3): POST /me/consent makes the
+account's record with the notice's version and the server's time; GET /me returns the version;
+a vote needs the record."""
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+from fastapi.testclient import TestClient
+
+from backend.main import create_app
+from backend.pipeline.pipeline import Pipeline
+from backend.settings import Settings
+
+from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store, schema_errors
+
+BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
+START = datetime(2026, 10, 12, 12, 0, tzinfo=UTC)
+
+
+class Clock:
+    def __init__(self):
+        self.now = START
+
+    def __call__(self):
+        return self.now
+
+
+def make(**settings):
+    clock = Clock()
+    app = create_app(
+        Settings(firebase_project_id="test", **settings),
+        FakeVerifier(),
+        store=make_store(),
+        pipeline=Pipeline(reader=ReadingStub()),
+        scheduler=FakeScheduler(),
+        clock=clock,
+    )
+    return TestClient(app), clock
+
+
+def store_of(client):
+    return client.app.state.service.store
+
+
+def consent(client, version="1", token="tok-alice"):
+    return client.post("/me/consent", json={"version": version}, headers=auth(token))
+
+
+def test_consent_makes_the_account_with_the_version_and_the_servers_time():
+    client, clock = make()
+    clock.now = START + timedelta(minutes=5)
+    response = consent(client)
+    assert response.status_code == 204 and response.content == b""
+    user = store_of(client).get_user("alice")
+    assert (user.privacy_notice_version, user.consented_at) == ("1", "2026-10-12T12:05:00Z")
+    assert user.created_at == "2026-10-12T12:05:00Z"
+    assert (user.email, user.display_name) == ("alice@example.com", "Alice")
+    me = client.get("/me", headers=auth("tok-alice")).json()
+    assert schema_errors("User", me) == []
+    assert me["privacy_notice_version"] == "1" and me["created_at"] == "2026-10-12T12:05:00Z"
+
+
+def test_an_unverified_account_may_agree_before_it_verifies():
+    client, _ = make()
+    assert consent(client, token="tok-unverified").status_code == 204
+    assert store_of(client).get_user("carol").privacy_notice_version == "1"
+
+
+def test_a_wrong_version_or_a_malformed_body_is_400_and_writes_nothing():
+    client, _ = make()
+    for body in (
+        {"version": "2"},
+        {"version": ""},
+        {"version": "1" * 33},
+        {},
+        {"version": "1", "consented_at": "2020-01-01T00:00:00Z"},
+        {"version": 1},
+    ):
+        response = client.post("/me/consent", json=body, headers=auth("tok-alice"))
+        assert response.status_code == 400, body
+        assert response.json()["code"] == "invalid_request"
+        assert schema_errors("Error", response.json()) == []
+    assert store_of(client).get_user("alice") is None
+
+
+def test_consent_needs_a_token():
+    client, _ = make()
+    response = client.post("/me/consent", json={"version": "1"})
+    assert response.status_code == 401 and response.json()["code"] == "unauthorized"
+
+
+def test_agreeing_again_to_the_same_version_keeps_the_first_time():
+    client, clock = make()
+    consent(client)
+    clock.now = START + timedelta(days=2)
+    assert consent(client).status_code == 204
+    assert store_of(client).get_user("alice").consented_at == "2026-10-12T12:00:00Z"
+
+
+def test_a_new_notice_replaces_version_and_time_and_the_old_version_is_400():
+    client, clock = make()
+    consent(client)
+    service = client.app.state.service
+    service.accounts.settings = replace(service.accounts.settings, privacy_notice_version="2")
+    clock.now = START + timedelta(days=3)
+    assert consent(client, "1").status_code == 400
+    assert consent(client, "2").status_code == 204
+    user = store_of(client).get_user("alice")
+    assert (user.privacy_notice_version, user.consented_at) == ("2", "2026-10-15T12:00:00Z")
+    assert user.created_at == "2026-10-12T12:00:00Z"
+
+
+def test_before_consent_me_answers_from_the_token_and_nothing_is_stored():
+    client, _ = make()
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    assert client.get(f"/posts/{post_id}", headers=auth("tok-alice")).status_code == 200
+    me = client.get("/me", headers=auth("tok-alice")).json()
+    assert schema_errors("User", me) == []
+    assert me == {
+        "uid": "alice",
+        "email": "alice@example.com",
+        "email_verified": True,
+        "display_name": None,
+        "photo_url": None,
+        "reputation": 0.5,
+        "is_new_account": True,
+        "created_at": None,
+        "privacy_notice_version": None,
+    }
+    assert store_of(client).get_user("alice") is None
+
+
+def test_a_vote_without_consent_is_403_writes_nothing_and_counts_against_the_limit():
+    client, _ = make()
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    url = f"/posts/{post_id}/vote"
+    refused = client.post(url, json={"vote": "real"}, headers=auth("tok-alice"))
+    assert refused.status_code == 403 and refused.json()["code"] == "consent_required"
+    assert schema_errors("Error", refused.json()) == []
+    store = store_of(client)
+    assert store.get_vote(post_id, "alice") is None and store.get_user("alice") is None
+    assert store.get_post(post_id).real_votes == 0
+    assert len(client.get(f"/posts/{post_id}/history").json()["entries"]) == 1
+    # Nine more refusals use up the minute's ten votes (FR-VT-4).
+    for _ in range(9):
+        client.post(url, json={"vote": "real"}, headers=auth("tok-alice"))
+    consent(client)
+    limited = client.post(url, json={"vote": "real"}, headers=auth("tok-alice"))
+    assert limited.status_code == 429
+
+
+def test_the_email_rule_comes_before_the_consent_rule():
+    client, _ = make()
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    response = client.post(
+        f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-unverified")
+    )
+    assert response.json()["code"] == "email_not_verified"
+
+
+def test_a_vote_after_consent_counts():
+    client, _ = make()
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    consent(client)
+    voted = client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    assert voted.status_code == 200 and voted.json()["crowd"]["real_votes"] == 1
+
+
+def test_an_account_that_agreed_to_an_older_notice_still_votes():
+    client, _ = make()
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    consent(client)
+    service = client.app.state.service
+    service.accounts.settings = replace(service.accounts.settings, privacy_notice_version="2")
+    voted = client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    assert voted.status_code == 200
+    assert client.get("/me", headers=auth("tok-alice")).json()["privacy_notice_version"] == "1"

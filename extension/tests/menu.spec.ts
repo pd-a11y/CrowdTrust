@@ -36,7 +36,7 @@ test('Check another post in the Menu opens the paste box', async ({ worker, xTab
 });
 
 test('Clear data on this device forgets the last scores seen and leaves you signed in (19d)', async ({ worker, xTab, openPanel }) => {
-  await worker.evaluate(() => chrome.storage.local.set({ 'seen:x:1': 51, 'seen:index': ['x:1'], privacyAgreed: true }));
+  await worker.evaluate(() => chrome.storage.local.set({ 'seen:x:1': 51, 'seen:index': ['x:1'], privacyAgreed: '1' }));
   const tabId = await tabIdOf(worker, xTab.url());
   const panel = await openPanel(`?tab=${tabId}`);
   await expect(panel.locator('#verdict-title')).toBeVisible();
@@ -52,5 +52,5 @@ test('Clear data on this device forgets the last scores seen and leaves you sign
   await expect(panel.locator('.ct-account__email')).toHaveText('sample.reader@example.com');
   const left = await worker.evaluate(() => chrome.storage.local.get(null));
   expect(Object.keys(left).filter((k) => k.startsWith('seen:'))).toEqual([]);
-  expect(left.privacyAgreed).toBe(true);
+  expect(left.privacyAgreed).toBe('1');
 });

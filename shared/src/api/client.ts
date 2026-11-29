@@ -1,5 +1,5 @@
 import { ApiError, errorFrom } from './errors';
-import type { Check, CheckRequest, Explanation, FeedbackRequest, History, NeedsVotesList, PostId, Progress, ReportRequest, Result, User, Vote, VoteList, VoteResult } from './types';
+import type { Check, CheckRequest, ConsentRequest, Explanation, FeedbackRequest, History, NeedsVotesList, PostId, Progress, ReportRequest, Result, User, Vote, VoteList, VoteResult } from './types';
 
 /** Current Firebase ID token, or null when signed out. */
 export type TokenSource = () => Promise<string | null>;
@@ -83,6 +83,8 @@ export function createApi({ baseUrl, token, fetch: f = globalThis.fetch.bind(glo
     /** FR-CL-8: Report a problem, kept for the team. */
     report: async (id: PostId, report: ReportRequest) => void (await request('POST', `/posts/${enc(id)}/reports`, 'optional', report)),
     getMe: async () => json<User>(await request('GET', '/me', 'required')),
+    /** System design 4.1.7: the version of the privacy notice the user agreed to, recorded with the server's time. */
+    recordConsent: async (version: string) => void (await request('POST', '/me/consent', 'required', { version } satisfies ConsentRequest)),
     deleteMe: async () => void (await request('DELETE', '/me', 'required')),
     listMyVotes: async () => json<VoteList>(await request('GET', '/me/votes', 'required')),
     listNeedsVotes: async () => json<NeedsVotesList>(await request('GET', '/needs-votes', 'required')),

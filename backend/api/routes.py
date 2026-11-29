@@ -206,6 +206,11 @@ def public_routes(
     def get_me(who: Required):
         return service.me(who)
 
+    @app.post("/me/consent", status_code=204)
+    def record_consent(body: models.ConsentRequest, who: Required):
+        service.consent(body.version, who)
+        return Response(status_code=204)
+
     @app.delete("/me", status_code=204)
     def delete_me(who: Required):
         service.delete_me(who)

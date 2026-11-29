@@ -56,6 +56,11 @@ class Settings:
     # 4.1.6, C-8: the study switch. Only while it is on are the answers to "Was this explanation
     # helpful?" stored, and only for a participant (FR-CL-7); it is turned on after ethics approval.
     study: bool = field(default_factory=lambda: _flag("STUDY"))
+    # 4.1.7: the version of the privacy notice the clients show (14b). An account agrees to it
+    # through POST /me/consent; change it, and the clients' NOTICE_VERSION, when the notice changes.
+    privacy_notice_version: str = field(
+        default_factory=lambda: _text("PRIVACY_NOTICE_VERSION", "1")
+    )
     # 4.2.5: the level of the service's own log lines (libraries log from WARNING).
     log_level: str = field(default_factory=lambda: _text("LOG_LEVEL", "INFO").upper())
     # FR-VT-3: a new account's vote weighs at most this much, for this many days.

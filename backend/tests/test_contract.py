@@ -46,6 +46,9 @@ def test_every_response_matches_its_schema(client):
     )
     assert schema_errors("Check", client.get(f"/checks/{check.json()['check_id']}").json()) == []
     assert schema_errors("Health", client.get("/health").json()) == []
+    agreed = client.post("/me/consent", json={"version": "1"}, headers=auth("tok-bob"))
+    assert agreed.status_code == 204 and agreed.content == b""
+    assert client.get("/me", headers=auth("tok-bob")).json()["privacy_notice_version"] == "1"
     explanation = client.get(f"/posts/{post_id}/explanation")
     assert explanation.status_code == 200, explanation.text
     assert schema_errors("Explanation", explanation.json()) == []
@@ -74,6 +77,8 @@ def test_errors_match_the_error_schema(client):
         client.post("/posts/x%3A1/reports", json={"option": "other", "note": "x" * 501}),
         client.put("/checks", json={"url": BUSES}),
         client.delete("/posts/x%3A1"),
+        client.post("/me/consent", json={"version": "0"}, headers=auth("tok-alice")),
+        client.post("/me/consent", json={"version": "1"}),
     ):
         assert schema_errors("Error", response.json()) == [], response.text
 

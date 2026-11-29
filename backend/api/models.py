@@ -49,6 +49,7 @@ class Error(Model):
         "not_found",
         "unauthorized",
         "email_not_verified",
+        "consent_required",
         "already_voted",
         "voting_closed",
         "rate_limited",
@@ -230,7 +231,12 @@ class User(Model):
     photo_url: str | None
     reputation: float = Field(ge=0, le=1)
     is_new_account: bool
-    created_at: str
+    created_at: str | None
+    privacy_notice_version: str | None
+
+
+class ConsentRequest(Model):
+    version: str = Field(min_length=1, max_length=32)
 
 
 class VoteRecord(Model):

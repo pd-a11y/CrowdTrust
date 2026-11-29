@@ -35,8 +35,17 @@ export interface AuthPort {
   signOut(): Promise<void>;
 }
 
-/** Whether this browser has shown the privacy notice and the user agreed (FR-VT-7). */
+/**
+ * The version of the privacy notice this build shows (14b). The server's `PRIVACY_NOTICE_VERSION` names the same one:
+ * change both when the notice's text changes.
+ */
+export const NOTICE_VERSION = '1';
+
+/**
+ * The version of the privacy notice this browser showed and the user agreed to, or null (FR-VT-7, system design 4.1.7).
+ * The flow sends it to `POST /me/consent` right after sign-in, since the notice comes before the server knows the user.
+ */
 export interface ConsentStore {
-  get(): Promise<boolean>;
-  set(): Promise<void>;
+  get(): Promise<string | null>;
+  set(version: string): Promise<void>;
 }

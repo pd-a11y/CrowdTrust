@@ -4,7 +4,7 @@ from backend.main import create_app
 from backend.pipeline.pipeline import Pipeline
 from backend.settings import Settings
 
-from .conftest import ReadingStub, auth, make_store
+from .conftest import ReadingStub, agree, auth, make_store
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 CROWD_NUMBERS = ("weight", "real_share", "n_eff", "real_votes", "fake_votes")
@@ -64,7 +64,7 @@ def test_votes_change_the_score_and_log_one_entry_a_day(verifier):
         store=make_store(),
         pipeline=Pipeline(reader=ReadingStub()),
     )
-    client = TestClient(app)
+    client = agree(TestClient(app))
     post_id = checked(client)
     scores = [
         client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth(t)).json()[

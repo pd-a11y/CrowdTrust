@@ -17,13 +17,20 @@ class Votes(UseCase):
         self.accounts = accounts
 
     def vote(self, post_id: str, choice: str, identity: Identity) -> dict:
+        """One vote (4.2.2). The email rule comes first, outside the transaction. The transaction
+        reads the account's record first: an account that has not agreed to the privacy notice has
+        none, or one without a version, and is refused with consent_required, writing nothing
+        (4.1.7). An account that agreed to an older version still votes: the client reads the
+        version in GET /me and asks again."""
         if not identity.email_verified:
             raise ServiceError("email_not_verified", "Verify the email first.")
-        user = self.accounts.user_for(identity)
 
         def txn(tx: Transaction):
-            # Three reads (the post, this account's vote, the day's entry), then three writes
-            # (4.1.4).
+            # Four reads (the account, the post, this account's vote, the day's entry), then three
+            # writes (4.1.4, C.1).
+            user = tx.get_user(identity.uid)
+            if user is None or not user.privacy_notice_version:
+                raise ServiceError("consent_required", "Agree to the privacy notice first.")
             record = tx.get_post(post_id)
             if record is None or record.score is None:
                 raise ServiceError("not_found", "No such post.")

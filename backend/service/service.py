@@ -63,7 +63,7 @@ class Service:
             delete_identity or _no_identity_provider,
         )
         self.accounts = Accounts(deps)
-        self.posts = Posts(deps, self.accounts)
+        self.posts = Posts(deps)
         self.leases = Leases(deps)
         self.checks = Checks(deps, self.posts, self.leases)
         self.votes = Votes(deps, self.posts, self.accounts)
@@ -116,7 +116,10 @@ class Service:
         return self.votes.my_votes(identity)
 
     # ------------------------------------------------------------------ Account
-    # me, my votes, delete
+    # consent, me, my votes, delete
+
+    def consent(self, version: str, identity: Identity) -> None:
+        return self.accounts.consent(version, identity)
 
     def me(self, identity: Identity) -> dict:
         return self.accounts.me(identity)

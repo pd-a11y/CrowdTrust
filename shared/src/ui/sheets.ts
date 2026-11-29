@@ -11,7 +11,7 @@ export type Sheet =
   | { kind: 'choose'; from: 'menu' | 'page' }
   /** Over a result the Menu starts with Check another post and ends with Report a problem (FR-CL-8). */
   | { kind: 'menu'; email: string | null; overResult: boolean }
-  | { kind: 'privacy'; next: 'google' | 'email' }
+  | { kind: 'privacy'; next: 'google' | 'email' | 'vote' }
   | { kind: 'sign_up'; email: string; error: AuthErrorCode | null }
   | { kind: 'sign_in'; email: string; error: AuthErrorCode | null }
   | { kind: 'reset'; email: string; error: AuthErrorCode | null }

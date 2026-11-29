@@ -17,6 +17,7 @@ export type User = S['User'];
 export type VoteList = S['VoteList'];
 export type NeedsVotesList = S['NeedsVotesList'];
 export type FeedbackRequest = S['FeedbackRequest'];
+export type ConsentRequest = S['ConsentRequest'];
 export type ReportRequest = S['ReportRequest'];
 export type UnreadableReason = NonNullable<S['Error']['reason']>;
 export type Score = S['Score'];

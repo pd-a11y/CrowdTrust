@@ -122,7 +122,10 @@ export interface paths {
          *     The response is the first point where this user sees the crowd's numbers and the crowd's
          *     reason item (FR-VT-5).
          *
-         *     Limits: 10 votes per minute and 100 per day per account (FR-VT-4).
+         *     An account votes only once it has agreed to a version of the privacy notice (system design
+         *     4.1.7); without that record the vote is 403 `consent_required` and nothing is written.
+         *
+         *     Limits: 10 votes per minute and 100 per day per account (FR-VT-4); a refused vote counts too.
          */
         post: operations["votePost"];
         delete?: never;
@@ -257,6 +260,31 @@ export interface paths {
          * @description Deletes the account and its personal data. Its votes are kept only in anonymous form, so past scores still match the history (FR-HS-5).
          */
         delete: operations["deleteMe"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record that the user agreed to the privacy notice
+         * @description The privacy notice is shown before sign-up, when the server does not know the person yet, so the
+         *     client remembers the version the user agreed to and sends it right after sign-in (system design
+         *     4.1.7). The version must be the notice's current one, otherwise 400. The account's record is made
+         *     here, with the version and `consented_at`, the server's time of receipt. Sending the same version
+         *     again changes nothing, so the time of the first agreement stays; a later version replaces both.
+         *     An unverified email is enough: the account agrees before it verifies.
+         */
+        post: operations["recordConsent"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -741,7 +769,11 @@ export interface components {
             reasons: components["schemas"]["Reasons"];
             crowd: components["schemas"]["Crowd"];
         };
-        /** @description The account fields the system stores (NFR-PR-1). */
+        /**
+         * @description The account fields the system stores (NFR-PR-1). Nothing is stored before the account agrees to the
+         *     privacy notice: until then `display_name`, `photo_url`, `created_at` and `privacy_notice_version` are
+         *     null, and the rest comes from the ID token.
+         */
         User: {
             uid: string;
             /** Format: email */
@@ -758,8 +790,21 @@ export interface components {
             reputation: number;
             /** @description True while the new-account vote weight cap applies (FR-VT-3). */
             is_new_account: boolean;
-            /** Format: date-time */
-            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the account's record was made, which is when it first agreed to the privacy notice. Null until then.
+             */
+            created_at: string | null;
+            /**
+             * @description The version of the privacy notice this account agreed to (system design 4.1.7), null while it has
+             *     not agreed. When it is not the version the client shows, the client asks again.
+             */
+            privacy_notice_version: string | null;
+        };
+        /** @description Only the notice's version. The time is the server's (system design 4.1.7). */
+        ConsentRequest: {
+            /** @description The version of the privacy notice the user agreed to. */
+            version: string;
         };
         VoteList: {
             votes: components["schemas"]["VoteRecord"][];
@@ -867,7 +912,7 @@ export interface components {
         };
         Error: {
             /** @enum {string} */
-            code: "invalid_request" | "post_unreadable" | "check_failed" | "not_found" | "unauthorized" | "email_not_verified" | "already_voted" | "voting_closed" | "rate_limited" | "service_unavailable" | "already_running";
+            code: "invalid_request" | "post_unreadable" | "check_failed" | "not_found" | "unauthorized" | "email_not_verified" | "consent_required" | "already_voted" | "voting_closed" | "rate_limited" | "service_unavailable" | "already_running";
             /** @description One English sentence for logs; clients show their own text for each code. */
             message: string;
             /**
@@ -1127,7 +1172,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            /** @description The account's email is not verified (`email_not_verified`). */
+            /** @description The account's email is not verified (`email_not_verified`), or the account has not agreed to the privacy notice (`consent_required`): the client shows the notice and, once the user agrees, records it with `POST /me/consent` and sends the vote again. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -1308,6 +1353,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    recordConsent: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsentRequest"];
+            };
+        };
+        responses: {
+            /** @description The agreement is recorded. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request is malformed, or the version is not the notice's current one (`invalid_request`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
             };
             401: components["responses"]["Unauthorized"];
         };

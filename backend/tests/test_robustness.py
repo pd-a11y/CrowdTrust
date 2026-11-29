@@ -27,7 +27,7 @@ from backend.pipeline.pipeline import Pipeline
 from backend.service.identity import Identity
 from backend.settings import Settings
 
-from .conftest import FakeScheduler, FakeVerifier, auth, make_store, schema_errors
+from .conftest import FakeScheduler, FakeVerifier, agree, auth, make_store, schema_errors
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 FAST = Settings(
@@ -149,7 +149,9 @@ def make(settings=FAST, store=None, verifier=None, **deps):
         pipeline=pipeline,
         scheduler=FakeScheduler(),
     )
-    return TestClient(app, raise_server_exceptions=False), pipeline
+    client = TestClient(app, raise_server_exceptions=False)
+    # In maintenance every public route answers 503, the consent too.
+    return (client if settings.maintenance_mode else agree(client)), pipeline
 
 
 SCHED = {"Authorization": "Bearer sched-ok"}
@@ -322,6 +324,7 @@ def test_fifty_concurrent_votes_count_once_each_and_score_like_a_sequential_run(
 
     def voted(choices, concurrent):
         client, _ = make(verifier=ManyUsers())
+        agree(client, [f"tok-user-{n}" for _, n in choices])
         post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
 
         def cast(choice_n):

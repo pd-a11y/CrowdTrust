@@ -34,8 +34,16 @@ def _float(name: str, default: float) -> float:
     return float(value) if value else default
 
 
+# C.2, figure 4.2: one image, two Cloud Run services. The deployment gives each its role; unset is
+# one process with every route, which is what a laptop and the tests run.
+SERVICE_ROLES = ("public", "internal", "all")
+
+
 @dataclass(frozen=True)
 class Settings:
+    # public: the public routes (crowdtrust-api); internal: the three routes Cloud Scheduler calls
+    # (crowdtrust-jobs); all: both. The other side's paths answer 404 (4.1.7).
+    service_role: str = field(default_factory=lambda: _text("SERVICE_ROLE", "all"))
     firebase_project_id: str = field(
         default_factory=lambda: os.environ.get("FIREBASE_PROJECT_ID", "")
     )
@@ -102,8 +110,8 @@ class Settings:
     # 4.2.3, table 4.9: what a 503 asks the client to wait, in seconds.
     store_retry_after_s: int = 1
     service_retry_after_s: int = 5
-    # 4.2.5: maintenance mode answers every public route with 503; internal routes and /health go
-    # on.
+    # 4.2.5: maintenance mode answers every public and internal route with 503 (the three jobs are
+    # paused with it, infra/maintenance.sh); only /health and CORS preflights go on.
     maintenance_mode: bool = field(default_factory=lambda: _flag("MAINTENANCE_MODE"))
     maintenance_retry_after_s: int = 300
 
@@ -131,3 +139,20 @@ class Settings:
     chain_timeout_s: float = 10.0
     # Table 4.10: a warning in the log when the recorder's wallet holds less than this (0.05 ETH).
     chain_low_balance_wei: int = 50_000_000_000_000_000
+
+    def __post_init__(self):
+        if self.service_role not in SERVICE_ROLES:
+            raise ValueError(
+                f"SERVICE_ROLE is {self.service_role!r}: it must be public, internal or all"
+            )
+
+    @property
+    def serves_public(self) -> bool:
+        """The public routes are mounted (the public service, or one process with both)."""
+        return self.service_role in ("public", "all")
+
+    @property
+    def serves_internal(self) -> bool:
+        """The three internal routes are mounted (the internal service, or one process with
+        both)."""
+        return self.service_role in ("internal", "all")

@@ -4,12 +4,14 @@ running instance, with no key and no token:
     python tools/smoke.py --url https://smoke---crowdtrust-api-123456.asia-southeast1.run.app \\
         [--origin https://crowdtrust.web.app] [--version stub-0] [--timeout 10] [--retries 10]
 
-Four requests. GET /health answers 200 with status ok and the model loaded (and the expected
-version, when given); it is retried while the address is still being routed. GET /audit/<yesterday>
-answers 200 or 404, never 503, which shows the instance reaches Firestore as its service account.
-A preflight from the given origin gets the CORS header (the allowed origins are configured). An
-unknown path gets the API's own 404 body (the `Error` schema with `code`, FR-HS-9). Exit 0 when
-every step passes.
+Five requests, for the public service. GET /health answers 200 with status ok and the model
+loaded (and the expected version, when given); it is retried while the address is still being
+routed. GET /audit/<yesterday> answers 200 or 404, never 503, which shows the instance reaches
+Firestore as its service account. A preflight from the given origin gets the CORS header (the
+allowed origins are configured). An unknown path gets the API's own 404 body (the `Error`
+schema with `code`, FR-HS-9). POST /internal/recheck gets the same 404: the public service mounts
+no internal route (C.2), so a revision deployed without SERVICE_ROLE=public fails here. Exit 0
+when every step passes.
 """
 
 from __future__ import annotations
@@ -113,6 +115,15 @@ def run(
         results.append(("GET /no-such-path", ok, f"{status} {data[:200]!r}"))
     except OSError as error:
         results.append(("GET /no-such-path", False, str(error)))
+
+    # C.2: the public service has no internal route, so a revision deployed without its role
+    # (which would mount every route) is caught here.
+    try:
+        status, _, data = fetch("POST", base + "/internal/recheck", {})
+        ok = status == 404 and body_of(data).get("code") == "not_found"
+        results.append(("POST /internal/recheck", ok, f"{status} {data[:200]!r}"))
+    except OSError as error:
+        results.append(("POST /internal/recheck", False, str(error)))
     return results
 
 

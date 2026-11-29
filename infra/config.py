@@ -1,12 +1,16 @@
 """The production environment's names, derived from config/prod.env in one place (system design
 4.1.9), so the CD workflow and the infra/ scripts agree on them.
 
-    python infra/config.py check         # the file holds only known keys and no secret
-    python infra/config.py env           # KEY=value lines of the derived names (GITHUB_ENV, eval)
-    python infra/config.py runtime-yaml  # the Cloud Run revision's environment, for --env-vars-file
+    python infra/config.py check                  # only known keys and no secret
+    python infra/config.py env                    # KEY=value lines of the derived names
+    python infra/config.py runtime-yaml public    # a revision's environment, for --env-vars-file:
+    python infra/config.py runtime-yaml internal  #   the public service's, or the internal one's
 
-The service accounts, the image, the service's URL and the secrets' names follow from the project
-and the region; nothing here is a secret.
+One image runs as two Cloud Run services (figure 4.2, C.2): the public one (CLOUD_RUN_SERVICE,
+SERVICE_ROLE=public) and the internal one (CLOUD_RUN_JOBS_SERVICE, SERVICE_ROLE=internal), each
+with its own service account and only the secrets it needs (4.1.7). The service accounts, the
+image, the services' URLs and the secrets' names follow from the project and the region; nothing
+here is a secret.
 """
 
 import json
@@ -24,6 +28,10 @@ SECRETS = {
     "chain-rpc-url": "CHAIN_RPC_URL",
     "factcheck-api-key": "FACTCHECK_API_KEY",
 }
+# 4.1.7: the public service reads the fact-check key and the HMAC key; the internal one all four.
+# The signing key and the RPC URL never reach the process that faces the internet.
+PUBLIC_SECRETS = ("audit-hmac-key", "factcheck-api-key")
+JOBS_SECRETS = tuple(SECRETS)
 # Never in config/prod.env: the secrets, and values the build or the platform provides.
 FORBIDDEN = frozenset(SECRETS.values()) | {
     "VITE_FIREBASE_API_KEY",
@@ -31,6 +39,8 @@ FORBIDDEN = frozenset(SECRETS.values()) | {
     "SCHEDULER_AUDIENCE",
     "SCHEDULER_SERVICE_ACCOUNT",
     "MODEL_VERSION",
+    # C.2: the deployment gives each service its role.
+    "SERVICE_ROLE",
 }
 
 GOOGLE_CLOUD = (
@@ -48,6 +58,10 @@ CLOUD_RUN = (
     "CLOUD_RUN_MAX_INSTANCES",
     "CLOUD_RUN_CONCURRENCY",
     "CLOUD_RUN_TIMEOUT",
+    "CLOUD_RUN_JOBS_SERVICE",
+    "CLOUD_RUN_JOBS_TIMEOUT",
+    "CLOUD_RUN_JOBS_MAX_INSTANCES",
+    "CLOUD_RUN_JOBS_CONCURRENCY",
 )
 # The keys that become the revision's environment, read by backend/settings.py.
 RUNTIME = (
@@ -96,7 +110,9 @@ KNOWN = GOOGLE_CLOUD + CLOUD_RUN + RUNTIME + SCHEDULER + FRONT_END
 
 # The once-only identities of 4.1.9, by what they do.
 SERVICE_ACCOUNTS = {
-    "RUN_SERVICE_ACCOUNT": "crowdtrust-api",  # the service: Firestore, the four secrets, accounts
+    # The public service: Firestore, two secrets, Firebase accounts (DELETE /me).
+    "RUN_SERVICE_ACCOUNT": "crowdtrust-api",
+    "JOBS_SERVICE_ACCOUNT": "crowdtrust-jobs",  # the internal service: Firestore, the four secrets
     "SCHEDULER_SERVICE_ACCOUNT": "crowdtrust-scheduler",  # Cloud Scheduler's OIDC tokens
     "DEPLOY_SERVICE_ACCOUNT": "crowdtrust-deploy",  # CD, from main only
     "PREVIEW_SERVICE_ACCOUNT": "crowdtrust-preview",  # Hosting preview channels, from pull requests
@@ -126,13 +142,20 @@ def problems(values: dict[str, str]) -> list[str]:
     return found
 
 
+def bindings(secrets: tuple[str, ...]) -> str:
+    """--set-secrets' value: VARIABLE=secret:latest, comma-separated."""
+    return ",".join(f"{SECRETS[name]}={name}:latest" for name in secrets)
+
+
 def names(values: dict[str, str]) -> dict[str, str]:
-    """The derived names. The service's URL is Cloud Run's deterministic one,
-    https://SERVICE-PROJECT_NUMBER.REGION.run.app, which the scheduler's tokens name as audience."""
+    """The derived names. A service's URL is Cloud Run's deterministic one,
+    https://SERVICE-PROJECT_NUMBER.REGION.run.app; the internal service's is the audience of the
+    scheduler's tokens and the target of its jobs."""
     project = values.get("GCP_PROJECT_ID", "")
     number = values.get("GCP_PROJECT_NUMBER", "")
     region = values.get("GCP_REGION", "asia-southeast1")
     service = values.get("CLOUD_RUN_SERVICE", "crowdtrust-api")
+    jobs_service = values.get("CLOUD_RUN_JOBS_SERVICE", "crowdtrust-jobs")
     repository = values.get("ARTIFACT_REPOSITORY", "crowdtrust")
     derived = {
         key: f"{account}@{project}.iam.gserviceaccount.com"
@@ -142,8 +165,10 @@ def names(values: dict[str, str]) -> dict[str, str]:
         {
             "IMAGE": f"{region}-docker.pkg.dev/{project}/{repository}/api",
             "SERVICE_URL": f"https://{service}-{number}.{region}.run.app",
+            "JOBS_SERVICE_URL": f"https://{jobs_service}-{number}.{region}.run.app",
             "SMOKE_TAG": "smoke",
-            "SECRET_BINDINGS": ",".join(f"{env}={name}:latest" for name, env in SECRETS.items()),
+            "SECRET_BINDINGS": bindings(PUBLIC_SECRETS),
+            "JOBS_SECRET_BINDINGS": bindings(JOBS_SECRETS),
             "WIF_POOL": "github",
             "WIF_PROVIDER": "crowdtrust",
         }
@@ -151,20 +176,28 @@ def names(values: dict[str, str]) -> dict[str, str]:
     return derived
 
 
-def runtime_env(values: dict[str, str]) -> dict[str, str]:
-    """The revision's environment: the service's section, the project for Firestore and Firebase,
-    and the scheduler's audience and account. The secrets are mounted separately (SECRET_BINDINGS)
-    and MODEL_VERSION is baked into the image."""
+ROLES = ("public", "internal")
+
+
+def runtime_env(values: dict[str, str], role: str) -> dict[str, str]:
+    """A revision's environment: the service's section, the project for Firestore and Firebase, and
+    the service's SERVICE_ROLE; only the internal service gets the scheduler's audience (its own
+    URL) and account, which only its routes check. The secrets are mounted separately
+    (SECRET_BINDINGS, JOBS_SECRET_BINDINGS) and MODEL_VERSION is baked into the image."""
+    if role not in ROLES:
+        raise ValueError(f"role {role!r}: public or internal")
     derived = names(values)
     env = {key: values.get(key, "") for key in RUNTIME}
     env.update(
         {
             "GOOGLE_CLOUD_PROJECT": values.get("GCP_PROJECT_ID", ""),
             "FIREBASE_PROJECT_ID": values.get("GCP_PROJECT_ID", ""),
-            "SCHEDULER_AUDIENCE": derived["SERVICE_URL"],
-            "SCHEDULER_SERVICE_ACCOUNT": derived["SCHEDULER_SERVICE_ACCOUNT"],
+            "SERVICE_ROLE": role,
         }
     )
+    if role == "internal":
+        env["SCHEDULER_AUDIENCE"] = derived["JOBS_SERVICE_URL"]
+        env["SCHEDULER_SERVICE_ACCOUNT"] = derived["SCHEDULER_SERVICE_ACCOUNT"]
     return env
 
 
@@ -184,10 +217,9 @@ def main(argv: list[str] | None = None, path: pathlib.Path = PROD_ENV) -> int:
         sys.stdout.write("config/prod.env: every key known, no secret\n")
     elif command == "env":
         sys.stdout.write("".join(f"{key}={value}\n" for key, value in names(values).items()))
-    elif command == "runtime-yaml":
-        sys.stdout.write(
-            "".join(f"{key}: {json.dumps(value)}\n" for key, value in runtime_env(values).items())
-        )
+    elif command == "runtime-yaml" and len(args) == 2 and args[1] in ROLES:
+        env = runtime_env(values, args[1])
+        sys.stdout.write("".join(f"{key}: {json.dumps(value)}\n" for key, value in env.items()))
     else:
         sys.stderr.write(__doc__)
         return 2

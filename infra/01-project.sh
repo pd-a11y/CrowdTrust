@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Once per project (system design 4.1.9): the APIs, the image repository with its cleanup policy,
-# the database with its backups, the bucket of the model weights, and the four service accounts
+# the database with its backups, the bucket of the model weights, and the five service accounts
 # with their roles. Safe to run again: every step finds what exists.
 #
 #   infra/01-project.sh
@@ -47,15 +47,20 @@ if [ -n "${MODEL_BUCKET:-}" ]; then
 fi
 
 say "Service accounts (infra/config.py names them)"
-ensure_service_account crowdtrust-api "CrowdTrust API: the Cloud Run service"
+ensure_service_account crowdtrust-api "CrowdTrust API: the public Cloud Run service"
+ensure_service_account crowdtrust-jobs "CrowdTrust jobs: the internal Cloud Run service"
 ensure_service_account crowdtrust-scheduler "CrowdTrust scheduler: Cloud Scheduler's OIDC tokens"
 ensure_service_account crowdtrust-deploy "CrowdTrust CD: GitHub Actions on main"
 ensure_service_account crowdtrust-preview "CrowdTrust previews: GitHub Actions on pull requests"
 
-say "The service: Firestore, Firebase accounts (DELETE /me) and logs; the four secrets come with 02-secrets.sh"
+say "The public service: Firestore, Firebase accounts (DELETE /me) and logs; its two secrets come with 02-secrets.sh"
 grant_project_role "serviceAccount:$RUN_SERVICE_ACCOUNT" roles/datastore.user
 grant_project_role "serviceAccount:$RUN_SERVICE_ACCOUNT" roles/firebaseauth.admin
 grant_project_role "serviceAccount:$RUN_SERVICE_ACCOUNT" roles/logging.logWriter
+
+say "The internal service (C.2): Firestore and logs; its four secrets come with 02-secrets.sh"
+grant_project_role "serviceAccount:$JOBS_SERVICE_ACCOUNT" roles/datastore.user
+grant_project_role "serviceAccount:$JOBS_SERVICE_ACCOUNT" roles/logging.logWriter
 
 say "CD: revisions, images, the database's rules, indexes and TTL, the website"
 grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/run.admin
@@ -65,10 +70,12 @@ grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/firebaserules.
 grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/firebasehosting.admin
 grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/firebase.viewer
 grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/serviceusage.serviceUsageConsumer
-# A revision runs as the service's account, so the deployer must be allowed to act as it.
-gcloud iam service-accounts add-iam-policy-binding "$RUN_SERVICE_ACCOUNT" \
-  --member "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" --role roles/iam.serviceAccountUser --quiet >/dev/null
-echo "roles/iam.serviceAccountUser on $RUN_SERVICE_ACCOUNT -> $DEPLOY_SERVICE_ACCOUNT"
+# A revision runs as its service's account, so the deployer must be allowed to act as both.
+for account in "$RUN_SERVICE_ACCOUNT" "$JOBS_SERVICE_ACCOUNT"; do
+  gcloud iam service-accounts add-iam-policy-binding "$account" \
+    --member "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" --role roles/iam.serviceAccountUser --quiet >/dev/null
+  echo "roles/iam.serviceAccountUser on $account -> $DEPLOY_SERVICE_ACCOUNT"
+done
 if [ -n "${MODEL_BUCKET:-}" ]; then
   gcloud storage buckets add-iam-policy-binding "$MODEL_BUCKET" \
     --member "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" --role roles/storage.objectViewer >/dev/null

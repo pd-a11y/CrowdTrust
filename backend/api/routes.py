@@ -2,6 +2,10 @@
 CORS, the Error model, the caller's identity and the rate limits (figure 4.1, API layer).
 
 The routes come in two sets, the public ones and the internal ones the scheduler calls (4.1.3).
+`Settings.service_role` decides which are mounted (C.2, figure 4.2): the public service has only
+the public paths, the internal service only the three internal routes, and a path of the other
+side answers 404 not_found like any unknown path. GET /health is on both: it is each service's
+startup probe.
 """
 
 import json
@@ -33,13 +37,36 @@ CLIENT_VERSION_LOGGED = 64
 
 def create_api(
     service: Service,
-    verifier: Verifier,
-    scheduler: SchedulerVerifier,
+    verifier: Verifier | None,
+    scheduler: SchedulerVerifier | None,
     settings: Settings,
     limits: RateLimiter,
 ) -> FastAPI:
+    """The verifier is needed only with the public routes, the scheduler's only with the internal
+    ones."""
     app = FastAPI(title="CrowdTrust API", version="1.5.0")
     app.state.service = service
+
+    # A middleware added later runs outside the ones added before it: the log line is outermost,
+    # then CORS, then maintenance, so a maintenance 503 carries the CORS headers and the browser
+    # can read it.
+    @app.middleware("http")
+    async def maintenance(request: Request, call_next):
+        """Maintenance mode (4.2.5): the public and the internal routes alike answer 503, so
+        nothing is written (the three jobs are paused with it, infra/maintenance.sh). /health goes
+        on answering, since it is the platform's probe, and so does a CORS preflight."""
+        held = request.url.path != "/health" and request.method != "OPTIONS"
+        if settings.maintenance_mode and held:
+            service.metrics.event("maintenance_503")
+            return error_response(
+                ServiceError(
+                    "service_unavailable",
+                    "CrowdTrust is in maintenance.",
+                    retry_after=settings.maintenance_retry_after_s,
+                )
+            )
+        return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
@@ -52,29 +79,16 @@ def create_api(
     errors.install(app, service.metrics, settings)
 
     @app.middleware("http")
-    async def guard_and_log(request: Request, call_next):
-        """Maintenance mode (4.2.5) in front of the public routes, and one JSON log line per request
-        (4.1.7), with the client's version when the request names it (4.1.3).
-        """
+    async def log_request(request: Request, call_next):
+        """One JSON log line per request (4.1.7), with the client's version when the request names
+        it (4.1.3)."""
         started = time.monotonic()
-        path = request.url.path
-        public = not path.startswith("/internal") and path != "/health"
-        if settings.maintenance_mode and public and request.method != "OPTIONS":
-            service.metrics.event("maintenance_503")
-            response = error_response(
-                ServiceError(
-                    "service_unavailable",
-                    "CrowdTrust is in maintenance.",
-                    retry_after=settings.maintenance_retry_after_s,
-                )
-            )
-        else:
-            response = await call_next(request)
+        response = await call_next(request)
         trace = request.headers.get("X-Cloud-Trace-Context", "").split("/")[0]
         line = {
             "request_id": trace or uuid.uuid4().hex[:16],
             "method": request.method,
-            "path": path,
+            "path": request.url.path,
             "status": response.status_code,
             "ms": round((time.monotonic() - started) * 1000),
         }
@@ -130,21 +144,16 @@ def create_api(
     Required = Annotated[Identity, Depends(signed_in)]
     Scheduled = Annotated[None, Depends(scheduled)]
 
-    public_routes(app, service, settings, rate_limit, Optional, Required)
-    internal_routes(app, service, Scheduled)
+    health_route(app, service, settings)
+    if settings.serves_public:
+        public_routes(app, service, settings, rate_limit, Optional, Required)
+    if settings.serves_internal:
+        internal_routes(app, service, Scheduled)
     return app
 
 
-def public_routes(
-    app: FastAPI, service: Service, settings: Settings, rate_limit, Optional, Required
-) -> None:
-    """The routes of the public service (4.1.3)."""
-
-    def check_limit(request: Request) -> None:
-        # 4.1.7: the checks and the word-level explanation (B.6) share one key per IP.
-        key = f"checks__{client_ip(request)}"
-        per_minute, per_day = settings.checks_per_minute, settings.checks_per_day
-        rate_limit(key, per_minute, per_day, "Too many checks.", daily_503=True)
+def health_route(app: FastAPI, service: Service, settings: Settings) -> None:
+    """GET /health, on both services: the startup probe of each (C.4)."""
 
     @app.get("/health", response_model=models.Health)
     def health():
@@ -157,6 +166,18 @@ def public_routes(
                 retry_after=settings.service_retry_after_s,
             )
         return state
+
+
+def public_routes(
+    app: FastAPI, service: Service, settings: Settings, rate_limit, Optional, Required
+) -> None:
+    """The routes of the public service (4.1.3)."""
+
+    def check_limit(request: Request) -> None:
+        # 4.1.7: the checks and the word-level explanation (B.6) share one key per IP.
+        key = f"checks__{client_ip(request)}"
+        per_minute, per_day = settings.checks_per_minute, settings.checks_per_day
+        rate_limit(key, per_minute, per_day, "Too many checks.", daily_503=True)
 
     @app.post("/checks", response_model=models.Check, response_model_exclude_unset=True)
     def create_check(

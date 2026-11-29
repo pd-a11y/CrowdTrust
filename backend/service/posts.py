@@ -65,8 +65,9 @@ class Posts(UseCase):
         closed = record.score["basis"] == "fact_check"
         shown = own is not None or closed
         held = voting_held(record, day_of(self.now()))
+        reopens_on = record.voting_reopens_on if held else None
         result["reasons"] = Scoring.reasons(record.items, crowd, shown)
-        result["crowd"] = Scoring.crowd_view(crowd, closed, own, identity, held)
+        result["crowd"] = Scoring.crowd_view(crowd, closed, own, identity, reopens_on)
         return result
 
     def own_vote(self, record: PostRecord, identity: Identity | None) -> VoteRecord | None:

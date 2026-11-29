@@ -105,6 +105,7 @@ const hidden = (level: Crowd['weight_level'], reason: Crowd['low_weight_reason']
   user_vote: null,
   can_vote: signedIn,
   cannot_vote_reason: signedIn ? null : 'signed_out',
+  voting_reopens_on: null,
 });
 
 /** Fake 0 to 29, Uncertain 30 to 69, Real 70 to 100. */
@@ -144,6 +145,7 @@ const bVoted: Crowd = {
   user_vote: 'real',
   can_vote: false,
   cannot_vote_reason: 'already_voted',
+  voting_reopens_on: null,
 };
 
 /** Sample B, 12 Oct: first checked, no votes (09, 03, 06). */
@@ -243,6 +245,7 @@ export const a13 = (): Result => ({
     user_vote: null,
     can_vote: false,
     cannot_vote_reason: 'verdict_published',
+    voting_reopens_on: null,
   },
 });
 

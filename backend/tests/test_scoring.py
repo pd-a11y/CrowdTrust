@@ -1,11 +1,15 @@
 """Scoring (figure 4.4, «stateless»): the score composed from the blend and the fact-check, the
 reasons, and the crowd as a viewer sees it (FR-VT-5, B.9). Plain data in and out: no store."""
 
+import re
+
 import pytest
 
 from backend.adapters.store import VoteRecord
 from backend.service.identity import Identity
 from backend.service.scoring import Scoring
+
+from .conftest import SPEC
 
 VERIFIED = Identity("alice", "alice@example.com", True, True)
 UNVERIFIED = Identity("carol", "carol@example.com", False, False)
@@ -23,6 +27,9 @@ CROWD = {
     "label": "Most weighted votes say Real.",
 }
 HIDDEN = ("weight", "real_share", "n_eff", "real_votes", "fake_votes")
+REOPENS = "2026-11-08"
+# The contract's order of `cannot_vote_reason`, without rate_limited, which a read never gives.
+ORDER = ["verdict_published", "voting_paused", "signed_out", "already_voted", "email_not_verified"]
 
 
 def blend(trust_index):
@@ -95,27 +102,56 @@ def test_the_crowds_item_is_added_only_when_shown():
 
 
 @pytest.mark.parametrize(
-    "closed, own, viewer, reason",
+    "closed, reopens_on, own, viewer, reason",
     [
-        (False, None, None, "signed_out"),
-        (True, None, None, "signed_out"),
-        (True, None, VERIFIED, "verdict_published"),
-        (True, OWN, VERIFIED, "verdict_published"),
-        (False, OWN, VERIFIED, "already_voted"),
-        (False, None, UNVERIFIED, "email_not_verified"),
-        (False, None, VERIFIED, None),
+        # The post's state first, the same for a reader who is signed out.
+        (True, None, None, None, "verdict_published"),
+        (True, None, None, VERIFIED, "verdict_published"),
+        (True, None, OWN, VERIFIED, "verdict_published"),
+        (True, REOPENS, None, VERIFIED, "verdict_published"),
+        (False, REOPENS, None, None, "voting_paused"),
+        (False, REOPENS, None, UNVERIFIED, "voting_paused"),
+        (False, REOPENS, OWN, VERIFIED, "voting_paused"),
+        # Then the viewer's own.
+        (False, None, None, None, "signed_out"),
+        (False, None, OWN, VERIFIED, "already_voted"),
+        (False, None, None, UNVERIFIED, "email_not_verified"),
+        (False, None, None, VERIFIED, None),
     ],
 )
-def test_every_reason_a_viewer_cannot_vote(closed, own, viewer, reason):
-    view = Scoring.crowd_view(CROWD, closed, own, viewer)
+def test_the_reason_a_viewer_cannot_vote_is_the_first_in_the_contracts_order(
+    closed, reopens_on, own, viewer, reason
+):
+    view = Scoring.crowd_view(CROWD, closed, own, viewer, reopens_on)
     assert view["cannot_vote_reason"] == reason
     assert view["can_vote"] is (reason is None)
     assert view["user_vote"] == (own.choice if own else None)
+    # The day voting reopens is given with the pause and with nothing else.
+    assert view["voting_reopens_on"] == (REOPENS if reason == "voting_paused" else None)
+
+
+def test_the_order_of_the_reasons_is_the_contracts():
+    """`crowd_view` gives the first reason that holds, in the order the contract's description
+    lists them."""
+    described = SPEC["components"]["schemas"]["Crowd"]["properties"]["cannot_vote_reason"]
+    reasons = [reason for reason in described["enum"] if reason is not None]
+    listed = [w for w in re.findall(r"`(\w+)`", described["description"]) if w in reasons]
+    assert listed == [*ORDER, "rate_limited"], "every reason once, in the order of crowd_view"
+    for i, reason in enumerate(ORDER):
+        # Every later reason holds as well: the earlier one is given.
+        closed = i <= 0
+        reopens_on = REOPENS if i <= 1 else None
+        viewer = None if i <= 2 else UNVERIFIED
+        own = OWN if i <= 3 else None
+        view = Scoring.crowd_view(CROWD, closed, own, viewer, reopens_on)
+        assert view["cannot_vote_reason"] == reason
 
 
 def test_the_numbers_stay_hidden_before_a_vote_and_show_after_one_or_a_verdict():
     before = Scoring.crowd_view(CROWD, False, None, VERIFIED)
     assert all(before[key] is None for key in HIDDEN)
+    paused = Scoring.crowd_view(CROWD, False, None, VERIFIED, REOPENS)
+    assert all(paused[key] is None for key in HIDDEN), "a pause shows no more than an open post"
     assert (before["weight_level"], before["low_weight_reason"]) == ("low", "few_votes")
     for view in (
         Scoring.crowd_view(CROWD, False, OWN, VERIFIED),

@@ -272,7 +272,7 @@ jobs:
           cd extension && npm ci && npm run build
           (cd dist && zip -qr "../../crowdtrust-extension-${GITHUB_SHA::7}.zip" .)
       - name: The package, for a person to upload to the Chrome Web Store
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: crowdtrust-extension-${{ github.sha }}
           path: crowdtrust-extension-*.zip

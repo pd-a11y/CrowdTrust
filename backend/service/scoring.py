@@ -25,6 +25,12 @@ def half_up(x: float) -> int:
     return math.floor(Fraction(float(x)) + Fraction(1, 2))
 
 
+def thousandths(weight: float) -> int:
+    """A vote's weight as the store keeps it, in whole thousandths (4.1.5): 0.2 is 200. Integers
+    add up to the same total in any order, where floats may not (0.1 + 0.2 + 0.3)."""
+    return half_up(1000 * weight)
+
+
 def machine_points(m: int, items: list[ReasonItem]) -> list[dict]:
     """The machine's reasons in whole points that add up to `m` minus 50, `m` being M rounded
     (B.9): each effect is rounded down, and the points still missing go one each to the items with

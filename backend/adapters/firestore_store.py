@@ -1,18 +1,19 @@
 """The hosted store: the collections of system design 4.1.4 in Firestore, behind the same
 interface as MemoryStore.
 
-A transaction runs as a function, and runs again when Firestore aborts its commit because another
-transaction changed what it read (ABORTED): five attempts at most, with a short pause between
-them; every read in it comes before the first write. Anything Firestore cannot do in time becomes
-StoreUnavailable, which the API turns into 503 with Retry-After 1 (table 4.9). The security rules
-deny every client read and write (NFR-SC-3); only the service, through the Admin credentials,
-reaches the database.
+Figure 4.5's `transaction(fn)` runs `fn` as a function, and runs it again when Firestore aborts its
+commit because another transaction changed what it read (ABORTED): five attempts at most, with a
+short pause between them; every read in it comes before the first write. Anything Firestore cannot
+do in time becomes StoreUnavailable, which the API turns into 503 with Retry-After 1 (table 4.9).
+The security rules deny every client read and write (NFR-SC-3); only the service, through the
+Admin credentials, reaches the database.
 
 Collections (prefixed in tests, so each test has its own): posts, votes, users, authors, history,
 checks (which also holds the registrations of running checks and jobs, `running__<key>`, with a
-TTL on `expires_at`), day_anchors, chain_batches, feedback and reports (with a TTL on
-`expires_at`). A document is read through `record_from`, so one written by an older or a newer
-version of the service still reads (4.1.4).
+TTL on `expires_at`), day_anchors, chain_batches, feedback, and, with a TTL on `expires_at`,
+reports, factcheck_cache and rate_limits. A history entry is created with `create`, which fails if
+its key exists (append-only, 4.1.4). A document is read through `record_from`, so one written by
+an older or a newer version of the service still reads (4.1.4).
 """
 
 import random
@@ -26,12 +27,19 @@ from typing import TypeVar
 from .store import (
     REGISTRATION,
     AuthorRecord,
+    CacheEntry,
+    DayAnchor,
+    EntryExists,
     FeedbackRecord,
+    HistoryEntry,
     PostRecord,
+    RateLimitEntry,
     ReportRecord,
     StoreUnavailable,
     UserRecord,
     VoteRecord,
+    count_hit,
+    due_by,
     feedback_key,
     history_key,
     record_from,
@@ -55,33 +63,6 @@ def _pause(attempt: int) -> float:
 
 # Fields that hold a time for a TTL policy: written as Timestamps, read back as ISO strings.
 TIMESTAMPS = ("expires_at",)
-
-DIRECT = (
-    "get_post",
-    "put_post",
-    "get_vote",
-    "put_vote",
-    "get_user",
-    "put_user",
-    "delete_user",
-    "get_author",
-    "put_author",
-    "get_history_entry",
-    "put_history_entry",
-    "get_check",
-    "put_check",
-    "get_registration",
-    "put_registration",
-    "delete_registration",
-    "get_day_anchor",
-    "put_day_anchor",
-    "get_chain_batch",
-    "put_chain_batch",
-    "get_feedback",
-    "put_feedback",
-    "get_report",
-    "put_report",
-)
 
 
 def _aborted(error: BaseException | None) -> bool:
@@ -175,11 +156,20 @@ class _Access:
     def put_author(self, author):
         self._set("authors", author.handle, asdict(author))
 
-    def get_history_entry(self, post_id, seq):
-        return self._get("history", history_key(post_id, seq))
+    def append_history(self, entry):
+        """A create: Firestore refuses it, and with it the whole transaction, if the key exists."""
+        ref = self._store._col("history").document(history_key(entry.post_id, entry.seq))
+        if self._tx is not None:
+            self._tx.create(ref, _to_doc(asdict(entry)))
+        else:
+            ref.create(_to_doc(asdict(entry)))
 
-    def put_history_entry(self, entry):
-        self._set("history", history_key(entry["post_id"], entry["seq"]), entry)
+    def get_entry(self, post_id, seq):
+        data = self._get("history", history_key(post_id, seq))
+        return record_from(HistoryEntry, data) if data else None
+
+    def put_entry(self, entry):
+        self._set("history", history_key(entry.post_id, entry.seq), asdict(entry))
 
     def get_check(self, check_id):
         return self._get("checks", check_id)
@@ -196,11 +186,12 @@ class _Access:
     def delete_registration(self, key):
         self._delete("checks", REGISTRATION + key)
 
-    def get_day_anchor(self, day):
-        return self._get("day_anchors", day)
+    def get_anchor(self, day):
+        data = self._get("day_anchors", day)
+        return record_from(DayAnchor, data) if data else None
 
-    def put_day_anchor(self, anchor):
-        self._set("day_anchors", anchor["day"], anchor)
+    def put_anchor(self, anchor):
+        self._set("day_anchors", anchor.day, asdict(anchor))
 
     def get_chain_batch(self, batch_id):
         return self._get("chain_batches", batch_id)
@@ -223,6 +214,13 @@ class _Access:
     def put_report(self, report):
         self._set("reports", report_key(report.post_id, report.option, report.note), asdict(report))
 
+    def get_cache(self, claim_hash):
+        data = self._get("factcheck_cache", claim_hash)
+        return record_from(CacheEntry, data) if data else None
+
+    def put_cache(self, entry):
+        self._set("factcheck_cache", entry.claim_hash, asdict(entry))
+
 
 class FirestoreStore:
     def __init__(self, client=None, project: str | None = None, prefix: str = ""):
@@ -231,6 +229,7 @@ class FirestoreStore:
         self._firestore = firestore
         self.db = client or firestore.Client(project=project or None)
         self.prefix = prefix
+        self._plain = _Access(self, None)
 
     def _col(self, name: str):
         return self.db.collection(f"{self.prefix}{name}")
@@ -240,6 +239,9 @@ class FirestoreStore:
 
         try:
             return fn(*args)
+        except gexc.AlreadyExists as error:
+            # Only append_history creates; the key of an entry was taken (4.1.4).
+            raise EntryExists(str(error)) from error
         except (
             gexc.Aborted,
             gexc.DeadlineExceeded,
@@ -255,7 +257,7 @@ class FirestoreStore:
                 raise StoreUnavailable(str(error)) from error
             raise
 
-    def run(self, fn: Callable[[_Access], T]) -> T:
+    def transaction(self, fn: Callable[[_Access], T]) -> T:
         """Runs `fn` in a transaction, again after ABORTED, MAX_ATTEMPTS times at most; then
         StoreUnavailable, which the API makes a 503 with retry_after (4.2.2).
         """
@@ -275,12 +277,88 @@ class FirestoreStore:
                     raise StoreUnavailable(message) from error
                 time.sleep(_pause(attempt))
 
-    def __getattr__(self, name):
-        """The same reads and writes outside a transaction: one document each, committed at once."""
-        if name in DIRECT:
-            method = getattr(_Access(self, None), name)
-            return lambda *args, **kwargs: self._guard(lambda: method(*args, **kwargs))
-        raise AttributeError(name)
+    # ---- the same reads and writes outside a transaction: one document each, committed at once
+
+    def get_post(self, post_id):
+        return self._guard(self._plain.get_post, post_id)
+
+    def put_post(self, record):
+        return self._guard(self._plain.put_post, record)
+
+    def get_vote(self, post_id, uid):
+        return self._guard(self._plain.get_vote, post_id, uid)
+
+    def put_vote(self, vote):
+        return self._guard(self._plain.put_vote, vote)
+
+    def get_user(self, uid):
+        return self._guard(self._plain.get_user, uid)
+
+    def put_user(self, user):
+        return self._guard(self._plain.put_user, user)
+
+    def delete_user(self, uid):
+        return self._guard(self._plain.delete_user, uid)
+
+    def get_author(self, handle):
+        return self._guard(self._plain.get_author, handle)
+
+    def put_author(self, author):
+        return self._guard(self._plain.put_author, author)
+
+    def append_history(self, entry):
+        return self._guard(self._plain.append_history, entry)
+
+    def get_entry(self, post_id, seq):
+        return self._guard(self._plain.get_entry, post_id, seq)
+
+    def put_entry(self, entry):
+        return self._guard(self._plain.put_entry, entry)
+
+    def get_check(self, check_id):
+        return self._guard(self._plain.get_check, check_id)
+
+    def put_check(self, check):
+        return self._guard(self._plain.put_check, check)
+
+    def get_registration(self, key):
+        return self._guard(self._plain.get_registration, key)
+
+    def put_registration(self, key, registration):
+        return self._guard(self._plain.put_registration, key, registration)
+
+    def delete_registration(self, key):
+        return self._guard(self._plain.delete_registration, key)
+
+    def get_anchor(self, day):
+        return self._guard(self._plain.get_anchor, day)
+
+    def put_anchor(self, anchor):
+        return self._guard(self._plain.put_anchor, anchor)
+
+    def get_chain_batch(self, batch_id):
+        return self._guard(self._plain.get_chain_batch, batch_id)
+
+    def put_chain_batch(self, batch):
+        return self._guard(self._plain.put_chain_batch, batch)
+
+    def get_feedback(self, post_id, participant_id):
+        return self._guard(self._plain.get_feedback, post_id, participant_id)
+
+    def put_feedback(self, feedback):
+        return self._guard(self._plain.put_feedback, feedback)
+
+    def get_report(self, post_id, option, note):
+        return self._guard(self._plain.get_report, post_id, option, note)
+
+    def put_report(self, report):
+        return self._guard(self._plain.put_report, report)
+
+    def get_cache(self, claim_hash):
+        return self._guard(self._plain.get_cache, claim_hash)
+
+    def put_cache(self, entry):
+        return self._guard(self._plain.put_cache, entry)
 
     # ---- queries: equality conditions plus an order, one composite index each (4.1.4)
 
@@ -292,17 +370,22 @@ class FirestoreStore:
     def _stream(self, query):
         return self._guard(lambda: list(query.stream()))
 
-    def history_of(self, post_id):
+    def _records(self, cls: type[T], query) -> list[T]:
+        return [record_from(cls, _from_doc(d.to_dict())) for d in self._stream(query)]
+
+    def entries_of(self, post_id):
         query = self._col("history").where(filter=self._field("post_id", "==", post_id))
-        return [_from_doc(d.to_dict()) for d in self._stream(query.order_by("seq"))]
+        return self._records(HistoryEntry, query.order_by("seq"))
 
     def votes_of_post(self, post_id):
+        """A post's votes, earliest first (index post_id + cast_at)."""
         query = self._col("votes").where(filter=self._field("post_id", "==", post_id))
-        return [record_from(VoteRecord, _from_doc(d.to_dict())) for d in self._stream(query)]
+        return self._records(VoteRecord, query.order_by("cast_at"))
 
-    def votes_of_user(self, uid):
+    def votes_of(self, uid):
+        """An account's votes, newest first (index uid + cast_at)."""
         query = self._col("votes").where(filter=self._field("uid", "==", uid))
-        return [record_from(VoteRecord, _from_doc(d.to_dict())) for d in self._stream(query)]
+        return self._records(VoteRecord, query.order_by("cast_at", direction="DESCENDING"))
 
     def anonymise_votes(self, uid):
         """FR-HS-5: each vote is rewritten under a random key without the account, in its own
@@ -316,7 +399,7 @@ class FirestoreStore:
                 tx.put_vote(VoteRecord(**{**asdict(vote), "uid": None, "anonymised": True}))
                 tx._delete("votes", doc_id)
 
-            self.run(rewrite)
+            self.transaction(rewrite)
         return len(docs)
 
     def posts_needing_votes(self, limit):
@@ -327,17 +410,25 @@ class FirestoreStore:
             .order_by("post.first_checked_at")
             .limit(limit)
         )
-        return [record_from(PostRecord, _from_doc(d.to_dict())) for d in self._stream(query)]
+        return self._records(PostRecord, query)
 
-    def posts_due_for_recheck(self, today, limit):
-        query = (
-            self._col("posts")
-            .where(filter=self._field("recheck_active", "==", True))
-            .order_by("recheck_due")
-            .limit(limit)
-        )
-        posts = [record_from(PostRecord, _from_doc(d.to_dict())) for d in self._stream(query)]
-        return [p for p in posts if (p.recheck_due or "") <= today]
+    def posts_due_for_recheck(self, day, limit):
+        """Equality and order only (4.1.4), index recheck_active + has_votes + recheck_due: the
+        active posts with votes, earliest due first, then those without, up to `limit` together
+        (FR-FC-5); a post due after `day` ends its page."""
+        due = []
+        for has_votes in (True, False):
+            if len(due) >= limit:
+                break
+            query = (
+                self._col("posts")
+                .where(filter=self._field("recheck_active", "==", True))
+                .where(filter=self._field("has_votes", "==", has_votes))
+                .order_by("recheck_due")
+                .limit(limit - len(due))
+            )
+            due += due_by(self._records(PostRecord, query), day)
+        return due
 
     def pending_history(self, causes):
         query = (
@@ -345,7 +436,7 @@ class FirestoreStore:
             .where(filter=self._field("chain_status", "==", "pending"))
             .where(filter=self._field("cause", "in", list(causes)))
         )
-        return [_from_doc(d.to_dict()) for d in self._stream(query)]
+        return self._records(HistoryEntry, query)
 
     def history_on_day(self, day, cause):
         query = (
@@ -353,13 +444,11 @@ class FirestoreStore:
             .where(filter=self._field("day", "==", day))
             .where(filter=self._field("cause", "==", cause))
         )
-        entries = [_from_doc(d.to_dict()) for d in self._stream(query)]
-        return sorted(entries, key=lambda e: (e["post_id"], e["seq"]))
+        return sorted(self._records(HistoryEntry, query), key=lambda e: (e.post_id, e.seq))
 
     def history_closed_on(self, day):
         query = self._col("history").where(filter=self._field("closed_day", "==", day))
-        entries = [_from_doc(d.to_dict()) for d in self._stream(query)]
-        return sorted(entries, key=lambda e: (e["post_key"], e["seq"]))
+        return sorted(self._records(HistoryEntry, query), key=lambda e: (e.post_key, e.seq))
 
     def unfinished_chain_batches(self):
         query = self._col("chain_batches").where(
@@ -375,7 +464,7 @@ class FirestoreStore:
             .order_by("day", direction="DESCENDING")
             .limit(1)
         )
-        found = [_from_doc(d.to_dict()) for d in self._stream(query)]
+        found = self._records(DayAnchor, query)
         return found[0] if found else None
 
     def first_history_day(self):
@@ -383,8 +472,17 @@ class FirestoreStore:
         found = [d.to_dict()["day"] for d in self._stream(query)]
         return found[0] if found else None
 
-    def all_posts(self):
-        return [
-            record_from(PostRecord, _from_doc(d.to_dict()))
-            for d in self._stream(self._col("posts"))
-        ]
+    # ---- rate limits (4.1.7)
+
+    def hit(self, key, per_minute, per_day, now):
+        """One transaction on rate_limits/{key}: one read and, unless refused, one write."""
+
+        def count(tx: _Access):
+            data = tx._get("rate_limits", key)
+            entry = record_from(RateLimitEntry, data) if data else None
+            counted, refused = count_hit(entry, key, per_minute, per_day, now)
+            if counted is not None:
+                tx._set("rate_limits", key, asdict(counted))
+            return refused
+
+        return self.transaction(count)

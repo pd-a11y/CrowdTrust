@@ -8,6 +8,7 @@ from .base import Deps, UseCase
 from .errors import ServiceError
 from .identity import Identity
 from .posts import Posts
+from .scoring import thousandths
 
 
 class Votes(UseCase):
@@ -38,14 +39,23 @@ class Votes(UseCase):
                 raise ServiceError("voting_closed", "A verdict is published.")
             if tx.get_vote(post_id, user.uid) is not None:
                 raise ServiceError("already_voted", "One vote per post.")
-            last = tx.get_history_entry(post_id, record.history_seq) if record.history_seq else None
-            standing = self.pipeline.crowd.reputation(user.right, user.wrong)
+            last = tx.get_entry(post_id, record.history_seq) if record.history_seq else None
+            standing = self.pipeline.crowd.reputation(user.r, user.s)
             weight = (
                 min(standing, self.settings.new_account_cap)
                 if self.accounts.is_new(user)
                 else standing
             )
-            vote = VoteRecord(post_id, user.uid, choice, weight, iso(self.now()), standing)
+            # 4.1.5: weights are kept and added as whole thousandths, converted once, here.
+            vote = VoteRecord(
+                post_id,
+                user.uid,
+                choice,
+                thousandths(weight),
+                iso(self.now()),
+                thousandths(standing),
+            )
+            weight = vote.weight
             if choice == "real":
                 record.real_weight += weight
                 record.real_votes += 1
@@ -57,7 +67,7 @@ class Votes(UseCase):
             tx.put_post(record)
             return record, vote
 
-        record, vote = self.store.run(txn)
+        record, vote = self.store.transaction(txn)
         result = self.posts.result(record, identity, vote)
         return {
             "post_id": post_id,
@@ -68,10 +78,9 @@ class Votes(UseCase):
         }
 
     def my_votes(self, identity: Identity) -> dict:
+        """GET /me/votes: the account's votes, newest first, as the store orders them."""
         votes = []
-        for own in sorted(
-            self.store.votes_of_user(identity.uid), key=lambda v: v.cast_at, reverse=True
-        ):
+        for own in self.store.votes_of(identity.uid):
             record = self.store.get_post(own.post_id)
             if record is None or record.score is None:
                 continue

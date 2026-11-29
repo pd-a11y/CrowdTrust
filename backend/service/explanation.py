@@ -74,7 +74,7 @@ class Explanations(UseCase):
             tx.put_post(current)
             return saved
 
-        return self._ready(self.store.run(save))
+        return self._ready(self.store.transaction(save))
 
     @staticmethod
     def _ready(stored: dict) -> dict:

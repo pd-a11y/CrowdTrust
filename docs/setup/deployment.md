@@ -14,7 +14,7 @@ System design 4.1.9 and figure 4.15. One production environment in one Google Cl
 | The contract on Sepolia | `chain/deploy.py` (`docs/chain/README.md`) | an admin, once |
 | The extension in the Chrome Web Store | the package CD builds, uploaded by a person (each update is reviewed) | the Extension and Backend Lead |
 
-CD, seven steps: the model manifest is read and the weights downloaded and checked against their SHA-256; the image is built, tagged with the commit and pushed to Artifact Registry; the database's rules, indexes and TTL policy are deployed from the files in the repository; a Cloud Run revision is deployed with no traffic, smoke-tested at a tagged address (`tools/smoke.py`) and then given all traffic; the website is built and published to Firebase Hosting; the extension is built with its fixed key and packaged. GitHub Actions gets short-lived credentials through workload identity federation. While `GCP_PROJECT_ID` in `config/prod.env` is empty the workflow does nothing, so the repository works without a project.
+CD, seven steps: the model manifest is read and the weights downloaded and checked against their SHA-256; the image is built, tagged with the commit and pushed to Artifact Registry; the database's rules, indexes and TTL policy (on `expires_at` in `checks`, `reports`, `factcheck_cache` and `rate_limits`) are deployed from the files in the repository; a Cloud Run revision is deployed with no traffic, smoke-tested at a tagged address (`tools/smoke.py`) and then given all traffic; the website is built and published to Firebase Hosting; the extension is built with its fixed key and packaged. GitHub Actions gets short-lived credentials through workload identity federation. While `GCP_PROJECT_ID` in `config/prod.env` is empty the workflow does nothing, so the repository works without a project.
 
 ## Once per project
 
@@ -85,6 +85,7 @@ Pull requests get a website preview: a Firebase Hosting channel that lasts seven
 - **A model release** (UC-11): the Machine Score Lead uploads the weights to the bucket under a version prefix and opens a pull request that changes `ml/MODEL_MANIFEST.json` (`.github/scripts/fetch_models.py` describes it: version, bucket, each file's path and SHA-256). CD downloads the files, stops on a wrong hash, bakes them into the image, and the revision reports the version in `/health` and in every score's `model_version`.
 - **Changing a setting**: a pull request on `config/prod.env`; the merge deploys a revision with it. Secrets: a new version in Secret Manager, then any deployment (`docs/runbook.md`).
 - **Backups** (4.2.5): daily, kept 14 days, and point-in-time recovery for 7 days; restoring writes a new database, after which CD's fourth step redeploys the rules, indexes and TTL.
+- **Rate limits** (4.1.7, C.2): the seven numbers are keys of `config/prod.env` (`CHECKS_PER_MINUTE`, `CHECKS_PER_DAY`, `VOTES_PER_MINUTE`, `VOTES_PER_DAY`, `REPORTS_PER_MINUTE`, `REPORTS_PER_DAY`, `FEEDBACK_PER_MINUTE`); the user test shares one address, so they are changed there, without a code change, and the next deployment applies them. The counts live in the `rate_limits` collection, so every instance of the revision shares them.
 
 ## Not automated
 

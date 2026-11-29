@@ -95,12 +95,12 @@ class Jobs(UseCase):
                     fc["next_recheck_at"] = iso(self.now() + timedelta(days=1))
                 record.fact_check = fc
                 seq = record.history_seq
-                last = tx.get_history_entry(post_id, seq) if seq else None
+                last = tx.get_entry(post_id, seq) if seq else None
                 self.posts.apply_score(tx, record, "fact_check", last)
                 tx.put_post(record)
                 return record if applies else None
 
-            verdict_record = self.store.run(apply)
+            verdict_record = self.store.transaction(apply)
             if verdict_record is not None:
                 self._reputation_after_verdict(verdict_record)
             processed += 1
@@ -122,7 +122,7 @@ class Jobs(UseCase):
             if v.uid
         ]
         right, wrong = self.pipeline.crowd.settle(votes, verdict, published)
-        for uids, field in ((right, "right"), (wrong, "wrong")):
+        for uids, field in ((right, "r"), (wrong, "s")):
             for uid in uids:
 
                 def bump(tx: Transaction, uid=uid, field=field):
@@ -131,7 +131,7 @@ class Jobs(UseCase):
                         setattr(user, field, getattr(user, field) + 1)
                         tx.put_user(user)
 
-                self.store.run(bump)
+                self.store.transaction(bump)
         handle = record.post.get("author_handle")
         if handle:
 
@@ -141,10 +141,10 @@ class Jobs(UseCase):
                     current.true_count, current.false_count, verdict
                 )
                 current.true_count, current.false_count = true_count, false_count
-                current.right, current.wrong = true_count, false_count
+                current.r, current.s = true_count, false_count
                 tx.put_author(current)
 
-            self.store.run(author)
+            self.store.transaction(author)
 
     # ------------------------------------------------------------------ the chain (UC-10, 4.2.2)
 
@@ -170,9 +170,9 @@ class Jobs(UseCase):
         anchor = self.recorder.day_anchor(target)
         replaced = self.recorder.settle()
         sent, left, tx_hashes = self.recorder.send_pending(("votes",))
-        if anchor.get("batch_id") is None:
+        if anchor.batch_id is None:
             tx_hash = self.recorder.record_day(anchor)
             if tx_hash is not None:
                 tx_hashes.append(tx_hash)
-        extra = {"tx_hashes": replaced + tx_hashes, "merkle_root": anchor["merkle_root"]}
+        extra = {"tx_hashes": replaced + tx_hashes, "merkle_root": anchor.merkle_root}
         return sent, left, extra

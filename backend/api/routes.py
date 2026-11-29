@@ -36,6 +36,7 @@ def create_api(
     verifier: Verifier,
     scheduler: SchedulerVerifier,
     settings: Settings,
+    limits: RateLimiter,
 ) -> FastAPI:
     app = FastAPI(title="CrowdTrust API", version="1.5.0")
     app.state.service = service
@@ -83,13 +84,21 @@ def create_api(
         log.info(json.dumps(line))
         return response
 
-    # Figure 4.1: the API layer limits (FR-VT-4), before the service is called; one limiter per app.
-    limits = RateLimiter()
-
-    def rate_limit(key: str, count: int, window: float, message: str) -> None:
-        wait = limits.hit(key, count, window)
-        if wait:
-            raise ServiceError("rate_limited", message, retry_after=wait)
+    # Figure 4.1: the API layer limits (FR-VT-4, 4.1.7), before the service is called.
+    def rate_limit(
+        key: str, per_minute: int, per_day: int | None, message: str, daily_503: bool = False
+    ) -> None:
+        """429 rate_limited with retry_after; over the daily limit D of the checks, 503 (C.2)."""
+        refused = limits.hit(key, per_minute, per_day)
+        if refused is None:
+            return
+        if daily_503 and refused.window == "day":
+            raise ServiceError(
+                "service_unavailable",
+                "The day's checks from this address are used up.",
+                retry_after=refused.retry_after,
+            )
+        raise ServiceError("rate_limited", message, retry_after=refused.retry_after)
 
     def identity(request: Request) -> Identity | None:
         header = request.headers.get("Authorization", "")
@@ -131,6 +140,12 @@ def public_routes(
 ) -> None:
     """The routes of the public service (4.1.3)."""
 
+    def check_limit(request: Request) -> None:
+        # 4.1.7: the checks and the word-level explanation (B.6) share one key per IP.
+        key = f"checks__{client_ip(request)}"
+        per_minute, per_day = settings.checks_per_minute, settings.checks_per_day
+        rate_limit(key, per_minute, per_day, "Too many checks.", daily_503=True)
+
     @app.get("/health", response_model=models.Health)
     def health():
         """4.1.9: 503 until the model is loaded, so the startup probe holds the instance back."""
@@ -147,7 +162,7 @@ def public_routes(
     def create_check(
         body: models.CheckRequest, who: Optional, request: Request, response: Response
     ):
-        rate_limit(f"checks:{client_ip(request)}", 30, 60, "Too many checks.")
+        check_limit(request)
         record = CheckRequest(body.url, body.text, body.page_text, body.override_gate)
         check = service.check(record, who)
         response.status_code = 200 if check["status"] == "done" else 202
@@ -174,34 +189,29 @@ def public_routes(
 
     @app.post("/posts/{post_id}/vote", response_model=models.VoteResult)
     def vote(post_id: str, body: models.VoteRequest, who: Required):
-        for key, count, window in (
-            (f"votes:min:{who.uid}", 10, 60),
-            (f"votes:day:{who.uid}", 100, 86400),
-        ):
-            rate_limit(key, count, window, "Too many votes.")
+        per_minute, per_day = settings.votes_per_minute, settings.votes_per_day
+        rate_limit(f"votes__{who.uid}", per_minute, per_day, "Too many votes.")
         return service.vote(post_id, body.vote, who)
 
     @app.get("/posts/{post_id}/explanation", response_model=models.Explanation)
     def explanation(post_id: str, request: Request):
-        # B.6: the explanation shares the checks' limit per IP.
-        rate_limit(f"checks:{client_ip(request)}", 30, 60, "Too many checks.")
+        check_limit(request)
         return service.explanation(post_id)
 
     @app.post("/posts/{post_id}/feedback", status_code=204)
     def rate_explanation(post_id: str, body: models.FeedbackRequest, who: Optional):
-        # 4.1.7: counted per account; an answer without a token is never written, so not counted.
+        # 4.1.7: counted per account, by the minute; an answer without a token is never written,
+        # so not counted.
         if who is not None:
-            rate_limit(f"feedback:{who.uid}", 10, 60, "Too many answers.")
+            per_minute = settings.feedback_per_minute
+            rate_limit(f"feedback__{who.uid}", per_minute, None, "Too many answers.")
         service.rate_explanation(post_id, body.helpful, who)
         return Response(status_code=204)
 
     @app.post("/posts/{post_id}/reports", status_code=204)
     def report_problem(post_id: str, body: models.ReportRequest, who: Optional, request: Request):
-        for key, count, window in (
-            (f"reports:min:{client_ip(request)}", 10, 60),
-            (f"reports:day:{client_ip(request)}", 100, 86400),
-        ):
-            rate_limit(key, count, window, "Too many reports.")
+        per_minute, per_day = settings.reports_per_minute, settings.reports_per_day
+        rate_limit(f"reports__{client_ip(request)}", per_minute, per_day, "Too many reports.")
         service.report_problem(post_id, body.option, body.note)
         return Response(status_code=204)
 

@@ -12,7 +12,7 @@ from backend.main import create_app
 from backend.pipeline.pipeline import Pipeline
 from backend.settings import Settings
 
-from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store
+from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store, still_clock
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 
@@ -38,6 +38,7 @@ def study():
         store=make_store(),
         pipeline=Pipeline(reader=ReadingStub()),
         scheduler=FakeScheduler(),
+        clock=still_clock(),
     )
     return TestClient(app)
 

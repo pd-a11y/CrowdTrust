@@ -5,7 +5,12 @@ of the structure itself: one vote per account per post (`votes/{post_id}__{uid}`
 per post (`posts/{post_id}`). Posts carry the vote totals, never the voters; votes and history
 grow without bound, so they are collections of their own. `memory_store.MemoryStore` is for
 development and tests; `firestore_store.FirestoreStore` is the hosted one. Both run a transaction
-as a function, so that it can be retried on contention.
+as a function (`Store.transaction(fn)`, figure 4.5), so that it can be retried on contention.
+
+History is append-only (4.1.4): `append_history` creates an entry and fails with EntryExists if
+its key is taken, so no entry is ever overwritten by a later one with the same number; `put_entry`
+changes an existing entry, for the three changes the design allows (the day's votes accumulating
+on the open entry, closing it, and its chain status).
 
 A store that cannot answer raises StoreUnavailable: table 4.9's one dependency that never
 degrades, which the API turns into 503 with a Retry-After for the client.
@@ -13,10 +18,14 @@ degrades, which the API turns into 503 with a Retry-After for the client.
 
 import dataclasses
 import hashlib
+import math
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
 from typing import Protocol, TypeVar
+
+from ..times import MALAYSIA, day_of, stamp
 
 T = TypeVar("T")
 
@@ -25,6 +34,11 @@ REGISTRATION = "running__"
 
 class StoreUnavailable(Exception):
     """The store did not answer (unavailable, exhausted, or a transaction aborted five times)."""
+
+
+class EntryExists(Exception):
+    """A history entry with this post and number exists already: history is append-only, so the
+    transaction that tried to create it wrote nothing (4.1.4)."""
 
 
 @dataclass
@@ -49,8 +63,10 @@ class PostRecord:
     score: dict | None = None
     crowd: dict | None = None
     # Vote totals, so a vote reads and writes the post without reading the other votes (4.1.4).
-    real_weight: float = 0.0
-    fake_weight: float = 0.0
+    # The weights are whole thousandths, added as integers, so the same votes give the same totals
+    # in any order (4.1.5).
+    real_weight: int = 0
+    fake_weight: int = 0
     real_votes: int = 0
     fake_votes: int = 0
     history_seq: int = 0
@@ -64,6 +80,9 @@ class PostRecord:
     needs_votes: bool = False
     recheck_active: bool = False
     recheck_due: str | None = None
+    # Whether the post has votes: a recheck that cannot take every due post takes these first
+    # (FR-FC-5, C.1, table 4.3).
+    has_votes: bool = False
     # The per-post key behind the chain's pseudonym (4.1.8); 32 random bytes, never returned by the
     # API.
     k_post: str = ""
@@ -71,45 +90,99 @@ class PostRecord:
 
 @dataclass
 class VoteRecord:
-    """votes/{post_id}__{uid}; an anonymised vote gets a random key and no uid (FR-HS-5)."""
+    """votes/{post_id}__{uid}; an anonymised vote gets a random key and no uid (FR-HS-5).
+
+    `weight` and `reputation_at_cast` are whole thousandths (4.1.5): 200 is a weight of 0.2."""
 
     post_id: str
     uid: str | None
     choice: str
-    weight: float
+    weight: int
     cast_at: str
-    reputation_at_cast: float = 0.5
+    reputation_at_cast: int = 500
     anonymised: bool = False
     before_verdict: bool = True
 
 
 @dataclass
 class UserRecord:
-    """users/{uid}; `right` and `wrong` are the Beta reputation's r and s (F7). The record is made
-    when the account agrees to the privacy notice, and keeps the version it agreed to and when the
-    server received the agreement (4.1.7, table 4.3)."""
+    """users/{uid}; `r` and `s` are the Beta reputation's two counts (F7, table 4.3, C.1): the
+    account's votes a settled fact-check agreed and disagreed with. The record is made when the
+    account agrees to the privacy notice, and keeps the version it agreed to and when the server
+    received the agreement (4.1.7, table 4.3)."""
 
     uid: str
     email: str
     display_name: str | None
     photo_url: str | None
     created_at: str
-    right: int = 0
-    wrong: int = 0
+    r: int = 0
+    s: int = 0
     privacy_notice_version: str | None = None
     consented_at: str | None = None
 
 
 @dataclass
 class AuthorRecord:
-    """authors/{handle}: how fact-checks rated the author's posts (FR-MS-6, NFR-PR-4)."""
+    """authors/{handle}: how fact-checks rated the author's posts (FR-MS-6, NFR-PR-4); `r` and `s`
+    are the Beta counts (table 4.3)."""
 
     handle: str
-    right: int = 0
-    wrong: int = 0
+    r: int = 0
+    s: int = 0
     true_count: int = 0
     false_count: int = 0
     removed: bool = False
+
+
+@dataclass
+class HistoryEntry:
+    """history/{post_id}__{seq}: one change of a post's score (table 4.3, 4.1.8).
+
+    `machine`, `real_votes` and `fake_votes` are the audit fields of table 4.7 beside `before` and
+    `after`; `v`, `post_key` and `prev_hash` complete the canonical form whose hash is
+    `entry_hash`. `closed_day` is the day the entry was closed, which orders it in the Merkle log
+    (4.2.4). `chain_status` is `open` while the day's votes still accumulate on it, `pending` once
+    it is closed and waits for the chain, `on_chain` once a mined batch carries it (C.1)."""
+
+    post_id: str
+    seq: int
+    at: str
+    day: str
+    before: int | None
+    after: int
+    cause: str
+    machine: int | None = None
+    real_votes: int = 0
+    fake_votes: int = 0
+    v: int = 1
+    post_key: str | None = None
+    prev_hash: str | None = None
+    entry_hash: str | None = None
+    closed_day: str | None = None
+    chain_status: str = "pending"
+    batch_id: str | None = None
+    tx_hash: str | None = None
+    recorded_at: str | None = None
+
+
+@dataclass
+class DayAnchor:
+    """day_anchors/{day}: the Merkle log of every closed entry up to a Malaysian day (table 4.3,
+    4.2.4). `days` are the closing days whose leaves this anchor added after `leaves_before`;
+    `subtree_hashes` are the roots of the log's perfect subtrees, from which the next day's root is
+    computed; `batch_id` and `tx_hash` name the transaction that records it (FR-HS-7)."""
+
+    day: str
+    days: list[str]
+    leaves_before: int
+    entry_count: int
+    merkle_root: str
+    subtree_hashes: list[str]
+    computed_at: str
+    batch_id: str | None = None
+    tx_hash: str | None = None
+    recorded_at: str | None = None
 
 
 @dataclass
@@ -138,12 +211,183 @@ class ReportRecord:
     expires_at: str
 
 
+@dataclass
+class CacheEntry:
+    """factcheck_cache/{claim_hash}: what a fact-check search found for one claim, kept as the
+    API's terms allow (figure 4.3, FR-FC-4). The fact-check module decides what it keeps and for
+    how long; `expires_at` is the TTL field that removes it."""
+
+    claim_hash: str
+    query_text: str
+    results: list[dict]
+    fetched_at: str
+    expires_at: str
+
+
+@dataclass
+class RateLimitEntry:
+    """rate_limits/{kind}__{ip or uid}: the counts of one key in its current clock minute and its
+    current Malaysian day, in one document (table 4.3, 4.1.7). `expires_at` is the end of that
+    day; the TTL removes the document within 24 hours after it, long before NFR-PR-2's 30 days."""
+
+    key: str
+    minute_start: str
+    minute_count: int
+    day_start: str
+    day_count: int
+    expires_at: str
+
+
+@dataclass(frozen=True)
+class Refused:
+    """What `Store.hit` answers when a limit is reached: the window (`minute` or `day`), the whole
+    seconds until it ends, which is the request's retry_after, and the moment it ends."""
+
+    window: str
+    retry_after: int
+    until: datetime
+
+
+def count_hit(
+    entry: RateLimitEntry | None,
+    key: str,
+    per_minute: int,
+    per_day: int | None,
+    now: datetime,
+) -> tuple[RateLimitEntry | None, Refused | None]:
+    """One request against fixed windows, the clock minute and the Malaysian day (4.1.7): a window
+    whose start is not the current one starts again; a count that has reached its limit refuses,
+    the day first, since its wait is the longer; otherwise both counts go up by one. Returns the
+    entry to write, or the refusal, which writes nothing. `per_day` None is no daily limit."""
+    minute = now.astimezone(UTC).replace(second=0, microsecond=0)
+    day = day_of(now)
+    day_end = datetime.combine(
+        datetime.fromisoformat(day).date() + timedelta(days=1), time(), MALAYSIA
+    )
+    minute_count = entry.minute_count if entry and entry.minute_start == stamp(minute) else 0
+    day_count = entry.day_count if entry and entry.day_start == day else 0
+    if per_day is not None and day_count >= per_day:
+        return None, Refused("day", _seconds_until(day_end, now), day_end)
+    if minute_count >= per_minute:
+        minute_end = minute + timedelta(minutes=1)
+        return None, Refused("minute", _seconds_until(minute_end, now), minute_end)
+    counted = RateLimitEntry(
+        key, stamp(minute), minute_count + 1, day, day_count + 1, stamp(day_end)
+    )
+    return counted, None
+
+
+def due_by(page: list[PostRecord], day: str) -> list[PostRecord]:
+    """The posts of a page ordered by `recheck_due` that are due on `day`: the first one due later
+    ends the page, so the query needs no range (4.1.4)."""
+    due = []
+    for record in page:
+        if (record.recheck_due or "") > day:
+            break
+        due.append(record)
+    return due
+
+
+def _seconds_until(end: datetime, now: datetime) -> int:
+    return max(1, math.ceil((end - now).total_seconds()))
+
+
+# The objects kept inside a post's document (figure 4.3), each with every field this version
+# writes. They are read as the record itself is (4.1.4): a key that is not listed is dropped, and a
+# listed field the document lacks takes the default given for it. ALWAYS marks a field written
+# since the first version: it has no default, and a document without it is left as it is, so the
+# fault shows. A field added later is listed with the value that stands for "not recorded", which
+# the contract allows, since an added field is nullable or may be left out (4.1.3).
+ALWAYS = object()
+
+
+def _always(*names: str) -> dict[str, object]:
+    return dict.fromkeys(names, ALWAYS)
+
+
+POST_PARTS: dict[str, dict[str, object]] = {
+    "post": _always(
+        "post_id",
+        "source",
+        "read_via",
+        "url",
+        "author_handle",
+        "posted_at",
+        "first_checked_at",
+        "text",
+    ),
+    "gate": _always("status", "reason", "overridden"),
+    "machine": _always("m", "c", "s", "author", "website_rating"),
+    "fact_check": _always(
+        "found",
+        "applies",
+        "stance",
+        "claim_text",
+        "rating_text",
+        "mapped_score",
+        "publisher",
+        "review_url",
+        "review_date",
+        "next_recheck_at",
+        "recheck_until",
+        "searched",
+        "last_searched_at",
+    ),
+    "score": _always(
+        "trust_index",
+        "band",
+        "basis",
+        "blended_index",
+        "blended_band",
+        "updated_at",
+        "model_version",
+        "params_version",
+    ),
+    "crowd": _always(
+        "weight_level",
+        "low_weight_reason",
+        "weight",
+        "real_share",
+        "n_eff",
+        "real_votes",
+        "fake_votes",
+        "effect",
+        "label",
+    ),
+}
+# The author's record inside `machine`, and one of the reasons in `items`.
+AUTHOR_FIELDS = _always("handle", "reputation", "true_count", "false_count")
+REASON_FIELDS = _always("factor", "effect", "label")
+
+
+def part_from(fields: dict[str, object], data: dict | None) -> dict | None:
+    """One object of a post's document with the listed fields only: the ones the document has, and
+    the default of each one it lacks that has a default."""
+    if data is None:
+        return None
+    part = {}
+    for name, default in fields.items():
+        if name in data:
+            part[name] = data[name]
+        elif default is not ALWAYS:
+            part[name] = default
+    return part
+
+
 def record_from[R](cls: type[R], data: dict) -> R:
     """A record from a stored document, which may come from an older or a newer version of the
     service: keys the record does not know are dropped, and fields the document lacks take their
-    defaults (4.1.4: the database is not migrated, and reading code defaults missing fields)."""
+    defaults (4.1.4: the database is not migrated, and reading code defaults missing fields). The
+    objects inside a post are read the same way, by POST_PARTS."""
     known = {f.name for f in dataclasses.fields(cls)}
-    return cls(**{key: value for key, value in data.items() if key in known})
+    record = cls(**{key: value for key, value in data.items() if key in known})
+    if isinstance(record, PostRecord):
+        for name, fields in POST_PARTS.items():
+            setattr(record, name, part_from(fields, getattr(record, name)))
+        if record.machine and record.machine.get("author"):
+            record.machine["author"] = part_from(AUTHOR_FIELDS, record.machine["author"])
+        record.items = [part_from(REASON_FIELDS, item) for item in record.items]
+    return record
 
 
 def new_post_key() -> str:
@@ -181,37 +425,42 @@ class Transaction(Protocol):
     def delete_user(self, uid: str) -> None: ...
     def get_author(self, handle: str) -> AuthorRecord | None: ...
     def put_author(self, author: AuthorRecord) -> None: ...
-    def get_history_entry(self, post_id: str, seq: int) -> dict | None: ...
-    def put_history_entry(self, entry: dict) -> None: ...
+    def append_history(self, entry: HistoryEntry) -> None: ...
+    def get_entry(self, post_id: str, seq: int) -> HistoryEntry | None: ...
+    def put_entry(self, entry: HistoryEntry) -> None: ...
     def get_check(self, check_id: str) -> dict | None: ...
     def put_check(self, check: dict) -> None: ...
     def get_registration(self, key: str) -> dict | None: ...
     def put_registration(self, key: str, registration: dict) -> None: ...
     def delete_registration(self, key: str) -> None: ...
-    def get_day_anchor(self, day: str) -> dict | None: ...
-    def put_day_anchor(self, anchor: dict) -> None: ...
+    def get_anchor(self, day: str) -> DayAnchor | None: ...
+    def put_anchor(self, anchor: DayAnchor) -> None: ...
     def get_chain_batch(self, batch_id: str) -> dict | None: ...
     def put_chain_batch(self, batch: dict) -> None: ...
     def get_feedback(self, post_id: str, participant_id: str) -> FeedbackRecord | None: ...
     def put_feedback(self, feedback: FeedbackRecord) -> None: ...
     def get_report(self, post_id: str, option: str, note: str) -> ReportRecord | None: ...
     def put_report(self, report: ReportRecord) -> None: ...
+    def get_cache(self, claim_hash: str) -> CacheEntry | None: ...
+    def put_cache(self, entry: CacheEntry) -> None: ...
 
 
 class Store(Transaction, Protocol):
     """The same reads and writes outside a transaction, the runner, and the few queries."""
 
-    def run(self, fn: Callable[[Transaction], T]) -> T: ...
-    def history_of(self, post_id: str) -> list[dict]: ...
+    def transaction(self, fn: Callable[[Transaction], T]) -> T: ...
+    def entries_of(self, post_id: str) -> list[HistoryEntry]: ...
     def votes_of_post(self, post_id: str) -> list[VoteRecord]: ...
-    def votes_of_user(self, uid: str) -> list[VoteRecord]: ...
+    def votes_of(self, uid: str) -> list[VoteRecord]: ...
     def anonymise_votes(self, uid: str) -> int: ...
     def posts_needing_votes(self, limit: int) -> list[PostRecord]: ...
-    def posts_due_for_recheck(self, today: str, limit: int) -> list[PostRecord]: ...
-    def pending_history(self, causes: tuple[str, ...]) -> list[dict]: ...
-    def history_on_day(self, day: str, cause: str) -> list[dict]: ...
-    def history_closed_on(self, day: str) -> list[dict]: ...
+    def posts_due_for_recheck(self, day: str, limit: int) -> list[PostRecord]: ...
+    def pending_history(self, causes: tuple[str, ...]) -> list[HistoryEntry]: ...
+    def history_on_day(self, day: str, cause: str) -> list[HistoryEntry]: ...
+    def history_closed_on(self, day: str) -> list[HistoryEntry]: ...
     def unfinished_chain_batches(self) -> list[dict]: ...
-    def latest_anchor_before(self, day: str) -> dict | None: ...
+    def latest_anchor_before(self, day: str) -> DayAnchor | None: ...
     def first_history_day(self) -> str | None: ...
-    def all_posts(self) -> list[PostRecord]: ...
+    def hit(
+        self, key: str, per_minute: int, per_day: int | None, now: datetime
+    ) -> Refused | None: ...

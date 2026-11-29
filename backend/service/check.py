@@ -57,7 +57,7 @@ class Checks(UseCase):
             )
             return ("running" if running else "new"), current, running or run_id
 
-        state, stored, check_id = self.store.run(claim)
+        state, stored, check_id = self.store.transaction(claim)
         if state == "done":
             fresh = f"chk_{uuid.uuid4().hex[:12]}"
             return self._done(fresh, post_id, stored, identity, from_cache=True)
@@ -223,12 +223,19 @@ class Checks(UseCase):
             **(found or {}),
         }
 
-        def first(tx: Transaction):
+        def first(tx: Transaction) -> PostRecord:
+            # A check whose lease was taken over may have finished meanwhile: its score stands,
+            # and history is append-only, so this one writes nothing (I3, 4.1.4).
+            current = tx.get_post(post_id)
+            if current is not None and current.score is not None:
+                return current
+            if current is not None:
+                record.k_post, record.history_seq = current.k_post, current.history_seq
             self.posts.apply_score(tx, record, "first_check")
             tx.put_post(record)
+            return record
 
-        self.store.run(first)
-        return record
+        return self.store.transaction(first)
 
     def _no_score(self) -> ServiceError:
         """A score cannot be missing (table 4.9): the check fails and the client tries again."""

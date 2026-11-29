@@ -40,7 +40,7 @@ BUSES_TEXT = "From next month all city buses will be free on weekends."  # what 
 UNREADABLE = "https://x.com/sample_city_news/status/999"  # private to ReadingStub
 PASTED = ReadPost("text", "pasted", None, None, None, "Buses are free.")
 # Stored records: two posts rated true and one false; a removal whose tombstone kept its counts.
-STORED = StoredAuthor("sample_city_news", right=2, wrong=1, true_count=2, false_count=1)
+STORED = StoredAuthor("sample_city_news", r=2, s=1, true_count=2, false_count=1)
 TOMBSTONE = StoredAuthor("sample_city_news", 3, 1, true_count=3, false_count=1, removed=True)
 
 

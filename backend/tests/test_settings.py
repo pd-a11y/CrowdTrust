@@ -17,6 +17,13 @@ PROD_KEYS = (
     "RECHECK_BATCH",
     "CHAIN_ID",
     "CHAIN_BATCH_SIZE",
+    "CHECKS_PER_MINUTE",
+    "CHECKS_PER_DAY",
+    "VOTES_PER_MINUTE",
+    "VOTES_PER_DAY",
+    "REPORTS_PER_MINUTE",
+    "REPORTS_PER_DAY",
+    "FEEDBACK_PER_MINUTE",
 )
 
 
@@ -33,6 +40,21 @@ def test_the_defaults_are_chapter_fours(clean):
     assert (s.new_account_cap, s.new_account_days, s.recheck_days, s.crowd_k) == (0.2, 7, 30, 40)
     assert (s.external_timeout_s, s.check_lease_s, s.recheck_batch) == (2.0, 60.0, 200)
     assert (s.chain_id, s.chain_batch_size) == (11155111, 100)
+
+
+def test_the_rate_limits_are_settings_with_the_designs_defaults(clean):
+    """4.1.7, C.2: the seven limits, each from its own variable."""
+    s = Settings()
+    assert (s.checks_per_minute, s.checks_per_day) == (30, 1000)
+    assert (s.votes_per_minute, s.votes_per_day) == (10, 100)
+    assert (s.reports_per_minute, s.reports_per_day, s.feedback_per_minute) == (10, 100, 10)
+    for key, value in zip(PROD_KEYS[-7:], range(1, 8), strict=True):
+        clean.setenv(key, str(value))
+    s = Settings()
+    limits = (s.checks_per_minute, s.checks_per_day, s.votes_per_minute, s.votes_per_day)
+    assert limits + (s.reports_per_minute, s.reports_per_day, s.feedback_per_minute) == tuple(
+        range(1, 8)
+    )
 
 
 def test_the_environment_overrides_them(clean):

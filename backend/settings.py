@@ -71,6 +71,18 @@ class Settings:
     # simulator (F12, crowd/README.md).
     crowd_k: int = field(default_factory=lambda: _int("CROWD_K", 40))
 
+    # 4.1.7, C.2: the rate limits, counted in the store per key over the clock minute and the
+    # Malaysian day. Checks and the word-level explanation share a key per IP, with the daily limit
+    # D, over which the answer is 503; votes per account; reports per IP; feedback per account,
+    # by the minute only. The user test shares one address, so they change without a build.
+    checks_per_minute: int = field(default_factory=lambda: _int("CHECKS_PER_MINUTE", 30))
+    checks_per_day: int = field(default_factory=lambda: _int("CHECKS_PER_DAY", 1000))
+    votes_per_minute: int = field(default_factory=lambda: _int("VOTES_PER_MINUTE", 10))
+    votes_per_day: int = field(default_factory=lambda: _int("VOTES_PER_DAY", 100))
+    reports_per_minute: int = field(default_factory=lambda: _int("REPORTS_PER_MINUTE", 10))
+    reports_per_day: int = field(default_factory=lambda: _int("REPORTS_PER_DAY", 100))
+    feedback_per_minute: int = field(default_factory=lambda: _int("FEEDBACK_PER_MINUTE", 10))
+
     # 4.2.3, rule six: every call to a module or an external service has a cap. N for the external
     # ones (oEmbed, Fact Check Tools, the model's prediction, which brings its reasons with it);
     # the gate has its own.

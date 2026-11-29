@@ -24,7 +24,10 @@ export interface paths {
          *     it. Otherwise it answers 422 `post_unreadable`, and the web version asks the user to
          *     paste the text (FR-CL-5).
          *
-         *     Limit: 30 checks per minute per IP address (FR-VT-4).
+         *     Limits: 30 checks per clock minute and D = 1,000 per Malaysian day per IP address, shared
+         *     with the word-level explanation (FR-VT-4). Over the minute's limit the answer is 429
+         *     `rate_limited`; over the day's limit D it is 503 `service_unavailable`; both carry
+         *     `retry_after`, the seconds until the window ends (system design 4.1.7, C.2).
          */
         post: operations["createCheck"];
         delete?: never;
@@ -125,7 +128,8 @@ export interface paths {
          *     An account votes only once it has agreed to a version of the privacy notice (system design
          *     4.1.7); without that record the vote is 403 `consent_required` and nothing is written.
          *
-         *     Limits: 10 votes per minute and 100 per day per account (FR-VT-4); a refused vote counts too.
+         *     Limits: 10 votes per clock minute and 100 per Malaysian day per account (FR-VT-4); a refused
+         *     vote counts too.
          */
         post: operations["votePost"];
         delete?: never;
@@ -153,8 +157,8 @@ export interface paths {
          *     the project ends. Every other answer gets 204 too, and nothing is written, so the client sees
          *     the same response either way.
          *
-         *     Limits: 10 answers per minute per account. An answer without an ID token is not counted: it is
-         *     never written.
+         *     Limit: 10 answers per clock minute per account. An answer without an ID token is not counted:
+         *     it is never written.
          */
         post: operations["rateExplanation"];
         delete?: never;
@@ -181,7 +185,7 @@ export interface paths {
          *     the note, the count and the time of the first report, with no account or IP address, for 30
          *     days after the first report (system design, tables 4.3 and 4.4).
          *
-         *     Limits: 10 reports per minute and 100 per day per IP address.
+         *     Limits: 10 reports per clock minute and 100 per Malaysian day per IP address.
          */
         post: operations["reportProblem"];
         delete?: never;
@@ -211,7 +215,8 @@ export interface paths {
          *
          *     404 for a post with no result, or one that was never scored (the gate stopped it).
          *
-         *     Limit: shared with checks, 30 a minute per IP address (FR-VT-4).
+         *     Limits: shared with checks, 30 a clock minute and D = 1,000 a Malaysian day per IP address
+         *     (FR-VT-4); over the day's limit D the answer is 503 `service_unavailable` with `retry_after`.
          */
         get: operations["getExplanation"];
         put?: never;

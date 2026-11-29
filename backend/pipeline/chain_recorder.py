@@ -45,7 +45,7 @@ from ..adapters.store import (
 )
 from ..metrics import Metrics
 from ..settings import Settings
-from ..times import iso, stamp
+from ..times import day_of, iso, stamp
 from .audit import CAUSES, MerkleLog, audit_fields, entry_hash, leaf_hash, post_key, unix_seconds
 
 # The registration both chain jobs run under (4.2.2): one lease, so one transaction is
@@ -55,6 +55,22 @@ CHAIN_JOB = "chain"
 
 def next_day(day: str) -> str:
     return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+
+
+def days_before(day: str, days: int) -> str:
+    return (date.fromisoformat(day) - timedelta(days=days)).isoformat()
+
+
+# Table 4.10: the spending that gives the wallet's days left is the last seven days'.
+SPENDING_DAYS = 7
+
+
+def ready_at(entry: HistoryEntry) -> datetime:
+    """The moment a closed entry began to wait for the chain: the time it was closed. A votes
+    entry is closed long after its own time, the last vote's: by the daily run after its day, or
+    earlier by a verdict (4.1.8), so only the closing says how long it has waited. An entry stored
+    without that time has its own."""
+    return datetime.fromisoformat((entry.closed_at or entry.at).replace("Z", "+00:00"))
 
 
 def day_number(day: str) -> int:
@@ -109,23 +125,27 @@ class ChainRecorder:
 
     def close(self, entry: HistoryEntry, key: str) -> HistoryEntry:
         """Closes an entry: its hash is computed, it waits for the chain (`pending`, C.1), and from
-        then on it never changes but for its chain status (I4)."""
+        then on it never changes but for its chain status (I4). The time of closing is kept beside
+        it, for the age of the oldest pending entry (table 4.10); the hash does not cover it."""
         entry.post_key = key
         entry.entry_hash = entry_hash(audit_fields(asdict(entry), key))
         entry.chain_status = "pending"
+        entry.closed_at = iso(self.now())
         return entry
 
     # ------------------------------------------------------------------ the day anchors (4.2.4)
 
-    def anchor_days(self, run_id: str, target: str) -> list[DayAnchor]:
+    def anchor_days(
+        self, run_id: str, target: str, balance_wei: str | None = None
+    ) -> list[DayAnchor]:
         """One anchor per day, in date order, from the day after the newest anchor up to `target`
         (from the first day of the history when there is none): the decision on missed days, one
         anchor and one DayRecorded per day. Each day's open vote entries are closed first; its
         root is the previous day's log plus its own leaves (figure 4.18). A day with no leaves
         gets the previous day's root and count. A saved anchor is never computed again, since a
         finished day's leaves do not change. Every write first checks the run's lease (C.7), so a
-        run that was taken over raises LeaseLost and writes nothing more. Returns the days'
-        anchors.
+        run that was taken over raises LeaseLost and writes nothing more. Each anchor saved
+        keeps `balance_wei`, the balance the run read (table 4.10). Returns the days' anchors.
         """
         previous = self.store.latest_anchor_before(next_day(target))
         if previous is not None:
@@ -136,11 +156,13 @@ class ChainRecorder:
             day = self.store.first_history_day()
         anchors = []
         while day is not None and day <= target:
-            anchors.append(self._anchor_day(run_id, day, log))
+            anchors.append(self._anchor_day(run_id, day, log, balance_wei))
             day = next_day(day)
         return anchors
 
-    def _anchor_day(self, run_id: str, day: str, log: MerkleLog) -> DayAnchor:
+    def _anchor_day(
+        self, run_id: str, day: str, log: MerkleLog, balance_wei: str | None = None
+    ) -> DayAnchor:
         """Closes the day's vote entries, appends its leaves to `log` in (post_key, seq) order and
         saves the day's anchor, in one transaction that checks the run's lease first and writes
         only when the day has no anchor yet. A saved anchor is never written again, so the
@@ -155,6 +177,7 @@ class ChainRecorder:
             entry_count=log.count,
             merkle_root=log.root().hex(),
             subtree_hashes=log.to_hex(),
+            balance_wei=balance_wei,
         )
 
         def save(tx: Transaction) -> DayAnchor:
@@ -195,26 +218,66 @@ class ChainRecorder:
 
     # ------------------------------------------------------------------ the wallet and the backlog
 
-    def check_balance(self) -> None:
-        """Table 4.10: the recorder's wallet below the threshold is one warning per run."""
-        try:
-            balance = self.chain.balance_wei()
-        except ChainError:
-            return
-        if balance < self.settings.chain_low_balance_wei:
-            self.metrics.event("chain_balance_low", balance_wei=balance)
+    def wallet(self) -> dict:
+        """Table 4.10, at the start of every chain run: the wallet's balance and the days it
+        lasts at the last seven days' spending, as the run's summary carries them, with one
+        warning when either is low."""
+        balance = self.read_balance()
+        days_left = self.days_left(balance)
+        self.warn_if_low(balance, days_left)
+        return {
+            "balance_wei": None if balance is None else str(balance),
+            "balance_days_left": days_left,
+        }
 
-    def measure_backlog(self, pending: list[HistoryEntry]) -> int:
-        """Table 4.10: the entries waiting for the chain and the age of the oldest, one log line
-        per batch run (the alert is at two hours). `pending` is what `pending_entries` returned,
-        oldest first. Returns the count."""
-        backlog = self.store.count_pending()
-        age = 0
-        if pending:
-            at = datetime.fromisoformat(pending[0].at.replace("Z", "+00:00"))
-            age = max(0, int((self.now() - at).total_seconds()))
-        self.metrics.event("chain_backlog", backlog=backlog, oldest_pending_s=age)
-        return backlog
+    def read_balance(self) -> int | None:
+        """The recorder's balance in wei, or None, with the failure counted, when the node does
+        not answer."""
+        try:
+            return self.chain.balance_wei()
+        except ChainError as error:
+            self._failed(error)
+            return None
+
+    def days_left(self, balance: int | None) -> float | None:
+        """How many days `balance` lasts at the last seven days' spending: the balance kept on
+        the anchor seven days before the newest one, less today's, is a week's spending. None when
+        either balance is missing, or when nothing was spent (a top-up makes it negative)."""
+        if balance is None:
+            return None
+        newest = self.store.latest_anchor_before(next_day(day_of(self.now())))
+        if newest is None:
+            return None
+        week_before = self.store.get_anchor(days_before(newest.day, SPENDING_DAYS))
+        if week_before is None or week_before.balance_wei is None:
+            return None
+        spent = int(week_before.balance_wei) - balance
+        if spent <= 0:
+            return None
+        return round(balance / (spent / SPENDING_DAYS), 1)
+
+    def warn_if_low(self, balance: int | None, days_left: float | None) -> None:
+        """One warning per run: below the threshold (0.05 ETH), or else fewer days left than
+        `chain_low_balance_days` (14)."""
+        if balance is not None and balance < self.settings.chain_low_balance_wei:
+            self.metrics.event("chain_balance_low", reason="threshold", balance_wei=str(balance))
+        elif days_left is not None and days_left < self.settings.chain_low_balance_days:
+            self.metrics.event(
+                "chain_balance_low",
+                reason="runway",
+                balance_wei=str(balance),
+                balance_days_left=days_left,
+            )
+
+    def backlog(self) -> dict:
+        """Table 4.10, at the end of every chain run: the closed entries waiting for the chain,
+        and how long the oldest has waited since it was closed (`ready_at`), in seconds (the
+        alert is at two hours). The oldest is looked for among the first `chain_batch_size` by
+        time, the page a batch run sends."""
+        waiting = self.store.pending_entries(self.settings.chain_batch_size)
+        now = self.now()
+        oldest = max((int((now - ready_at(e)).total_seconds()) for e in waiting), default=0)
+        return {"pending": self.store.count_pending(), "oldest_pending_seconds": max(0, oldest)}
 
     # ------------------------------------------------------------------ the slot
 

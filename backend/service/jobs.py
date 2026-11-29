@@ -51,7 +51,7 @@ class Jobs(UseCase):
             processed, failed, extra = 0, 0, {}
         finally:
             self.leases.release(lease, run_id)
-        return {
+        summary = {
             "job": job,
             "started_at": iso(started),
             "finished_at": iso(self.now()),
@@ -59,6 +59,9 @@ class Jobs(UseCase):
             "failed": failed,
             **extra,
         }
+        # Table 4.10: the summary is written to the log, once per run, as the route returns it.
+        self.metrics.event("run_summary", **summary)
+        return summary
 
     def recheck(self, run_id: str) -> tuple[int, int, dict]:
         """UC-09: posts without a verdict are searched again, oldest due first, `recheck_batch` at
@@ -75,10 +78,12 @@ class Jobs(UseCase):
         started = self.now()
         until = started + timedelta(seconds=self.settings.recheck_max_seconds)
         due = self.store.posts_due_for_recheck(day_of(started), self.settings.recheck_batch)
-        settlement = Settlement(self.pipeline.crowd)
+        settlement = Settlement(self.pipeline.crowd, self.metrics)
         processed = failed = in_a_row = 0
+        stopped = False
         for record in due:
             if in_a_row >= RECHECK_FAILURES_IN_A_ROW or self.now() >= until:
+                stopped = True
                 break
             post = record.post
             read = ReadPost(
@@ -102,7 +107,14 @@ class Jobs(UseCase):
             else:
                 failed, in_a_row = failed + 1, in_a_row + 1
         left = max(0, len(due) - processed - failed)
-        return processed, failed + left, {}
+        reached_all = not stopped and len(due) < self.settings.recheck_batch
+        return processed, failed + left, {"due_left": 0 if reached_all else self._due_left()}
+
+    def _due_left(self) -> int:
+        """Table 4.10's recheck backlog: the posts still due when the run ended, read as one page
+        of K + 1, so that "more than K" reads K + 1 (4.1.4: no range query, no count of them)."""
+        limit = self.settings.recheck_batch + 1
+        return len(self.store.posts_due_for_recheck(day_of(self.now()), limit))
 
     def _recheck_post(
         self, tx: Transaction, post_id: str, result: FactCheckResult, settlement: Settlement
@@ -146,15 +158,15 @@ class Jobs(UseCase):
 
         `processed` is the entries (or the day) put in the transaction sent this run, `failed` the
         entries left for later runs, `tx_hashes` the hashes broadcast this run, replacements
-        included. The backlog and the oldest entry's age are logged (table 4.10).
+        included; the wallet at the start and the backlog at the end are table 4.10's.
         """
         recorder, sent = self.recorder, []
         processed = left = 0
-        recorder.check_balance()
+        wallet = recorder.wallet()
         try:
             free = recorder.settle(run_id, sent)
             pending = self.store.pending_entries(self.settings.chain_batch_size)
-            backlog = left = recorder.measure_backlog(pending)
+            backlog = left = self.store.count_pending()
             if free:
                 unrecorded = self.store.unrecorded_anchors()
                 if unrecorded and recorder.send_day(run_id, unrecorded[0], sent):
@@ -165,7 +177,7 @@ class Jobs(UseCase):
                     recorder.settle(run_id, sent)
         except LeaseLost:
             self._lease_lost("chain_batch")
-        return processed, left, {"tx_hashes": sent}
+        return processed, left, {"tx_hashes": sent, **wallet, **recorder.backlog()}
 
     def chain_daily(self, run_id: str, day: str | None = None) -> tuple[int, int, dict]:
         """Once a day, at 00:10 Asia/Kuala_Lumpur: every finished day up to `day` (yesterday by
@@ -177,15 +189,16 @@ class Jobs(UseCase):
 
         Safe to repeat: a saved anchor is never computed again, and a root in flight is settled
         before anything else is sent. `processed` is the roots sent this run, `failed` the
-        anchored days whose root is still to be sent.
+        anchored days whose root is still to be sent. Each anchor saved keeps the balance read
+        at the start, from which later runs know the week's spending (table 4.10).
         """
         yesterday = day_of(self.now() - timedelta(days=1))
         target = min(day or yesterday, yesterday)
         recorder, sent = self.recorder, []
-        recorder.check_balance()
+        wallet = recorder.wallet()
         processed = left = 0
         try:
-            recorder.anchor_days(run_id, target)
+            recorder.anchor_days(run_id, target, wallet["balance_wei"])
             # The roots still to be sent, also when the slot is busy and none can go this run.
             left = len(self.store.unrecorded_anchors())
             free = recorder.settle(run_id, sent)
@@ -202,7 +215,7 @@ class Jobs(UseCase):
         # whose anchor this run could not save.
         anchor = self.store.get_anchor(day or yesterday)
         extra = {"tx_hashes": sent, "merkle_root": anchor.merkle_root if anchor else None}
-        return processed, left, extra
+        return processed, left, {**extra, **wallet, **recorder.backlog()}
 
     def _lease_lost(self, job: str) -> None:
         """C.7: another run took the job's lease over, or it ended; this run stops here."""

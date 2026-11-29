@@ -150,3 +150,23 @@ def test_the_jobs_and_the_outsiders_check_run_on_the_real_client(chain):
     scores = [e for key in keys for e in chain.reader.score_events(key)]
     day_events = by_day(chain.reader.day_events())
     four_steps_pass_and_fail_on_tampering(client, store, buses, pasted, scores, day_events)
+
+
+def test_every_call_to_the_node_is_an_external_call_of_the_request_line(chain):
+    """4.2.5: the chain jobs' request line lists the RPC calls as the dependency `chain`, with the
+    failed ones by error class."""
+    from backend import metrics
+
+    record, token = metrics.start_request()
+    try:
+        chain.head()
+        chain.balance_wei()
+        signed = chain.sign_batch(RECORDS, chain.nonce())
+        chain.broadcast(signed.raw)
+        with pytest.raises(ChainError):
+            chain.receipt("0xnot-a-hash")
+    finally:
+        metrics.end_request(token)
+    (item,) = record.calls()
+    assert item["dependency"] == "chain" and item["n"] == 6
+    assert item["errors"] == {"error": 1}

@@ -163,8 +163,10 @@ class Settings:
     chain_receipt_poll_s: float = 5.0
     # The cap on one RPC call; the chain jobs are off the waiting path (NFR-PF-6).
     chain_timeout_s: float = 10.0
-    # Table 4.10: a warning in the log when the recorder's wallet holds less than this (0.05 ETH).
+    # Table 4.10: a warning in the log when the recorder's wallet holds less than this (0.05 ETH),
+    # or less than this many days at the last seven days' spending.
     chain_low_balance_wei: int = 50_000_000_000_000_000
+    chain_low_balance_days: int = field(default_factory=lambda: _int("CHAIN_LOW_BALANCE_DAYS", 14))
 
     def __post_init__(self):
         if self.service_role not in SERVICE_ROLES:

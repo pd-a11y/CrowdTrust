@@ -9,9 +9,11 @@ The same client reads the events back for the outsider's check, with no key at a
 
 import json
 import pathlib
+import time
 from collections.abc import Callable
 from typing import Any
 
+from ..metrics import record_call
 from .chain import ChainError, NonceUsed, Receipt, Record, Signed, Underpriced
 
 ARTIFACT = pathlib.Path(__file__).resolve().parents[2] / "docs" / "chain" / "CrowdTrustAudit.json"
@@ -53,12 +55,19 @@ class EthereumChain:
         )
 
     def _guard(self, fn: Callable[[], Any]) -> Any:
+        """One call to the node, under the cap, recorded in the request line as an external call
+        of the dependency `chain` (4.2.5); any failure is a ChainError."""
+        started = time.monotonic()
         try:
-            return fn()
+            result = fn()
         except ChainError:
+            record_call("chain", started, "error")
             raise
         except Exception as error:  # web3, requests, the node: table 4.9's one answer
+            record_call("chain", started, "error")
             raise ChainError(f"{type(error).__name__}: {error}") from error
+        record_call("chain", started)
+        return result
 
     def _signer(self):
         if self.account is None:
@@ -119,17 +128,23 @@ class EthereumChain:
         """Sends the signed bytes. A node that already has them is fine; a nonce it has used is
         NonceUsed; a replacement whose fee is too low is Underpriced; anything else is ChainError.
         """
+        started = time.monotonic()
         try:
             self.w3.eth.send_raw_transaction(bytes.fromhex(raw.removeprefix("0x")))
         except Exception as error:
             message = str(error).lower()
             if "already known" in message or "known transaction" in message:
+                record_call("chain", started)
                 return
             if "underpriced" in message:
+                record_call("chain", started, "underpriced")
                 raise Underpriced(str(error)) from error
             if "nonce" in message:
+                record_call("chain", started, "nonce_used")
                 raise NonceUsed(str(error)) from error
+            record_call("chain", started, "error")
             raise ChainError(f"{type(error).__name__}: {error}") from error
+        record_call("chain", started)
 
     def receipt(self, tx_hash: str) -> Receipt | None:
         from web3.exceptions import TransactionNotFound

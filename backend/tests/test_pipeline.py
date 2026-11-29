@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 import pytest
 
 from backend.metrics import Metrics
+from backend.pipeline.budget import Deadline
 from backend.pipeline.interfaces import (
     CheckRequest,
     FactCheckResult,
@@ -20,6 +21,7 @@ from backend.pipeline.interfaces import (
     text_hash,
 )
 from backend.pipeline.pipeline import (
+    DeadlinePassed,
     GateUnavailable,
     Pipeline,
     ScoreUnavailable,
@@ -129,17 +131,18 @@ def test_a_gate_that_fails_gives_no_result_and_no_score_is_asked_for():
     # Table 4.9: a failed gate is not a pass.
     machine = Machine()
     pipeline = make(gate=Gate(error=True), machine=machine)
-    with pytest.raises(GateUnavailable):
+    with pytest.raises(GateUnavailable) as failed:
         run(pipeline)
     assert machine.calls == 0
-    assert pipeline.metrics.snapshot()["check_failed:error"] == 1
+    # The service counts the failed attempt under the post's id; the pipeline says how it failed.
+    assert failed.value.kind == "error"
 
 
 def test_a_machine_score_that_fails_raises_score_unavailable():
     pipeline = make(machine=Machine(error=True))
-    with pytest.raises(ScoreUnavailable):
+    with pytest.raises(ScoreUnavailable) as failed:
         run(pipeline)
-    assert pipeline.metrics.snapshot()["check_failed:error"] == 1
+    assert failed.value.kind == "error"
 
 
 def test_a_machine_score_of_another_text_fails_too():
@@ -159,8 +162,8 @@ def test_a_lookup_that_fails_leaves_the_post_not_searched():
     assert outcome.machine is not None
     assert outcome.fact_check == not_searched()
     assert (outcome.fact_check.searched, outcome.fact_check.last_searched_at) == (False, None)
-    counts = pipeline.metrics.snapshot()
-    assert counts["external_failure:error"] == 1 and counts["degraded_check:searched_false"] == 1
+    # The degraded check itself is counted by the service, once the check is stored.
+    assert pipeline.metrics.snapshot()["external_failure:error"] == 1
 
 
 def test_a_lookup_that_answers_is_searched():
@@ -242,8 +245,7 @@ def test_a_result_that_breaks_the_record_is_a_failed_lookup(broken):
     pipeline = make(facts=Broken())
     assert run(pipeline).fact_check == not_searched()
     assert pipeline.lookup(POST, NOW) == not_searched()
-    counts = pipeline.metrics.snapshot()
-    assert counts["external_failure:error"] == 2 and counts["degraded_check:searched_false"] == 1
+    assert pipeline.metrics.snapshot()["external_failure:error"] == 2
 
 
 def test_a_rating_outside_the_table_or_a_mixed_one_is_a_valid_result():
@@ -290,3 +292,44 @@ def test_the_reader_leaves_the_page_text_to_the_service():
         with pytest.raises(Unreadable) as raised:
             pipeline.read(CheckRequest(url=URL, page_text="Text the page shows."))
         assert raised.value.reason == reason
+
+
+@pytest.mark.parametrize("step", ["reader", "gate", "machine", "fact_checks"])
+def test_a_wait_cut_to_what_is_left_of_t_that_runs_out_is_t_passing_whatever_the_clock_reads(step):
+    """4.2.1: a step waits at most what is left of T. When that shorter wait runs out, T ran out,
+    also when a coarse clock still reads a moment before it: the check ends with DeadlinePassed,
+    never with the step's own failure (for the reader, a 422 that says X did not answer)."""
+    released = threading.Event()
+
+    def hang(*_):
+        released.wait(5)
+        raise RuntimeError("released too late to matter")
+
+    reader, gate, machine, facts = Reader(), Gate(), Machine(), FactChecks()
+    if step == "reader":
+        reader.read = hang
+    elif step == "gate":
+        gate.check = hang
+    elif step == "machine":
+        machine.score = hang
+    else:
+        facts.lookup = hang
+    pipeline = Pipeline(
+        reader=reader,
+        gate=gate,
+        fact_checks=facts,
+        machine=machine,
+        # Each step's own limit is far over the 0.2 s that are left of T.
+        settings=Settings(firebase_project_id="test", external_timeout_s=5.0, gate_timeout_s=5.0),
+        metrics=Metrics(),
+    )
+    # A clock that never moves: T always has 0.2 s left and never reads as passed.
+    frozen = Deadline(0.2, clock=lambda: 100.0)
+    try:
+        with pytest.raises(DeadlinePassed):
+            if step == "reader":
+                pipeline.read(CheckRequest(url=URL), frozen)
+            else:
+                pipeline.run(POST, None, False, frozen, NOW)
+    finally:
+        released.set()

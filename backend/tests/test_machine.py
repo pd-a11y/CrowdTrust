@@ -275,7 +275,7 @@ def test_a_score_of_another_text_fails_the_check_and_stores_no_result():
     assert not holds_result(service.store.get_post(BUSES_ID))
     assert service.store.entries_of(BUSES_ID) == []
     assert client.get(f"/posts/{BUSES_ID}").status_code == 404
-    assert service.metrics.snapshot()["check_failed:error"] == 1
+    assert service.metrics.snapshot()["check_attempt_failed:error"] == 1
 
 
 def test_reasons_that_cannot_add_up_fail_the_check():

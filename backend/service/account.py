@@ -2,10 +2,12 @@
 account agrees to the privacy notice (4.1.7), GET /me and DELETE /me; the account's votes are
 listed by Votes (vote.py)."""
 
+import time
 from dataclasses import replace
 from datetime import timedelta
 
 from ..adapters.store import Tombstone, Transaction, UserRecord, VoteRecord
+from ..metrics import record_call
 from ..times import day_of, iso, stamp
 from .base import Deps, UseCase
 from .errors import ServiceError
@@ -109,15 +111,19 @@ class Accounts(UseCase):
             Tombstone(uid, iso(now), stamp(now + timedelta(hours=TOMBSTONE_HOURS)))
         )
         self.release_votes(uid)
+        started = time.monotonic()
         try:
             self.delete_identity(uid)
         except Exception as error:
+            # Firebase Authentication is an external call of the request line (4.2.5).
+            record_call("auth", started, "error")
             self.metrics.event("external_failure", dependency="auth", kind="error")
             raise ServiceError(
                 "service_unavailable",
                 "The account could not be deleted yet; try again.",
                 retry_after=self.settings.service_retry_after_s,
             ) from error
+        record_call("auth", started)
 
     def release_votes(self, uid: str) -> int:
         """Takes the account's votes away from it, one transaction per vote, because releasing a

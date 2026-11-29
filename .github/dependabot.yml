@@ -1,21 +1,41 @@
 # System design 4.3 and appendix D (the supply chain): updates of the dependencies come as pull
 # requests, each checked by CI like any other change. Weekly, for the backend's Python packages,
 # each front-end package with a lock file, and the actions the workflows use.
+#
+# The minor and patch updates of one place come together, in one pull request, so that a week
+# brings a handful of pull requests and not one per package. A major update is not in the group:
+# it comes on its own, to be read on its own.
 version: 2
 updates:
   - package-ecosystem: pip
     directory: /backend
     schedule:
       interval: weekly
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: npm
     directory: /web
     schedule:
       interval: weekly
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: npm
     directory: /extension
     schedule:
       interval: weekly
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]

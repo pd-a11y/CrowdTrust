@@ -44,7 +44,6 @@ FAST = Settings(
     gate_timeout_s=0.03,
     check_lease_s=0.2,
     task_lease_s=0.5,
-    new_account_days=0,
 )
 HANG = 1.0  # far over every budget above; a test waits for none of it
 SLOW = 0.15  # under a budget of 2 s, long enough for other requests to find the check running
@@ -300,10 +299,29 @@ def test_twenty_concurrent_checks_of_one_post_run_the_pipeline_once():
     assert count_documents(client.app.state.service.store, "posts") == 1
 
 
+class HeldMachine(FakeMachine):
+    """The first prediction waits until the test lets it go; later ones answer at once."""
+
+    def __init__(self):
+        super().__init__("ok")
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def score(self, post, author):
+        first = not self.entered.is_set()
+        self.entered.set()
+        if first:
+            self.release.wait(5)
+        return super().score(post, author)
+
+
 def test_a_check_whose_lease_expired_is_taken_over():
-    machine = FakeMachine("hang")
+    """The first check is held inside its prediction until the lease has run out and another
+    request has taken the check over, so no store's speed decides the order."""
+    machine = HeldMachine()
+    lease = 0.5
     client, _ = make(
-        Settings(firebase_project_id="test", external_timeout_s=2.0, check_lease_s=0.2),
+        Settings(firebase_project_id="test", external_timeout_s=3.0, check_lease_s=lease),
         machine=machine,
     )
     first = {}
@@ -313,10 +331,11 @@ def test_a_check_whose_lease_expired_is_taken_over():
 
     thread = threading.Thread(target=run_first)
     thread.start()
-    time.sleep(0.05)
+    assert machine.entered.wait(5)
     assert client.post("/checks", json={"url": BUSES}).status_code == 202
-    time.sleep(0.3)
+    time.sleep(lease + 0.1)
     second = client.post("/checks", json={"url": BUSES})
+    machine.release.set()
     thread.join()
     assert second.status_code == 200 and first["response"].status_code == 200
     assert machine.calls == 2
@@ -366,6 +385,46 @@ def test_fifty_concurrent_votes_count_once_each_and_score_like_a_sequential_run(
     assert counted == (sum(c == "real" for c, _ in landed), sum(c == "fake" for c, _ in landed))
     assert parallel["score"]["trust_index"] == sequential["score"]["trust_index"]
     assert parallel["crowd"]["n_eff"] == sequential["crowd"]["n_eff"]
+
+
+def test_a_deletion_racing_other_votes_on_the_same_post_leaves_the_right_totals():
+    """4.1.7, 4.2.6: while a deleted account's vote on an open post is taken out of its totals,
+    twenty other accounts vote on the same post. Each transaction reads the post before it
+    writes it, so neither undoes the other: the totals are the votes left, each counted once. A
+    request the store could not commit is a 503, and the deletion is sent again, as the client
+    does."""
+    client, _ = make(verifier=ManyUsers())
+    voters = [f"tok-user-{n}" for n in range(20)]
+    agree(client, voters)
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    url = f"/posts/{post_id}/vote"
+    assert client.post(url, json={"vote": "real"}, headers=auth("tok-alice")).status_code == 200
+
+    def deleted():
+        for _ in range(5):
+            response = client.delete("/me", headers=auth("tok-alice"))
+            if response.status_code != 503:
+                break
+        return response
+
+    def cast(n):
+        choice = "real" if n % 2 else "fake"
+        return client.post(url, json={"vote": choice}, headers=auth(voters[n]))
+
+    with ThreadPoolExecutor(max_workers=21) as pool:
+        deletion = pool.submit(deleted)
+        responses = list(pool.map(cast, range(len(voters))))
+        assert deletion.result().status_code == 204
+    assert all(r.status_code in (200, 503) for r in responses)
+    store = client.app.state.service.store
+    votes = store.votes_of_post(post_id)
+    assert len(votes) == sum(r.status_code == 200 for r in responses)
+    assert store.get_vote(post_id, "alice") is None
+    record = store.get_post(post_id)
+    for choice in ("real", "fake"):
+        mine = [v for v in votes if v.choice == choice]
+        assert getattr(record, f"{choice}_votes") == len(mine)
+        assert getattr(record, f"{choice}_weight") == sum(v.weight for v in mine)
 
 
 def test_replaying_a_request_leaves_the_store_as_it_was():

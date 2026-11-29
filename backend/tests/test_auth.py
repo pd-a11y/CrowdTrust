@@ -24,3 +24,25 @@ def test_a_participant_number_that_cannot_be_part_of_a_document_key_is_no_partic
         assert participant_of({"participant": value}) is None, value
     assert "participant claim ignored" in caplog.text
     assert "P/07" not in caplog.text
+
+
+def test_deleting_an_identity_that_no_longer_exists_counts_as_deleted():
+    """4.1.7: a retry of DELETE /me after a lost answer finds the Firebase account gone and ends;
+    any other failure of the identity provider still reaches the service, which answers 503."""
+    from firebase_admin import auth
+
+    class Auth:
+        UserNotFoundError = auth.UserNotFoundError
+
+        def __init__(self, error):
+            self.error = error
+
+        def delete_user(self, uid, app=None):
+            raise self.error
+
+    verifier = FirebaseVerifier("crowdtrust-test")
+    verifier._firebase = lambda: (Auth(auth.UserNotFoundError("no such user")), None)
+    verifier.delete_user("alice")
+    verifier._firebase = lambda: (Auth(ConnectionError("unreachable")), None)
+    with pytest.raises(ConnectionError):
+        verifier.delete_user("alice")

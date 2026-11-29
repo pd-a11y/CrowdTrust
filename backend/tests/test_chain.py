@@ -23,7 +23,15 @@ from backend.pipeline.pipeline import Pipeline
 from backend.pipeline.verify import check_days, check_history, passed
 from backend.settings import Settings
 
-from .conftest import FakeScheduler, FakeVerifier, ReadingStub, agree, auth, make_store
+from .conftest import (
+    FakeScheduler,
+    FakeVerifier,
+    ReadingStub,
+    agree,
+    auth,
+    make_store,
+    settled,
+)
 from .test_robustness import FOUND_FALSE, FakeFactChecks
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
@@ -45,9 +53,7 @@ class Clock:
 
 def make(chain=None, clock=None, store=None, facts=None, **overrides):
     """Batches of two, so three entries make two transactions."""
-    settings = Settings(
-        firebase_project_id="test", new_account_days=0, chain_batch_size=2, **overrides
-    )
+    settings = Settings(firebase_project_id="test", chain_batch_size=2, **overrides)
     app = create_app(
         settings,
         FakeVerifier(),
@@ -57,7 +63,8 @@ def make(chain=None, clock=None, store=None, facts=None, **overrides):
         clock=clock or Clock(),
         chain=chain or FakeChain(),
     )
-    return agree(TestClient(app))
+    # Votes weigh 0.5, not the new-account cap, as the expected scores and hashes assume.
+    return settled(agree(TestClient(app)))
 
 
 def run(client, job, **query):

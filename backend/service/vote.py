@@ -19,17 +19,22 @@ class Votes(UseCase):
 
     def vote(self, post_id: str, choice: str, identity: Identity) -> dict:
         """One vote (4.2.2). The email rule comes first, outside the transaction. The transaction
-        reads the account's record first: an account that has not agreed to the privacy notice has
-        none, or one without a version, and is refused with consent_required, writing nothing
-        (4.1.7). An account that agreed to an older version still votes: the client reads the
-        version in GET /me and asks again."""
+        reads the account's record first: a deleted account (a tombstone) or a disabled one is
+        refused as unauthorized (4.1.7, C.2); an account that has not agreed to the privacy
+        notice has none, or one without a version, and is refused with consent_required. Either
+        refusal writes nothing (4.1.7). An account that agreed to an older version still votes:
+        the client reads the version in GET /me and asks again."""
         if not identity.email_verified:
             raise ServiceError("email_not_verified", "Verify the email first.")
 
         def txn(tx: Transaction):
             # Four reads (the account, the post, this account's vote, the day's entry), then three
             # writes (4.1.4, C.1).
-            user = tx.get_user(identity.uid)
+            user = self.accounts.account_of(tx, identity.uid)
+            if user is not None and user.disabled_at:
+                # Disabled after its votes were voided (C.2): refused like a deleted account,
+                # before anything else is read, writing nothing.
+                raise ServiceError("unauthorized", "The account is disabled.")
             if user is None or not user.privacy_notice_version:
                 raise ServiceError("consent_required", "Agree to the privacy notice first.")
             record = tx.get_post(post_id)
@@ -40,12 +45,11 @@ class Votes(UseCase):
             if tx.get_vote(post_id, user.uid) is not None:
                 raise ServiceError("already_voted", "One vote per post.")
             last = tx.get_entry(post_id, record.history_seq) if record.history_seq else None
-            standing = self.pipeline.crowd.reputation(user.r, user.s)
-            weight = (
-                min(standing, self.settings.new_account_cap)
-                if self.accounts.is_new(user)
-                else standing
-            )
+            # The crowd module decides the weight, the new-account cap included (FR-VT-3, C.2);
+            # the reputation is kept on the vote as it was when cast.
+            crowd = self.pipeline.crowd
+            standing = crowd.reputation(user.r, user.s)
+            weight = crowd.vote_weight(user.r, user.s, self.settings.new_account_cap)
             # 4.1.5: weights are kept and added as whole thousandths, converted once, here.
             vote = VoteRecord(
                 post_id,

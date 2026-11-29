@@ -62,8 +62,8 @@ class Service:
             self.metrics,
             delete_identity or _no_identity_provider,
         )
-        self.accounts = Accounts(deps)
         self.posts = Posts(deps)
+        self.accounts = Accounts(deps, self.posts)
         self.leases = Leases(deps)
         self.checks = Checks(deps, self.posts, self.leases)
         self.votes = Votes(deps, self.posts, self.accounts)

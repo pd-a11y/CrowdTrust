@@ -21,7 +21,6 @@ BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 START = datetime(2026, 11, 7, 10, 0, 30, tzinfo=UTC)
 SMALL = Settings(
     firebase_project_id="test",
-    new_account_days=0,
     checks_per_minute=3,
     checks_per_day=5,
     votes_per_minute=2,

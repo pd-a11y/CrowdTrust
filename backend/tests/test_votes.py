@@ -5,7 +5,7 @@ from backend.pipeline.crowd_module import CrowdModule
 from backend.pipeline.pipeline import Pipeline
 from backend.settings import Settings
 
-from .conftest import ReadingStub, agree, auth, make_store
+from .conftest import ReadingStub, agree, auth, make_store, settled
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 CROWD_NUMBERS = ("weight", "real_share", "n_eff", "real_votes", "fake_votes")
@@ -56,16 +56,47 @@ def test_a_new_accounts_weight_is_capped(client):
     assert crowd["n_eff"] == 0.2
 
 
+def test_an_account_with_no_settled_vote_is_new_however_old_its_record(client):
+    """C.2, FR-VT-3: new means no vote of the account settled yet (r = s = 0), not an age; a
+    record made a year ago is still capped, and GET /me says it is new."""
+    store = client.app.state.service.store
+    alice = store.get_user("alice")
+    alice.created_at = "2025-10-01T00:00:00Z"
+    store.put_user(alice)
+    assert client.get("/me", headers=auth("tok-alice")).json()["is_new_account"] is True
+    post_id = checked(client)
+    client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    vote = store.get_vote(post_id, "alice")
+    assert (vote.weight, vote.reputation_at_cast) == (200, 500)
+
+
+def test_one_settled_vote_ends_the_cap_and_the_vote_weighs_the_reputation(client):
+    """C.2: one settled vote (r = 1) and the account is no longer new; its vote weighs its
+    reputation, (1 + 1) / (1 + 0 + 2) = 2/3, kept as 667 thousandths (4.1.5)."""
+    store = client.app.state.service.store
+    alice = store.get_user("alice")
+    alice.r = 1
+    store.put_user(alice)
+    me = client.get("/me", headers=auth("tok-alice")).json()
+    assert me["is_new_account"] is False and me["reputation"] == 2 / 3
+    post_id = checked(client)
+    client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    vote = store.get_vote(post_id, "alice")
+    assert (vote.weight, vote.reputation_at_cast) == (667, 667)
+    assert store.get_post(post_id).real_weight == 667
+
+
 def test_votes_change_the_score_and_log_one_entry_a_day(verifier):
     app = create_app(
         # k = 20, so that each of the two votes moves the rounded score (with the default 40,
         # the second vote moves it by less than one point).
-        Settings(new_account_days=0, crowd_k=20),
+        Settings(crowd_k=20),
         verifier,
         store=make_store(),
         pipeline=Pipeline(reader=ReadingStub()),
     )
-    client = agree(TestClient(app))
+    # Accounts no longer new, so each vote weighs 0.5 (C.2).
+    client = settled(agree(TestClient(app)))
     post_id = checked(client)
     scores = [
         client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth(t)).json()[
@@ -95,17 +126,29 @@ def test_votes_are_limited_to_10_a_minute(client):
     assert codes[:10] == [200] * 10 and codes[10] == 429
 
 
-def test_deleting_the_account_keeps_its_votes_anonymously(client, verifier):
+def test_my_votes_lists_the_post_with_its_score(client):
     post_id = checked(client)
     client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
     row = client.get("/me/votes", headers=auth("tok-alice")).json()["votes"][0]
     assert (row["post_id"], row["trust_index"], row["band"]) == (post_id, 50, "uncertain")
-    assert client.delete("/me", headers=auth("tok-alice")).status_code == 204
-    assert verifier.deleted == ["alice"]
-    bob = client.post(
-        f"/posts/{post_id}/vote", json={"vote": "fake"}, headers=auth("tok-bob")
-    ).json()
-    assert bob["crowd"]["real_votes"] == 1 and bob["crowd"]["fake_votes"] == 1
+
+
+def test_a_disabled_accounts_vote_is_refused_and_writes_nothing(client):
+    """C.2: an account disabled after its votes were voided is refused as unauthorized, its old
+    token too, and the vote writes nothing."""
+    store = client.app.state.service.store
+    alice = store.get_user("alice")
+    alice.disabled_at = "2026-10-14T12:00:00Z"
+    store.put_user(alice)
+    post_id = checked(client)
+    refused = client.post(
+        f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice")
+    )
+    assert refused.status_code == 401 and refused.json()["code"] == "unauthorized"
+    assert store.get_vote(post_id, "alice") is None
+    record = store.get_post(post_id)
+    assert (record.real_votes, record.real_weight, record.history_seq) == (0, 0, 1)
+    assert store.get_user("alice") == alice
 
 
 def test_me_reports_google_details_only_for_google(client):
@@ -139,7 +182,7 @@ def test_weights_are_whole_thousandths_and_add_up_alike_in_any_order(verifier):
 
     def cast(order):
         app = create_app(
-            Settings(firebase_project_id="test", new_account_days=0),
+            Settings(firebase_project_id="test"),
             verifier,
             store=make_store(),
             pipeline=Pipeline(reader=ReadingStub(), crowd=TenthsCrowd()),

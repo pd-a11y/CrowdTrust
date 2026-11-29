@@ -13,6 +13,20 @@ class CrowdModule:
     def reputation(self, r: int, s: int) -> float:
         return reputation(r, s)
 
+    # The new-account rule (FR-VT-3, C.2) is the crowd module's: the Crowd and Reputation Lead
+    # decides who is new and the cap's effect. crowd/ has no function for it yet, so the rule
+    # stands here, over crowd.reputation.reputation, until crowd/ has it.
+
+    def is_new(self, r: int, s: int) -> bool:
+        """New while no fact-check has settled one of the account's votes: r = s = 0, however
+        long ago it registered (C.2)."""
+        return r == 0 and s == 0
+
+    def vote_weight(self, r: int, s: int, cap: float) -> float:
+        """The account's reputation, at most `cap` while it is new (FR-VT-3)."""
+        standing = self.reputation(r, s)
+        return min(standing, cap) if self.is_new(r, s) else standing
+
     def verdict(self, mapped_score: int | None) -> str | None:
         return verdict_from_score(mapped_score)
 

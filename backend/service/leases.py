@@ -1,45 +1,53 @@
-"""Leases (4.2.2): the registration of a running scheduled job in the store, so that one run per
-job goes at a time; an expired lease is taken over. A check is registered on its post instead
-(check.py)."""
+"""Leases (4.2.2, C.7): a scheduled job's registration in the store, so that one run per job goes
+at a time; an expired lease is taken over. A check is registered on its post instead (check.py).
+
+The registration outlives its runs: it has no expiry, and for the chain jobs it keeps the
+transaction in flight between runs (table 4.3). Claiming and releasing change only the lease."""
 
 import uuid
 from datetime import timedelta
 
-from ..adapters.store import Transaction
+from ..adapters.store import JobRegistration, Transaction
+from ..adapters.store import holds as holds_lease
 from ..times import stamp
 from .base import UseCase
 
 
 class Leases(UseCase):
-    def claim(self, key: str, lease_s: float) -> tuple[str, str | None]:
-        """Registers a run under `key` in a transaction of its own; see `lease`."""
-        return self.store.transaction(lambda tx: self.lease(tx, key, lease_s))
+    def claim(self, job: str, lease_s: float) -> tuple[str, str | None]:
+        """Registers a run of `job` in a transaction of its own, unless one is running within its
+        lease: then (its id, its id); otherwise (the new run's id, None).
 
-    def lease(self, tx: Transaction, key: str, lease_s: float) -> tuple[str, str | None]:
-        """Registers a run under `key` in the store, unless one is running within its lease: then
-        (its id, its id).
-
-        An expired lease is taken over (the instance that held it was recycled, 4.2.3). The
-        registration lands in the caller's transaction, so a second caller always finds what the
-        first wrote.
+        An expired lease is taken over (the instance that held it was recycled, 4.2.3). Whatever
+        the registration holds besides the lease, the transaction in flight, is kept.
         """
-        now = self.now()
-        running = tx.get_registration(key)
-        if running is not None and running["expires_at"] > stamp(now):
-            return running["run_id"], running["run_id"]
-        if running is not None:
-            self.metrics.event("lease_taken_over", kind=key.split(":")[0])
-        run_id = f"run_{uuid.uuid4().hex[:12]}"
-        tx.put_registration(
-            key,
-            {"key": key, "run_id": run_id, "expires_at": stamp(now + timedelta(seconds=lease_s))},
-        )
-        return run_id, None
 
-    def release(self, key: str, run_id: str) -> None:
-        def txn(tx: Transaction):
-            running = tx.get_registration(key)
-            if running is not None and running["run_id"] == run_id:
-                tx.delete_registration(key)
+        def txn(tx: Transaction) -> tuple[str, str | None]:
+            now = stamp(self.now())
+            registration = tx.get_job(job) or JobRegistration(job)
+            if registration.run_id is not None and (registration.lease_until or "") > now:
+                return registration.run_id, registration.run_id
+            if registration.run_id is not None:
+                self.metrics.event("lease_taken_over", kind="job")
+            registration.run_id = f"run_{uuid.uuid4().hex[:12]}"
+            registration.lease_until = stamp(self.now() + timedelta(seconds=lease_s))
+            tx.put_job(registration)
+            return registration.run_id, None
+
+        return self.store.transaction(txn)
+
+    def release(self, job: str, run_id: str) -> None:
+        """Ends the run's lease, if it still holds it; the transaction in flight stays."""
+
+        def txn(tx: Transaction) -> None:
+            registration = tx.get_job(job)
+            if registration is not None and registration.run_id == run_id:
+                registration.run_id = registration.lease_until = None
+                tx.put_job(registration)
 
         self.store.transaction(txn)
+
+    def holds(self, tx: Transaction, job: str, run_id: str) -> JobRegistration:
+        """The job's registration, read in the caller's transaction, while this run still holds
+        the lease; otherwise LeaseLost (C.7: checked before each step)."""
+        return holds_lease(tx, job, run_id, stamp(self.now()))

@@ -2,12 +2,12 @@
 history entry (4.1.4); and an account's own votes."""
 
 from ..adapters.store import Transaction, VoteRecord
-from ..times import iso
+from ..times import day_of, iso
 from .account import Accounts
 from .base import Deps, UseCase
 from .errors import ServiceError
 from .identity import Identity
-from .posts import Posts
+from .posts import Posts, voting_held
 from .scoring import thousandths
 
 
@@ -42,6 +42,11 @@ class Votes(UseCase):
                 raise ServiceError("not_found", "No such post.")
             if record.score["basis"] == "fact_check":
                 raise ServiceError("voting_closed", "A verdict is published.")
+            if voting_held(record, day_of(self.now())):
+                # 4.2.5, I5: a correction closed today's votes entry; votes come back tomorrow.
+                raise ServiceError(
+                    "voting_closed", f"Voting reopens on {record.voting_reopens_on}."
+                )
             if tx.get_vote(post_id, user.uid) is not None:
                 raise ServiceError("already_voted", "One vote per post.")
             last = tx.get_entry(post_id, record.history_seq) if record.history_seq else None

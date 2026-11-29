@@ -124,14 +124,21 @@ class Scoring:
 
     @staticmethod
     def crowd_view(
-        crowd: dict, closed: bool, own: VoteRecord | None, viewer: Identity | None
+        crowd: dict,
+        closed: bool,
+        own: VoteRecord | None,
+        viewer: Identity | None,
+        held: bool = False,
     ) -> dict:
-        """The crowd as `viewer` sees it: its numbers hidden until the viewer has voted or a
-        verdict is published (FR-VT-5), and whether the viewer may vote."""
+        """The crowd as `viewer` sees it, two facts kept apart: its numbers are hidden until the
+        viewer has voted or a verdict is published (`closed`, FR-VT-5), and the viewer may vote
+        unless a verdict is published or a correction holds voting until the next Malaysian day
+        (`held`, 4.2.5). A held post shows its numbers as any open post does; the contract's
+        reason for a post that takes no votes is verdict_published."""
         shown = own is not None or closed
         if viewer is None:
             reason = "signed_out"
-        elif closed:
+        elif closed or held:
             reason = "verdict_published"
         elif own is not None:
             reason = "already_voted"

@@ -6,11 +6,11 @@ from dataclasses import replace
 from datetime import timedelta
 
 from ..adapters.store import Tombstone, Transaction, UserRecord, VoteRecord
-from ..times import iso, stamp
+from ..times import day_of, iso, stamp
 from .base import Deps, UseCase
 from .errors import ServiceError
 from .identity import Identity
-from .posts import Posts
+from .posts import Posts, voting_held
 
 # C.2: the TTL of `users` removes a tombstone 24 hours after the deletion, long after the last
 # token issued before it has expired.
@@ -140,9 +140,11 @@ class Accounts(UseCase):
 
         - the vote is gone (an earlier attempt handled it): nothing;
         - the post no longer exists: the vote is deleted;
-        - voting on the post has closed (a fact-check verdict applies): the vote is written again
-          under a random key without the account, and the original is deleted; the post's totals
-          and its history do not move, so past scores still match the history (FR-HS-5);
+        - voting on the post has closed (a fact-check verdict applies, or a correction holds it
+          until the next Malaysian day, 4.2.5): the vote is written again under a random key
+          without the account, and the original is deleted; the post's totals and its history do
+          not move, so past scores still match the history (FR-HS-5), and no second votes entry
+          opens on the correction's day (I5);
         - the post is open: the vote's weight and count come out of the post's totals, the score
           is blended again and the change logged in the day's votes entry, and the vote is
           deleted. An anonymous vote left in the totals would count the same person twice once
@@ -155,7 +157,8 @@ class Accounts(UseCase):
         if record is None or record.score is None:
             tx.delete_vote(post_id, uid)
             return True
-        if record.score["basis"] == "fact_check":
+        closed = record.score["basis"] == "fact_check"
+        if closed or voting_held(record, day_of(self.now())):
             tx.put_vote(self._anonymous(vote))
             tx.delete_vote(post_id, uid)
             return True

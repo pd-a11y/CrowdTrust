@@ -8,15 +8,33 @@ author's record, writes each counted vote's result on the vote, raises the voter
 author's Beta counts, and writes the verdict's claim_hash on the post as `settled_fact_check`. A
 rerun of the transaction is the same transaction; a second pass over the same verdict finds the
 marker and settles nothing. Nothing about a settlement is written outside that transaction.
+
+A correction (4.2.5, C.8) undoes a settled verdict that was matched to the wrong post: in one
+transaction it writes a history entry of cause `correction`, puts the score back to the blended
+index, takes back each vote's result (kept on the vote for this) and the author's counts, adds the
+fact-check's claim to the post's excluded claims and keeps voting closed until the next Malaysian
+day. An administrator runs it with a script (tools/correct_fact_check.py); no route calls it.
 """
 
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 
 from ..adapters.store import AuthorRecord as StoredAuthor
-from ..adapters.store import PostRecord, Tombstone, Transaction, UserRecord, VoteRecord
+from ..adapters.store import (
+    HistoryEntry,
+    PostRecord,
+    Tombstone,
+    Transaction,
+    UserRecord,
+    VoteRecord,
+)
+from ..metrics import Metrics
 from ..pipeline.interfaces import Crowd, FactCheckResult
-from ..times import MALAYSIA, iso, stamp
+from ..pipeline.pipeline import nothing_found
+from ..times import MALAYSIA, day_of, iso, stamp
+from .base import Deps, UseCase
+from .errors import ServiceError
+from .posts import Posts, holds_result
 from .scoring import verdict_applies
 
 # The result kept on a vote (table 4.3: votes.settled), and the Beta count it raises.
@@ -24,7 +42,12 @@ RIGHT, WRONG = "right", "wrong"
 COUNT_OF = {RIGHT: "r", WRONG: "s"}
 
 
-def fact_check_snapshot(result: FactCheckResult, recheck_until: str | None, now: datetime) -> dict:
+def fact_check_snapshot(
+    result: FactCheckResult,
+    recheck_until: str | None,
+    now: datetime,
+    excluded: list[str] | tuple[str, ...] = (),
+) -> dict:
     """The post's `fact_check` (figure 4.3) from a completed search, or from a first check's
     failed lookup: the record's fields, and the two the service owns.
 
@@ -32,7 +55,14 @@ def fact_check_snapshot(result: FactCheckResult, recheck_until: str | None, now:
     every recheck. `next_recheck_at` is this time tomorrow while no verdict applies, and None once
     one does (the contract: a recheck is planned only when no verdict was found). Only these keys
     are written, so nothing a module returns can add one or overwrite the service's two.
+
+    `excluded` holds the post's excluded claims (4.2.5): a result about one of them was corrected
+    on this post as a wrong match, so it is stored as a search that found nothing, and it never
+    applies again. The module returns one result, its best match, so an excluded best match hides
+    any other match of that day's search; the next day's recheck searches again.
     """
+    if result.searched and result.claim_hash in excluded:
+        result = nothing_found(result.last_searched_at)
     snapshot = asdict(result)
     snapshot["next_recheck_at"] = None if verdict_applies(snapshot) else tomorrow(now)
     snapshot["recheck_until"] = recheck_until
@@ -48,6 +78,12 @@ def postponed_snapshot(stored: dict, now: datetime) -> dict:
 def tomorrow(now: datetime) -> str:
     """This time tomorrow: when a post without a verdict is searched again (table 4.9)."""
     return iso(now + timedelta(days=1))
+
+
+def next_malaysian_day(now: datetime) -> str:
+    """The Malaysian day after the one `now` falls in, YYYY-MM-DD: when a corrected post takes
+    votes again (4.2.5, I5)."""
+    return (date.fromisoformat(day_of(now)) + timedelta(days=1)).isoformat()
 
 
 def published_at(review_date: str) -> str:
@@ -80,10 +116,12 @@ class Settlement:
     """The settlement step of a verdict's transaction (4.2.2, B.10: `Crowd.settle` decides, the
     service only writes the results). Two methods, so that every read comes before the first
     write, as Firestore wants: `read` before the score and the history entry are written, `apply`
-    after them. Holds only the crowd module, so the first check and the recheck each make one."""
+    after them. Holds the crowd module, so the first check and the recheck each make one, and the
+    metrics a correction counts its odd cases with (`reverse`)."""
 
-    def __init__(self, crowd: Crowd):
+    def __init__(self, crowd: Crowd, metrics: Metrics | None = None):
         self.crowd = crowd
+        self.metrics = metrics or Metrics()
 
     def read(self, tx: Transaction, record: PostRecord) -> Reads | None:
         """None when there is nothing to settle: no verdict applies, or the post has settled this
@@ -163,3 +201,189 @@ class Settlement:
         current.true_count, current.false_count = true_count, false_count
         current.r, current.s = true_count, false_count
         tx.put_author(current)
+
+    # ------------------------------------------------------------------ the reversal (4.2.5, C.8)
+
+    def reverse(
+        self, tx: Transaction, record: PostRecord, reads: Reads, mapped_score: int | None
+    ) -> tuple[int, bool]:
+        """Takes back what the settlement of a verdict with `mapped_score` wrote: each vote's
+        result and its account's count, and the author's counts. Writes through `tx`, after the
+        caller's reads. Returns how many votes were taken back and whether the author was."""
+        votes_reversed = self._reverse_voters(tx, reads)
+        verdict = self.crowd.verdict(mapped_score)
+        if verdict is None:
+            # A mixed rating moved no count (see `apply`).
+            return votes_reversed, False
+        return votes_reversed, self._reverse_author(tx, record, reads.author, verdict)
+
+    def _reverse_voters(self, tx: Transaction, reads: Reads) -> int:
+        """C.8: by the result kept on each vote (votes.settled), its account's `r` (right) or `s`
+        (wrong) goes down by one, and the vote's result is cleared. A vote without a uid keeps its
+        result: its account no longer exists and its key is random. An account that is gone, or
+        a deletion's tombstone, has no count to take back."""
+        votes = [v for v in reads.votes if v.uid and v.settled is not None]
+        for vote in votes:
+            count = COUNT_OF[vote.settled]
+            vote.settled = None
+            tx.put_vote(vote)
+            account = reads.accounts.get(vote.uid)
+            if isinstance(account, UserRecord):
+                setattr(account, count, self._less(getattr(account, count), 1, "voter"))
+                tx.put_user(account)
+        return len(votes)
+
+    def _reverse_author(
+        self, tx: Transaction, record: PostRecord, author: StoredAuthor | None, verdict: str
+    ) -> bool:
+        """FR-CR-4 undone: the author's counts lose what the verdict added. The crowd module says
+        what one verdict adds (author_after from zero counts); the service only subtracts it. `r`
+        and `s` follow the counts, as in the settlement. A post without an author, an author
+        without a record and a removed author (NFR-PR-4) are left alone."""
+        if not record.post.get("author_handle") or author is None or author.removed:
+            return False
+        added_true, added_false = self.crowd.author_after(0, 0, verdict)
+        author.true_count = self._less(author.true_count, added_true, "author")
+        author.false_count = self._less(author.false_count, added_false, "author")
+        author.r, author.s = author.true_count, author.false_count
+        tx.put_author(author)
+        return True
+
+    def _less(self, count: int, amount: int, whose: str) -> int:
+        """`count` minus `amount`, never below 0. A count that would go below 0 was not raised by
+        this verdict (a hand edit, say): it is left at 0, and the event is counted so the team
+        can look."""
+        if count < amount:
+            self.metrics.event("correction_count_below_zero", whose=whose)
+            return 0
+        return count - amount
+
+
+class Rehearsal:
+    """A transaction that reads as `tx` does and drops every write, so a correction can be shown
+    before it is run (tools/correct_fact_check.py without --yes): the same code runs, and nothing
+    is written. It offers only the reads and writes a correction makes."""
+
+    def __init__(self, tx: Transaction):
+        self.tx = tx
+
+    def get_post(self, post_id: str) -> PostRecord | None:
+        return self.tx.get_post(post_id)
+
+    def get_entry(self, post_id: str, seq: int) -> HistoryEntry | None:
+        return self.tx.get_entry(post_id, seq)
+
+    def votes_of_post(self, post_id: str) -> list[VoteRecord]:
+        return self.tx.votes_of_post(post_id)
+
+    def get_user(self, uid: str) -> UserRecord | Tombstone | None:
+        return self.tx.get_user(uid)
+
+    def get_author(self, handle: str) -> StoredAuthor | None:
+        return self.tx.get_author(handle)
+
+    def put_post(self, record: PostRecord) -> None:
+        pass
+
+    def put_entry(self, entry: HistoryEntry) -> None:
+        pass
+
+    def append_history(self, entry: HistoryEntry) -> None:
+        pass
+
+    def put_vote(self, vote: VoteRecord) -> None:
+        pass
+
+    def put_user(self, user: UserRecord) -> None:
+        pass
+
+    def put_author(self, author: StoredAuthor) -> None:
+        pass
+
+
+class Corrections(UseCase):
+    """Item six of the runbook (4.2.5): an administrator, after checking a report, undoes a
+    fact-check that was matched to the wrong post. It runs under no lease: it is not a job, and
+    one transaction is enough for a vote or a recheck on the same post to come before or after
+    it, never in between (4.1.8)."""
+
+    def __init__(self, deps: Deps, posts: Posts):
+        super().__init__(deps)
+        self.posts = posts
+        self.settlement = Settlement(self.pipeline.crowd, self.metrics)
+
+    def correct(self, post_id: str) -> dict:
+        """Runs the correction in one transaction and returns what it did."""
+        return self.store.transaction(lambda tx: self._correct(tx, post_id))
+
+    def preview(self, post_id: str) -> dict:
+        """What `correct` would do now, from the same code, writing nothing."""
+        return self.store.transaction(lambda tx: self._correct(Rehearsal(tx), post_id))
+
+    def _correct(self, tx: Transaction, post_id: str) -> dict:
+        """The correction's transaction (4.2.5, C.8, 4.1.8), every read before the first write.
+
+        Reads: the post, its tail entry, its votes, the account of each vote that holds a result,
+        and the author's record. Then: the fact-check becomes nothing found and its claim is
+        excluded; the score is blended again and a `correction` entry written, after the open
+        votes entry is closed; each vote's result and the author's counts are taken back; the
+        settlement marker is cleared and voting stays closed until the next Malaysian day.
+        """
+        record = tx.get_post(post_id)
+        self._refuse_unless_settled(record)
+        last = tx.get_entry(post_id, record.history_seq)
+        reads = self._read_settled(tx, record)
+        now = self.now()
+        old, before = record.fact_check, record.score["trust_index"]
+
+        record.excluded_claims = [*record.excluded_claims, old["claim_hash"]]
+        # Not a new search: the last one's time stays, and the recheck goes on tomorrow.
+        record.fact_check = fact_check_snapshot(
+            nothing_found(old["last_searched_at"]), old["recheck_until"], now
+        )
+        # Voting stays closed for the rest of this Malaysian day (I5): see posts.voting_held.
+        record.voting_reopens_on = next_malaysian_day(now)
+        self.posts.apply_score(tx, record, "correction", last)
+        votes_reversed, author_reversed = self.settlement.reverse(
+            tx, record, reads, old["mapped_score"]
+        )
+        record.settled_fact_check = None
+        tx.put_post(record)
+        return {
+            "post_id": post_id,
+            "verdict": {
+                "claim_text": old["claim_text"],
+                "rating_text": old["rating_text"],
+                "publisher": old["publisher"],
+                "review_url": old["review_url"],
+            },
+            "before": before,
+            "after": record.score["trust_index"],
+            "votes_reversed": votes_reversed,
+            "author_reversed": author_reversed,
+            "voting_reopens_on": record.voting_reopens_on,
+        }
+
+    @staticmethod
+    def _refuse_unless_settled(record: PostRecord | None) -> None:
+        """Only a verdict this version settled is corrected; anything else is refused before any
+        write: no post or no result, a score not based on a fact-check, or a verdict whose
+        settlement marker is not on the post."""
+        if not holds_result(record) or record.score is None:
+            raise ServiceError("not_found", "No such post.")
+        if record.score["basis"] != "fact_check":
+            raise ServiceError("not_found", "No fact-check applies to this post.")
+        settled = record.settled_fact_check
+        if settled is None or settled != record.fact_check["claim_hash"]:
+            raise ServiceError("not_found", "The post's verdict was not settled by this service.")
+
+    @staticmethod
+    def _read_settled(tx: Transaction, record: PostRecord) -> Reads:
+        """What the reversal changes: the post's votes, the account of each vote that holds a
+        result, and the author's record."""
+        reads = Reads(votes=tx.votes_of_post(record.post["post_id"]))
+        reads.accounts = {v.uid: tx.get_user(v.uid) for v in reads.votes if v.uid and v.settled}
+        handle = record.post.get("author_handle")
+        if handle:
+            reads.author = tx.get_author(handle)
+        return reads

@@ -6,10 +6,19 @@ to end on the real client (4.3, the audit's acceptance test on a test chain)."""
 import pytest
 
 from backend.adapters.chain import ChainError, Record
+from backend.adapters.memory_store import MemoryStore
 from backend.pipeline.audit import EMPTY_ROOT
 from backend.pipeline.verify import check_days, check_history, passed
 
-from .test_chain import DAY_1, DAY_2, Clock, run, two_days
+from .test_chain import (
+    DAY_1,
+    DAY_2,
+    Clock,
+    by_day,
+    four_steps_pass_and_fail_on_tampering,
+    run,
+    two_days,
+)
 
 pytest.importorskip("eth_tester")
 
@@ -111,8 +120,8 @@ def test_a_bump_raises_the_fees_and_a_used_nonce_is_reported(chain):
 
 
 def test_the_jobs_and_the_outsiders_check_run_on_the_real_client(chain):
-    clock = Clock()
-    client, buses, pasted, _ = two_days(chain, clock)
+    clock, store = Clock(), MemoryStore()
+    client, buses, pasted, _ = two_days(chain, clock, store)
     history = client.get(f"/posts/{buses}/history").json()
     assert all(e["chain_status"] == "on_chain" for e in history["entries"])
     findings = check_history(history, chain.reader.score_events(history["post_key"]))
@@ -135,3 +144,9 @@ def test_the_jobs_and_the_outsiders_check_run_on_the_real_client(chain):
     )
     assert code == 0
     assert run(client, "batch")["processed"] == 0
+
+    # Each kind of tampering fails its step against the real chain's events too.
+    keys = [client.get(f"/posts/{p}/history").json()["post_key"] for p in (buses, pasted)]
+    scores = [e for key in keys for e in chain.reader.score_events(key)]
+    day_events = by_day(chain.reader.day_events())
+    four_steps_pass_and_fail_on_tampering(client, store, buses, pasted, scores, day_events)

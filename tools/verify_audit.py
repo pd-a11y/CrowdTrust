@@ -5,10 +5,12 @@ steps, from public data only: the API and any Sepolia JSON-RPC node. No key is n
         --contract 0xYourContract https://x.com/someone/status/1845000000000000000 --day 2026-11-07
 
 Step 1 reads GET /posts/{id}/history and checks the chain of prev_hash; step 2 reads the post's
-ScoreRecorded events by its pseudonym and compares their fields; step 3 recomputes every closed
+ScoreRecorded events by its pseudonym, compares their fields, and reports how long after each entry
+the block recorded it (and how long a pending entry has waited); step 3 recomputes every closed
 entry's hash from the history and the event's vote counts; step 4 rebuilds the Merkle log day by day
 from GET /audit/{day}, back to the first anchor, and compares each day's root and count with its
-DayRecorded event. The exit status is 0 when every step passes and 1 otherwise.
+DayRecorded event. Entries recorded or waiting more than two hours after their time are listed as
+late, which fails no step. The exit status is 0 when every step passes and 1 otherwise.
 """
 
 import argparse
@@ -27,6 +29,7 @@ from backend.pipeline.verify import (  # noqa: E402
     check_days,
     check_history,
     collect_days,
+    late,
     passed,
 )
 from backend.service.post_id import x_post_id  # noqa: E402
@@ -66,9 +69,9 @@ def yesterday() -> str:
     return (datetime.now(UTC).astimezone(MALAYSIA).date() - timedelta(days=1)).isoformat()
 
 
-def run(args, fetch=None, reader=None) -> int:
-    """The four steps. `fetch(path)` and `reader` (score_events, day_events) can be injected, so
-    the tests run this against the test client and an in-process chain.
+def run(args, fetch=None, reader=None, now=None) -> int:
+    """The four steps. `fetch(path)`, `reader` (score_events, day_events) and `now` can be
+    injected, so the tests run this against the test client and an in-process chain.
     """
     fetch = fetch or api_fetcher(args.api)
     if reader is None:
@@ -79,7 +82,8 @@ def run(args, fetch=None, reader=None) -> int:
     history = fetch("/posts/" + urllib.parse.quote(post_id, safe="") + "/history")
     if history is None:
         raise SystemExit(f"no history for {post_id}")
-    findings = check_history(history, reader.score_events(history["post_key"]))
+    now = now or datetime.now(UTC)
+    findings = check_history(history, reader.score_events(history["post_key"]), now)
     day = args.day or yesterday()
     days = collect_days(lambda d: fetch(f"/audit/{d}"), day)
     if days:
@@ -90,12 +94,14 @@ def run(args, fetch=None, reader=None) -> int:
     for finding in findings:
         mark = "ok  " if finding.ok else "FAIL"
         sys.stdout.write(f"step {finding.step} {mark} {finding.detail}\n")
+    for finding in late(findings):
+        sys.stdout.write(f"late: {finding.detail}\n")
     ok = passed(findings)
     sys.stdout.write("PASS: every step checks out\n" if ok else "FAIL: see the steps above\n")
     return 0 if ok else 1
 
 
-def main(argv=None, fetch=None, reader=None) -> int:
+def main(argv=None, fetch=None, reader=None, now=None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -107,7 +113,7 @@ def main(argv=None, fetch=None, reader=None) -> int:
         "--day", help="the last day to check, YYYY-MM-DD in Asia/Kuala_Lumpur; default yesterday"
     )
     parser.add_argument("--timeout", type=float, default=20.0, help="seconds per RPC call")
-    return run(parser.parse_args(argv), fetch, reader)
+    return run(parser.parse_args(argv), fetch, reader, now)
 
 
 if __name__ == "__main__":

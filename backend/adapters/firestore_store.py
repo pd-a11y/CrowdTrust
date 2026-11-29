@@ -9,11 +9,11 @@ The security rules deny every client read and write (NFR-SC-3); only the service
 Admin credentials, reaches the database.
 
 Collections (prefixed in tests, so each test has its own): posts, votes, users, authors, history,
-checks (which also holds the registrations of running checks and jobs, `running__<key>`, with a
-TTL on `expires_at`), day_anchors, chain_batches, feedback, and, with a TTL on `expires_at`,
-reports, factcheck_cache, rate_limits and users (where only a deleted account's tombstone has
-the field). A history entry is created with `create`, which fails if
-its key exists (append-only, 4.1.4). A document is read through `record_from`, so one written by
+checks (with a TTL on `expires_at`; it also holds the jobs' registrations, `running__job:<job>`,
+which have no `expires_at`, so the TTL never removes one), day_anchors, feedback, and, with a TTL
+on `expires_at`, reports, factcheck_cache, rate_limits and users (where only a deleted account's
+tombstone has the field). A history entry is created with `create`, which fails if its key exists
+(append-only, 4.1.4). A document is read through `record_from`, so one written by
 an older or a newer version of the service still reads (4.1.4).
 """
 
@@ -34,6 +34,7 @@ from .store import (
     EntryExists,
     FeedbackRecord,
     HistoryEntry,
+    JobRegistration,
     PostRecord,
     RateLimitEntry,
     ReportRecord,
@@ -43,6 +44,7 @@ from .store import (
     due_by,
     feedback_key,
     history_key,
+    job_key,
     record_from,
     report_key,
     user_from,
@@ -212,14 +214,12 @@ class _Access:
     def put_check(self, check):
         self._set("checks", check.check_id, asdict(check))
 
-    def get_registration(self, key):
-        return self._get("checks", REGISTRATION + key)
+    def get_job(self, job):
+        data = self._get("checks", job_key(job))
+        return record_from(JobRegistration, data) if data else None
 
-    def put_registration(self, key, registration):
-        self._set("checks", REGISTRATION + key, registration)
-
-    def delete_registration(self, key):
-        self._delete("checks", REGISTRATION + key)
+    def put_job(self, registration):
+        self._set("checks", job_key(registration.job), asdict(registration))
 
     def get_anchor(self, day):
         data = self._get("day_anchors", day)
@@ -227,12 +227,6 @@ class _Access:
 
     def put_anchor(self, anchor):
         self._set("day_anchors", anchor.day, asdict(anchor))
-
-    def get_chain_batch(self, batch_id):
-        return self._get("chain_batches", batch_id)
-
-    def put_chain_batch(self, batch):
-        self._set("chain_batches", batch["batch_id"], batch)
 
     def get_feedback(self, post_id, participant_id):
         data = self._get("feedback", feedback_key(post_id, participant_id))
@@ -396,26 +390,17 @@ class FirestoreStore:
     def put_check(self, check):
         return self._guard(self._plain.put_check, check)
 
-    def get_registration(self, key):
-        return self._guard(self._plain.get_registration, key)
+    def get_job(self, job):
+        return self._guard(self._plain.get_job, job)
 
-    def put_registration(self, key, registration):
-        return self._guard(self._plain.put_registration, key, registration)
-
-    def delete_registration(self, key):
-        return self._guard(self._plain.delete_registration, key)
+    def put_job(self, registration):
+        return self._guard(self._plain.put_job, registration)
 
     def get_anchor(self, day):
         return self._guard(self._plain.get_anchor, day)
 
     def put_anchor(self, anchor):
         return self._guard(self._plain.put_anchor, anchor)
-
-    def get_chain_batch(self, batch_id):
-        return self._guard(self._plain.get_chain_batch, batch_id)
-
-    def put_chain_batch(self, batch):
-        return self._guard(self._plain.put_chain_batch, batch)
 
     def get_feedback(self, post_id, participant_id):
         return self._guard(self._plain.get_feedback, post_id, participant_id)
@@ -489,13 +474,18 @@ class FirestoreStore:
             due += due_by(self._records(PostRecord, query), day)
         return due
 
-    def pending_history(self, causes):
-        query = (
-            self._col("history")
-            .where(filter=self._field("chain_status", "==", "pending"))
-            .where(filter=self._field("cause", "in", list(causes)))
-        )
-        return self._records(HistoryEntry, query)
+    def _pending(self):
+        return self._col("history").where(filter=self._field("chain_status", "==", "pending"))
+
+    def pending_entries(self, limit):
+        """The closed entries waiting for the chain, oldest `at` first, at most `limit` (index
+        chain_status + at, table 4.3)."""
+        return self._records(HistoryEntry, self._pending().order_by("at").limit(limit))
+
+    def count_pending(self):
+        """A count query: Firestore counts the matching documents and returns only the number."""
+        found = self._guard(lambda: self._pending().count().get(**self._bound()))
+        return int(found[0][0].value)
 
     def history_on_day(self, day, cause):
         query = (
@@ -506,15 +496,17 @@ class FirestoreStore:
         return sorted(self._records(HistoryEntry, query), key=lambda e: (e.post_id, e.seq))
 
     def history_closed_on(self, day):
-        query = self._col("history").where(filter=self._field("closed_day", "==", day))
-        return sorted(self._records(HistoryEntry, query), key=lambda e: (e.post_key, e.seq))
+        """The day's closed entries, in (post_key, seq) order: the query is on `day` alone (a
+        single-field index), and the day's open entries, which have no hash, are left out."""
+        query = self._col("history").where(filter=self._field("day", "==", day))
+        closed = [e for e in self._records(HistoryEntry, query) if e.entry_hash is not None]
+        return sorted(closed, key=lambda e: (e.post_key, e.seq))
 
-    def unfinished_chain_batches(self):
-        query = self._col("chain_batches").where(
-            filter=self._field("status", "in", ["signed", "sent"])
-        )
-        batches = [_from_doc(d.to_dict()) for d in self._stream(query)]
-        return sorted(batches, key=lambda b: b["created_at"])
+    def unrecorded_anchors(self):
+        """The anchors whose root has no transaction yet (equality on `tx_hash`, a single-field
+        index), oldest day first."""
+        query = self._col("day_anchors").where(filter=self._field("tx_hash", "==", None))
+        return sorted(self._records(DayAnchor, query), key=lambda a: a.day)
 
     def latest_anchor_before(self, day):
         query = (

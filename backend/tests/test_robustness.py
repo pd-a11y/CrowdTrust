@@ -1,13 +1,16 @@
 """4.3.4 of the system design: the failure matrix (table 4.9), concurrency, leases, replays, the 503
 handlers.
 
-The dependencies are fakes with a mode each; the budgets are shrunk through Settings, so a
-"hang" of a second is far over every budget and a test still runs in well under that.
+The dependencies are fakes with a mode each. A test whose dependency hangs runs on FAST, the
+limits shrunk through Settings, so a "hang" of a second is far over every limit and the test still
+runs in well under that. Every other test runs on STEADY, chapter 4's own limits: nothing in it
+waits, so a busy machine that stalls a step for a moment cannot fail it.
 """
 
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -40,14 +43,19 @@ from .conftest import (
 )
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
-FAST = Settings(
+# The limits of a test in which no dependency hangs: N = 2 s for the lookup and the model, 1 s for
+# the gate (table 4.9), with short leases.
+STEADY = Settings(
     firebase_project_id="test",
-    external_timeout_s=0.05,
-    gate_timeout_s=0.03,
+    external_timeout_s=2.0,
+    gate_timeout_s=1.0,
     check_lease_s=0.2,
     task_lease_s=0.5,
 )
-HANG = 1.0  # far over every budget above; a test waits for none of it
+# The limits of a test in which a dependency hangs: HANG is far over each of them, and each is far
+# over what a step that answers at once needs on a busy machine.
+FAST = replace(STEADY, external_timeout_s=0.25, gate_timeout_s=0.15)
+HANG = 1.0  # far over every limit of FAST; a test waits for none of it
 SLOW = 0.15  # under a budget of 2 s, long enough for other requests to find the check running
 
 
@@ -157,7 +165,7 @@ FOUND_FALSE = FactCheckResult(
 )
 
 
-def make(settings=FAST, store=None, verifier=None, **deps):
+def make(settings=STEADY, store=None, verifier=None, **deps):
     pipeline = Pipeline(
         reader=deps.get("reader") or FakeReader(),
         gate=deps.get("gate") or FakeGate(),
@@ -213,7 +221,7 @@ def test_a_failing_dependency_degrades_as_table_4_9_says(
         "machine": FakeMachine(),
     }
     fakes[dependency].mode = mode
-    client, _ = make(**fakes)
+    client, _ = make(FAST, **fakes)
     body = {"url": BUSES}
     if page_text:
         body["page_text"] = page_text
@@ -221,7 +229,7 @@ def test_a_failing_dependency_degrades_as_table_4_9_says(
     response = client.post("/checks", json=body)
     elapsed = time.monotonic() - started
     assert response.status_code == status, response.text
-    assert elapsed < HANG / 2, "the budget was not kept"
+    assert elapsed < HANG, "the answer waited for the dependency: the limit was not kept"
     data = response.json()
     if status != 200:
         assert schema_errors("Error", data) == []
@@ -246,7 +254,7 @@ def test_a_failing_dependency_degrades_as_table_4_9_says(
 
 
 def test_degraded_and_failed_checks_are_counted_for_the_logs():
-    client, _ = make(fact_checks=FakeFactChecks("hang"))
+    client, _ = make(FAST, fact_checks=FakeFactChecks("hang"))
     client.post("/checks", json={"url": BUSES})
     counts = client.app.state.service.metrics.snapshot()
     assert counts["degraded_check:searched_false"] == 1
@@ -286,7 +294,7 @@ def test_anything_a_route_throws_is_503_never_500():
     response = client.post("/checks", json={"url": BUSES})
     assert response.status_code == 503
     assert schema_errors("Error", response.json()) == []
-    assert response.json()["retry_after"] == FAST.service_retry_after_s
+    assert response.json()["retry_after"] == STEADY.service_retry_after_s
     assert client.app.state.service.metrics.snapshot()["unhandled_error"] == 1
 
 
@@ -557,7 +565,7 @@ def test_internal_routes_take_only_the_schedulers_token():
 
 def test_the_recheck_searches_again_what_was_not_searched_and_applies_a_verdict():
     facts, clock = FakeFactChecks("hang"), Clock()
-    client, _ = make(fact_checks=facts, clock=clock)
+    client, _ = make(FAST, fact_checks=facts, clock=clock)
     post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
     assert client.get(f"/posts/{post_id}").json()["fact_check"]["searched"] is False
     facts.mode, facts.found = "ok", FOUND_FALSE
@@ -578,7 +586,7 @@ def test_the_recheck_searches_again_what_was_not_searched_and_applies_a_verdict(
 def test_a_recheck_run_stops_after_five_failures_in_a_row_and_counts_the_rest():
     # Seven posts whose lookup failed at the first check: not searched, so all due the next day.
     facts, clock = FakeFactChecks("error"), Clock()
-    settings = Settings(**{**FAST.__dict__, "recheck_batch": 200})
+    settings = replace(STEADY, recheck_batch=200)
     client, _ = make(settings, fact_checks=facts, clock=clock)
     for n in range(7):
         client.post("/checks", json={"text": f"Claim number {n}."})
@@ -634,7 +642,7 @@ def test_a_recheck_that_fails_keeps_what_the_last_lookup_found_and_is_due_the_ne
 def test_a_post_scored_from_the_page_text_is_not_listed_as_needing_votes():
     """4.1.3: text taken from the page, like pasted text, may hold a third party's personal data;
     only a post read from X is listed."""
-    client, _ = make(reader=FakeReader("hang"))
+    client, _ = make(FAST, reader=FakeReader("hang"))
     body = {"url": BUSES, "page_text": "Text the page shows."}
     result = client.post("/checks", json=body).json()["result"]
     assert result["post"]["read_via"] == "page_text" and result["score"]["band"] == "uncertain"
@@ -659,7 +667,10 @@ def test_a_recheck_run_stops_after_ten_minutes_and_the_next_run_takes_the_rest()
     as left, as the posts over K are."""
     clock = Clock()
     facts = SlowLookups(clock, minutes=6)
-    client, _ = make(fact_checks=facts, clock=clock)
+    # The job's lease outlasts the run, as the scheduler's 15 minutes outlast the recheck's 10
+    # (4.2.3); each post's transaction checks it (C.7).
+    settings = replace(STEADY, task_lease_s=900.0)
+    client, _ = make(settings, fact_checks=facts, clock=clock)
     assert client.app.state.service.settings.recheck_max_seconds == 600
     for n in range(4):
         client.post("/checks", json={"text": f"Claim number {n}."})

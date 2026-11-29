@@ -21,6 +21,7 @@ from .store import (
     EntryExists,
     FeedbackRecord,
     HistoryEntry,
+    JobRegistration,
     PostRecord,
     RateLimitEntry,
     Refused,
@@ -33,6 +34,7 @@ from .store import (
     due_by,
     feedback_key,
     history_key,
+    job_key,
     record_from,
     report_key,
     user_from,
@@ -86,9 +88,9 @@ class MemoryStore:
         self.authors: dict[str, dict] = {}
         self.history: dict[str, dict] = {}
         self.checks: dict[str, dict] = {}
-        self.registrations: dict[str, dict] = {}
+        # The jobs' registrations, `checks/running__job:<job>` in Firestore, by the same key.
+        self.jobs: dict[str, dict] = {}
         self.day_anchors: dict[str, dict] = {}
-        self.chain_batches: dict[str, dict] = {}
         self.feedback: dict[str, dict] = {}
         self.reports: dict[str, dict] = {}
         self.rate_limits: dict[str, dict] = {}
@@ -251,9 +253,17 @@ class MemoryStore:
         with self._lock:
             return sorted(self._entries(lambda e: e["post_id"] == post_id), key=lambda e: e.seq)
 
-    def pending_history(self, causes: tuple[str, ...]) -> list[HistoryEntry]:
+    def pending_entries(self, limit: int) -> list[HistoryEntry]:
+        """The closed entries waiting for the chain, oldest `at` first, at most `limit` (index
+        chain_status + at); entries of the same time in key order, as Firestore orders them."""
         with self._lock:
-            return self._entries(lambda e: e["chain_status"] == "pending" and e["cause"] in causes)
+            found = self._entries(lambda e: e["chain_status"] == "pending")
+            found.sort(key=lambda e: (e.at, history_key(e.post_id, e.seq)))
+            return found[:limit]
+
+    def count_pending(self) -> int:
+        with self._lock:
+            return sum(1 for e in self.history.values() if e["chain_status"] == "pending")
 
     def history_on_day(self, day: str, cause: str) -> list[HistoryEntry]:
         with self._lock:
@@ -261,12 +271,13 @@ class MemoryStore:
             return sorted(found, key=lambda e: (e.post_id, e.seq))
 
     def history_closed_on(self, day: str) -> list[HistoryEntry]:
-        """The leaves a day adds to the Merkle log, in its order: (post_key, seq) (4.2.4)."""
+        """The leaves a day adds to the Merkle log: its closed entries, in (post_key, seq) order
+        (4.1.8, 4.2.4)."""
         with self._lock:
-            found = self._entries(lambda e: e.get("closed_day") == day)
+            found = self._entries(lambda e: e["day"] == day and e.get("entry_hash") is not None)
             return sorted(found, key=lambda e: (e.post_key, e.seq))
 
-    # ---- the chain: day anchors and batches
+    # ---- the chain: day anchors
 
     def get_anchor(self, day: str) -> DayAnchor | None:
         with self._lock:
@@ -276,19 +287,11 @@ class MemoryStore:
         with self._lock:
             self.day_anchors[anchor.day] = asdict(anchor)
 
-    def get_chain_batch(self, batch_id: str) -> dict | None:
+    def unrecorded_anchors(self) -> list[DayAnchor]:
+        """The anchors whose root has no transaction yet, oldest day first."""
         with self._lock:
-            batch = self.chain_batches.get(batch_id)
-            return copy.deepcopy(batch) if batch else None
-
-    def put_chain_batch(self, batch: dict) -> None:
-        with self._lock:
-            self.chain_batches[batch["batch_id"]] = copy.deepcopy(batch)
-
-    def unfinished_chain_batches(self) -> list[dict]:
-        with self._lock:
-            found = [b for b in self.chain_batches.values() if b["status"] in ("signed", "sent")]
-            return sorted((copy.deepcopy(b) for b in found), key=lambda b: b["created_at"])
+            days = sorted(d for d, a in self.day_anchors.items() if a.get("tx_hash") is None)
+            return [self._read(DayAnchor, self.day_anchors[d]) for d in days]
 
     def latest_anchor_before(self, day: str) -> DayAnchor | None:
         with self._lock:
@@ -309,18 +312,13 @@ class MemoryStore:
         with self._lock:
             self.checks[check.check_id] = asdict(check)
 
-    def get_registration(self, key: str) -> dict | None:
+    def get_job(self, job: str) -> JobRegistration | None:
         with self._lock:
-            registration = self.registrations.get(key)
-            return copy.deepcopy(registration) if registration else None
+            return self._read(JobRegistration, self.jobs.get(job_key(job)))
 
-    def put_registration(self, key: str, registration: dict) -> None:
+    def put_job(self, registration: JobRegistration) -> None:
         with self._lock:
-            self.registrations[key] = copy.deepcopy(registration)
-
-    def delete_registration(self, key: str) -> None:
-        with self._lock:
-            self.registrations.pop(key, None)
+            self.jobs[job_key(registration.job)] = asdict(registration)
 
     # ---- rate limits (4.1.7)
 

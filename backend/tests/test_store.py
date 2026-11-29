@@ -26,6 +26,9 @@ from backend.adapters.store import (
     EntryExists,
     FeedbackRecord,
     HistoryEntry,
+    InFlight,
+    JobRegistration,
+    LeaseLost,
     PostRecord,
     Refused,
     ReportRecord,
@@ -34,11 +37,16 @@ from backend.adapters.store import (
     Transaction,
     UserRecord,
     VoteRecord,
+    holds,
     part_from,
     report_key,
 )
 from backend.api import models
+from backend.metrics import Metrics
+from backend.service.base import Deps
+from backend.service.leases import Leases
 from backend.service.scoring import Scoring
+from backend.settings import Settings
 
 STORES = ["memory"]
 if os.environ.get("CROWDTRUST_TEST_STORE") == "firestore":
@@ -153,21 +161,27 @@ def test_a_vote_rewritten_without_the_account_and_deleted_by_its_key(store):
     assert left == [replace(alice, uid=None, anonymised=True)]
 
 
-def test_history_comes_back_in_sequence_and_pending_entries_by_cause(store):
+def test_history_comes_back_in_sequence_and_pending_entries_oldest_first(store):
+    """Index chain_status + at (table 4.3): the closed entries waiting for the chain, of every
+    cause, oldest `at` first, at most the limit; the count counts them all."""
     for seq, cause in ((2, "votes"), (1, "first_check"), (3, "fact_check")):
         store.append_history(entry("x:1", seq, cause))
     store.append_history(entry("x:2", 1, "first_check", chain_status="on_chain"))
+    store.append_history(replace(entry("x:3", 1, "first_check"), at="2026-10-10T12:00:00Z"))
     assert [e.seq for e in store.entries_of("x:1")] == [1, 2, 3]
     assert store.get_entry("x:1", 2).cause == "votes"
-    pending = store.pending_history(("first_check", "fact_check"))
-    assert sorted((e.post_id, e.seq) for e in pending) == [("x:1", 1), ("x:1", 3)]
+    oldest_first = [("x:3", 1), ("x:1", 1), ("x:1", 2), ("x:1", 3)]
+    assert [(e.post_id, e.seq) for e in store.pending_entries(10)] == oldest_first
+    assert [(e.post_id, e.seq) for e in store.pending_entries(2)] == oldest_first[:2]
+    assert store.count_pending() == 4
 
 
 def test_an_open_entry_is_not_pending(store):
     """C.1: an entry still open (the day's votes) is not read by the chain's query."""
     store.append_history(entry("x:1", 1, "votes", chain_status="open"))
     store.append_history(entry("x:1", 2, "votes", chain_status="pending"))
-    assert [e.seq for e in store.pending_history(("votes",))] == [2]
+    assert [e.seq for e in store.pending_entries(10)] == [2]
+    assert store.count_pending() == 1
 
 
 def test_history_is_append_only_and_an_entry_changes_only_by_its_key(store):
@@ -221,23 +235,91 @@ def test_users_authors_checks_and_registrations_round_trip(store):
     store.transaction(lambda tx: tx.put_check(failed))
     assert store.transaction(lambda tx: tx.get_check("chk_1")) == failed
     assert store.get_check("chk_2") is None
-    store.put_registration(
-        "check:x:1",
-        {"key": "check:x:1", "run_id": "chk_1", "expires_at": "2026-10-13T12:01:00.500000Z"},
-    )
-    assert store.get_registration("check:x:1")["expires_at"] == "2026-10-13T12:01:00.500000Z"
-    store.delete_registration("check:x:1")
-    assert store.get_registration("check:x:1") is None
+    lease = JobRegistration("recheck", "run_1", "2026-10-13T12:15:00.000000Z")
+    store.put_job(lease)
+    assert store.get_job("recheck") == lease
+    assert store.transaction(lambda tx: tx.get_job("recheck")) == lease
+    assert store.get_job("chain") is None
+
+
+def job_document(store, job):
+    """A job's registration as it is stored: `checks/running__job:<job>` in Firestore."""
+    key = REGISTRATION + "job:" + job
+    if isinstance(store, MemoryStore):
+        return store.jobs.get(key)
+    return get_document(store, "checks", key)
 
 
 def test_a_jobs_lease_is_never_read_as_a_check(store):
     """C.6: the scheduled jobs' leases are kept with the checks, under REGISTRATION; such a key is
-    no check's id, in or outside a transaction."""
-    lease = {"key": "job:recheck", "run_id": "run_1", "expires_at": "2026-10-13T12:15:00.000000Z"}
-    store.put_registration("job:recheck", lease)
+    no check's id, in or outside a transaction. The registration has no expires_at, so the TTL
+    of `checks` never removes it (table 4.3)."""
+    lease = JobRegistration("recheck", "run_1", "2026-10-13T12:15:00.000000Z")
+    store.transaction(lambda tx: tx.put_job(lease))
     assert store.get_check(REGISTRATION + "job:recheck") is None
     assert store.transaction(lambda tx: tx.get_check(REGISTRATION + "job:recheck")) is None
-    assert store.get_registration("job:recheck") == lease
+    assert store.get_job("recheck") == lease
+    document = job_document(store, "recheck")
+    assert "expires_at" not in document and document["run_id"] == "run_1"
+
+
+FLIGHT = InFlight(
+    batch_id="b_1",
+    kind="entries",
+    nonce=7,
+    tx_hash="0xab",
+    replaced=["0xaa"],
+    raw="0x01",
+    bump=1,
+    status="sent",
+    signed_at="2026-10-11T00:10:00Z",
+    sent_at="2026-10-11T00:10:01Z",
+    entries=[{"post_id": "x:1", "seq": 1}],
+    records=[{"post_key": "a" * 64, "trust_index": 50}],
+)
+
+
+def leases(store, clock):
+    deps = Deps(Settings(firebase_project_id="test"), store, None, None, clock, Metrics(), None)
+    return Leases(deps)
+
+
+def test_the_transaction_in_flight_stays_through_claim_and_release(store):
+    """Table 4.3: the chain jobs' registration keeps its transaction in flight from one run to
+    the next; claiming and releasing change only the lease, and only the run that holds it."""
+    now = datetime(2026, 10, 11, 0, 10, tzinfo=UTC)
+    jobs = leases(store, lambda: now)
+    store.put_job(JobRegistration("chain", in_flight=asdict(FLIGHT)))
+    run_id, running = jobs.claim("chain", 900)
+    assert running is None and store.get_job("chain").flight() == FLIGHT
+    assert jobs.claim("chain", 900) == (run_id, run_id)  # a second trigger: already running
+    held = store.transaction(lambda tx: jobs.holds(tx, "chain", run_id))
+    assert held.run_id == run_id and held.lease_until == "2026-10-11T00:25:00.000000Z"
+    jobs.release("chain", "run_other")
+    assert store.get_job("chain").run_id == run_id
+    jobs.release("chain", run_id)
+    after = store.get_job("chain")
+    assert (after.run_id, after.lease_until, after.flight()) == (None, None, FLIGHT)
+    with pytest.raises(LeaseLost):
+        store.transaction(lambda tx: jobs.holds(tx, "chain", run_id))
+
+
+def test_a_lease_that_ended_or_was_taken_over_is_lost(store):
+    """C.7: a run checks its lease before each step; another run_id, or a lease past its end,
+    is LeaseLost."""
+    store.put_job(JobRegistration("chain", "run_2", "2026-10-11T00:25:00.000000Z"))
+
+    def check(job, run_id, now):
+        return store.transaction(lambda tx: holds(tx, job, run_id, now))
+
+    assert check("chain", "run_2", "2026-10-11T00:24:59.000000Z").run_id == "run_2"
+    for job, run_id, now in (
+        ("chain", "run_1", "2026-10-11T00:20:00.000000Z"),
+        ("chain", "run_2", "2026-10-11T00:25:00.000000Z"),
+        ("recheck", "run_2", "2026-10-11T00:20:00.000000Z"),
+    ):
+        with pytest.raises(LeaseLost):
+            check(job, run_id, now)
 
 
 def test_a_post_with_only_its_registration_has_no_result_and_no_query_finds_it(store):
@@ -296,57 +378,64 @@ def test_a_transaction_that_fails_writes_nothing(store):
     assert store.get_post("x:9") is not None
 
 
-def test_the_days_queries_and_the_chain_documents(store):
-    closed = {"closed_day": "2026-10-11", "post_key": "b" * 64, "entry_hash": "1" * 64}
+def test_the_days_queries_and_the_anchors(store):
+    """A day's leaves are its closed entries by their `day`, in (post_key, seq) order; an open
+    entry of the day is left out (4.1.8). An anchor without a transaction is unrecorded."""
+    closed = {"day": "2026-10-11", "post_key": "b" * 64, "entry_hash": "1" * 64}
     store.append_history(replace(entry("x:1", 1, "first_check"), **closed))
-    store.append_history(replace(entry("x:2", 1, "votes"), closed_day=None, post_key="a" * 64))
+    store.append_history(
+        replace(entry("x:2", 1, "votes", "open"), day="2026-10-11", post_key="a" * 64)
+    )
     store.append_history(
         replace(
             entry("x:3", 1, "votes"), **{**closed, "post_key": "a" * 64, "entry_hash": "3" * 64}
         )
     )
+    store.append_history(replace(entry("x:4", 2, "first_check"), entry_hash="4" * 64))
     assert [e.post_id for e in store.history_on_day("2026-10-11", "votes")] == ["x:2", "x:3"]
     assert [e.post_id for e in store.history_closed_on("2026-10-11")] == ["x:3", "x:1"]
-    assert store.history_closed_on("2026-10-12") == []
+    assert store.history_closed_on("2026-10-12") == [store.get_entry("x:4", 2)]
+    assert store.history_closed_on("2026-10-13") == []
     assert store.first_history_day() == "2026-10-11"
 
     anchor = DayAnchor(
         day="2026-10-11",
-        days=["2026-10-11"],
         leaves_before=0,
         entry_count=2,
         merkle_root="f" * 64,
         subtree_hashes=["e" * 64],
-        computed_at="2026-10-12T00:10:00Z",
     )
     store.put_anchor(anchor)
     store.put_anchor(replace(anchor, day="2026-10-13"))
+    store.put_anchor(replace(anchor, day="2026-10-12", tx_hash="0xab"))
     assert store.get_anchor("2026-10-11") == anchor
-    assert store.get_anchor("2026-10-12") is None
-    assert store.latest_anchor_before("2026-10-13").day == "2026-10-11"
+    assert store.get_anchor("2026-10-14") is None
+    assert store.latest_anchor_before("2026-10-13").day == "2026-10-12"
     assert store.latest_anchor_before("2026-10-14").day == "2026-10-13"
     assert store.latest_anchor_before("2026-10-11") is None
+    assert [a.day for a in store.unrecorded_anchors()] == ["2026-10-11", "2026-10-13"]
 
-    batch = {
-        "batch_id": "b_1",
-        "kind": "batch",
-        "payload": {"kind": "batch", "records": [], "keys": [{"post_id": "x:1", "seq": 1}]},
-        "nonce": 0,
-        "created_at": "2026-10-11T00:10:00Z",
-        "replaced": [],
-        "tx_hash": "0xab",
-        "raw": "{}",
-        "bump": 0,
-        "status": "sent",
-        "sent_at": "2026-10-11T00:10:01Z",
+
+def test_an_older_anchor_and_entry_still_read(store):
+    """4.1.4: an anchor written with `days`, `computed_at` and `batch_id`, and an entry with
+    `closed_day`, read without them."""
+    old = {
+        "day": "2026-10-11",
+        "days": ["2026-10-11"],
+        "leaves_before": 0,
+        "entry_count": 1,
+        "merkle_root": "f" * 64,
+        "subtree_hashes": ["f" * 64],
+        "computed_at": "2026-10-12T00:10:00Z",
+        "batch_id": None,
+        "tx_hash": None,
+        "recorded_at": None,
     }
-    store.put_chain_batch(batch)
-    store.put_chain_batch({**batch, "batch_id": "b_2", "status": "mined"})
-    store.put_chain_batch(
-        {**batch, "batch_id": "b_0", "status": "signed", "created_at": "2026-10-11T00:09:00Z"}
-    )
-    assert store.get_chain_batch("b_1") == batch
-    assert [b["batch_id"] for b in store.unfinished_chain_batches()] == ["b_0", "b_1"]
+    put_document(store, "day_anchors", "2026-10-11", old)
+    assert store.get_anchor("2026-10-11") == DayAnchor("2026-10-11", 0, 1, "f" * 64, ["f" * 64])
+    closed = replace(entry("x:1", 1), entry_hash="1" * 64)
+    put_document(store, "history", "x:1__1", {**asdict(closed), "closed_day": "2026-10-11"})
+    assert store.get_entry("x:1", 1) == closed
 
 
 def put_document(store, collection, key, data):
@@ -642,8 +731,8 @@ def test_the_index_file_holds_the_composite_indexes_the_queries_use():
         ("posts", (("recheck_active", up), ("has_votes", up), ("recheck_due", up))),
         # entries_of
         ("history", (("post_id", up), ("seq", up))),
-        # pending_history
-        ("history", (("chain_status", up), ("cause", up))),
+        # pending_entries
+        ("history", (("chain_status", up), ("at", up))),
         # history_on_day
         ("history", (("day", up), ("cause", up))),
         # votes_of_post

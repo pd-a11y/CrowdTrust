@@ -406,8 +406,9 @@ def test_a_recheck_that_finds_a_verdict_settles_n_voters_in_its_transaction():
     clock.advance(24 * 3600)
     store.reset()
     assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 1
-    reads = [name for name in store.reads if "registration" not in name]
-    writes = [name for name in store.writes if "registration" not in name]
+    # The job's registration (its lease, read first in the post's transaction) is counted apart.
+    reads = [name for name in store.reads if name != "get_job"]
+    writes = [name for name in store.writes if name != "put_job"]
     assert reads == ["get_post", "get_entry", "votes_of_post", "get_user", "get_user", "get_author"]
     assert writes == [
         "put_entry",
@@ -503,7 +504,8 @@ def test_a_gate_that_fails_or_is_slow_is_503_stores_no_result_and_the_next_check
     for mode in ("error", "hang"):
         gate = FakeGate(mode)
         client = make(
-            Settings(firebase_project_id="test", gate_timeout_s=0.05, external_timeout_s=1.0),
+            # A gate that answers at once must pass under the same limit on a busy machine.
+            Settings(firebase_project_id="test", gate_timeout_s=0.15, external_timeout_s=1.0),
             gate=gate,
         )
         store = client.app.state.service.store

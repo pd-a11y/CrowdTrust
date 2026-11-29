@@ -287,7 +287,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: The user already voted on this post (`already_voted`), or voting has closed because a verdict was published (`voting_closed`).
+          description: The user already voted on this post (`already_voted`), or voting has closed because a verdict was published, or until the Malaysian day after a correction (`voting_closed`).
           content:
             application/json:
               schema:
@@ -634,12 +634,15 @@ paths:
       operationId: runChainBatch
       summary: Record first scores and fact-check changes on Sepolia
       description: |
-        Cloud Scheduler calls this about every 15 minutes (UC-10). It writes the pending first
-        scores and fact-check changes to Sepolia in batches of 100 records (FR-HS-6) and saves the
-        transaction hash on each history entry; a later run marks the entries on chain once the
-        transaction is mined. Entries from a failed transaction stay pending for the next run, a
-        transaction not mined within 30 minutes is replaced with the same nonce, and a batch already
-        sent is never sent again (system design 4.2.2). Checks and votes never wait for it (NFR-PF-6).
+        Cloud Scheduler calls this about every 15 minutes (UC-10). Each run sends one transaction
+        (system design 4.2.3): a day's Merkle root not recorded yet, oldest first, if there is one;
+        otherwise up to 100 closed history entries waiting for the chain, oldest first, whatever
+        their cause (FR-HS-6). It waits up to three minutes for two confirmations and then marks the
+        entries on chain with the transaction hash and the block's time; a transaction still
+        waiting is settled first by the next run, of this job or the daily one. Entries from a
+        failed transaction stay pending for the next run, a transaction not mined within 30
+        minutes is replaced with the same nonce, and a transaction already sent is never sent
+        again (system design 4.2.2). Checks and votes never wait for it (NFR-PF-6).
       x-internal: true
       x-requirements: [FR-HS-6, FR-HS-8, NFR-PF-6, NFR-SC-5, NFR-SC-6, NFR-PR-6]
       security:
@@ -660,13 +663,17 @@ paths:
     post:
       tags: [internal]
       operationId: runChainDaily
-      summary: Record the day's vote changes and the daily Merkle root on Sepolia
+      summary: Close the day's vote changes and record the daily Merkle roots on Sepolia
       description: |
-        Cloud Scheduler calls this once a day, at 00:10 Asia/Kuala_Lumpur (UC-10). It closes the
-        previous day's vote entries, writes one record per post for them, with the score and vote
-        counts at that time (FR-HS-6), and records the Merkle root of every entry closed so far
-        (FR-HS-7, system design 4.1.8). The day is a parameter, yesterday by default, and a run is
-        safe to repeat: the root of a day is determined by its entries.
+        Cloud Scheduler calls this once a day, at 00:10 Asia/Kuala_Lumpur (UC-10). It anchors
+        every finished day not anchored yet, one day at a time in date order: it closes the day's
+        vote entries, one per post with the score and vote counts at that time, and computes the
+        Merkle root of every entry closed up to the end of that day (FR-HS-7, system design 4.1.8).
+        It then records the roots not recorded yet in date order, one transaction at a time, each
+        waited for before the next, so the `DayRecorded` events follow the dates. The vote entries
+        it closes go on chain with the next `chain/batch` run (FR-HS-6). The day is a parameter,
+        yesterday by default; a day later than yesterday has not ended and is not anchored. A run
+        is safe to repeat: a day's root is determined by its entries and is never computed again.
       x-internal: true
       x-requirements: [FR-HS-6, FR-HS-7, NFR-PF-6, NFR-SC-5, NFR-SC-6, NFR-PR-6]
       security:
@@ -675,7 +682,7 @@ paths:
         - name: day
           in: query
           required: false
-          description: The Malaysian calendar day to close and anchor, `YYYY-MM-DD`. Default yesterday.
+          description: The last Malaysian calendar day to close and anchor, `YYYY-MM-DD`. Default yesterday; never later than yesterday.
           schema:
             type: string
             pattern: '^\d{4}-\d{2}-\d{2}$'
@@ -1218,6 +1225,9 @@ components:
         cannot_vote_reason:
           type: [string, 'null']
           enum: [signed_out, email_not_verified, rate_limited, already_voted, verdict_published, null]
+          description: |
+            Why `can_vote` is false. `verdict_published`: the post takes no votes, because a verdict was
+            published, or until the Malaysian day after a correction.
 
     History:
       type: object
@@ -1267,8 +1277,10 @@ components:
           enum: [first_check, fact_check, votes, correction]
           description: |
             `first_check`, `fact_check` (a verdict that applies), `votes`, or `correction`: a wrongly matched
-            fact-check corrected (system design B.8). This version of the server does not write `correction`
-            yet.
+            fact-check corrected (system design B.8, 4.2.5). A correction entry is written by an administrator
+            after checking a report: the score goes back to the blended index (`after`), the fact-check no
+            longer applies to the post, and voting reopens on the next Malaysian day. On the chain it is
+            cause 4.
         machine:
           $ref: '#/components/schemas/Score100'
         prev_hash:
@@ -1281,11 +1293,11 @@ components:
         chain_status:
           type: string
           enum: [pending, on_chain]
-          description: Whether the entry is recorded on Sepolia yet (FR-HS-8). First scores and fact-check changes go in about every 15 minutes; vote changes once a day.
+          description: Whether the entry is recorded on Sepolia yet (FR-HS-8), `on_chain` once the transaction that holds it has two confirmations. Entries go in about every 15 minutes; vote changes once the day has ended.
         recorded_at:
           type: [string, 'null']
           format: date-time
-          description: When the transaction holding this entry was mined. Null while pending.
+          description: The time of the block that holds the entry's transaction. Null while pending.
         tx_hash:
           type: [string, 'null']
         explorer_url:
@@ -1548,7 +1560,7 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AuditLeaf'
-          description: The day's leaves in the log's order. A leaf is SHA-256(0x00 ‖ entry_hash).
+          description: The day's leaves in the log's order, the closed entries whose day it is, by (post_key, seq). A leaf is SHA-256(0x00 ‖ entry_hash).
         merkle_root:
           $ref: '#/components/schemas/Hex64'
         chain_status:
@@ -1580,19 +1592,19 @@ components:
         processed:
           type: integer
           minimum: 0
-          description: Posts rechecked, or history entries recorded on chain.
+          description: Posts rechecked; for `chain_batch`, the history entries (or the one day's root) in the transaction sent this run; for `chain_daily`, the days whose root was sent this run.
         failed:
           type: integer
           minimum: 0
-          description: Posts or entries left for the next run.
+          description: Posts, entries or days' roots left for a later run.
         tx_hashes:
           type: array
           items:
             type: string
-          description: Sepolia transactions sent in this run. Chain jobs only.
+          description: Sepolia transactions broadcast in this run, replacements included. Chain jobs only.
         merkle_root:
           type: [string, 'null']
-          description: The day's Merkle root. `chain_daily` only.
+          description: The Merkle root of the day the run was given, null when that day has no anchor yet. `chain_daily` only.
 
     Error:
       type: object

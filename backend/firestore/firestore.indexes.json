@@ -31,7 +31,7 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "chain_status", "order": "ASCENDING" },
-        { "fieldPath": "cause", "order": "ASCENDING" }
+        { "fieldPath": "at", "order": "ASCENDING" }
       ]
     },
     {

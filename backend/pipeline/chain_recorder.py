@@ -1,25 +1,79 @@
 """ChainRecorder (figure 4.4, the chain recorder of figure 4.1): the post's pseudonym, the closing
-of history entries, and the jobs' work on Sepolia (UC-10, 4.1.8, 4.2.2).
+of history entries, and the jobs' work on Sepolia (UC-10, 4.1.8, 4.2.2, 4.2.3).
 
 Figure 4.4's four operations are these methods: `post_key(post_id, k_post)` is the HMAC pseudonym
 under the HMAC key of Keys; `entry_hash(entry)` happens in `close`, which computes a closed entry's
-hash; `record_batch(hashes)` is `record_batch`, which `send_pending` calls for each batch of closed
-entries; `record_day(day, hashes)` is `day_anchor` (the Merkle root of the day's log) followed by
-`record_day` (its transaction). Transactions are signed here and sent through the Chain adapter.
+hash; `record_batch(hashes)` is `send_entries`, one recordBatch of closed entries; `record_day(day,
+hashes)` is `anchor_days` (each day's Merkle root) followed by `send_day` (its recordDay).
+
+One transaction is in flight at a time, kept in the chain jobs' registration (`InFlight`, table
+4.3, C.3), and it is saved before it is broadcast, so that a run that stops anywhere leaves its
+hash behind. Every run first `settle`s it: it asks for the receipt, broadcasts the same bytes
+again if they never left, replaces a transaction stuck for 30 minutes with the same nonce and a
+higher fee, and waits up to three minutes for two confirmations; then the entries, or the day's
+anchor, are written back once, and the slot is emptied. Only an empty slot lets a run sign a new
+transaction. Every transaction that writes the registration first checks the run's lease (C.7).
 """
 
+import math
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
-from ..adapters.chain import Chain, ChainError, NoChain, NonceUsed, Receipt, Record, Underpriced
+from ..adapters.chain import (
+    Chain,
+    ChainError,
+    NoChain,
+    NonceUsed,
+    Receipt,
+    Record,
+    Signed,
+    Underpriced,
+    confirmations,
+)
 from ..adapters.keys import Keys
-from ..adapters.store import DayAnchor, HistoryEntry, Store, Transaction
+from ..adapters.store import (
+    DayAnchor,
+    HistoryEntry,
+    InFlight,
+    JobRegistration,
+    Store,
+    Transaction,
+    holds,
+)
 from ..metrics import Metrics
 from ..settings import Settings
-from ..times import iso
+from ..times import iso, stamp
 from .audit import CAUSES, MerkleLog, audit_fields, entry_hash, leaf_hash, post_key, unix_seconds
+
+# The registration both chain jobs run under (4.2.2): one lease, so one transaction is
+# signed at a time and two runs never use the same nonce.
+CHAIN_JOB = "chain"
+
+
+def next_day(day: str) -> str:
+    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+
+
+def day_number(day: str) -> int:
+    """The day as recordDay takes it: YYYYMMDD."""
+    return int(day.replace("-", ""))
+
+
+def record_of(entry: HistoryEntry) -> dict:
+    """The eight fields of the entry's ScoreRecorded event (table 4.7)."""
+    return {
+        "post_key": entry.post_key,
+        "trust_index": entry.after,
+        "machine": entry.machine,
+        "real_votes": entry.real_votes,
+        "fake_votes": entry.fake_votes,
+        "cause": CAUSES[entry.cause],
+        "at": unix_seconds(entry.at),
+        "entry_hash": entry.entry_hash,
+    }
 
 
 class ChainRecorder:
@@ -31,18 +85,26 @@ class ChainRecorder:
         settings: Settings,
         clock: Callable[[], datetime] | None = None,
         metrics: Metrics | None = None,
+        sleep: Callable[[float], None] | None = None,
     ):
         self.chain = chain or NoChain()
         self.store = store
         self.settings = settings
         self.now = clock or (lambda: datetime.now(UTC))
         self.metrics = metrics or Metrics()
+        # The pause between two asks for a receipt; the tests hand in one that mines instead.
+        self.sleep = sleep or time.sleep
         # The key it is given: the composition root decides what an empty one means (main.keys_for).
         self.hmac_key = keys.hmac_key
 
     # ------------------------------------------------------------------ the audit trail (4.1.8)
 
     def post_key(self, post_id: str, k_post: str) -> str:
+        """The post's pseudonym under the HMAC key (4.1.8). A recorder given no key (the
+        administrator's, main.admin_service) refuses, so no pseudonym is ever computed from a
+        missing key."""
+        if not self.hmac_key:
+            raise ValueError("this recorder has no HMAC key, so it computes no pseudonym")
         return post_key(self.hmac_key, post_id, k_post)
 
     def close(self, entry: HistoryEntry, key: str) -> HistoryEntry:
@@ -50,11 +112,88 @@ class ChainRecorder:
         then on it never changes but for its chain status (I4)."""
         entry.post_key = key
         entry.entry_hash = entry_hash(audit_fields(asdict(entry), key))
-        entry.closed_day = entry.day
         entry.chain_status = "pending"
         return entry
 
-    # ------------------------------------------------------------------ the chain (UC-10, 4.2.2)
+    # ------------------------------------------------------------------ the day anchors (4.2.4)
+
+    def anchor_days(self, run_id: str, target: str) -> list[DayAnchor]:
+        """One anchor per day, in date order, from the day after the newest anchor up to `target`
+        (from the first day of the history when there is none): the decision on missed days, one
+        anchor and one DayRecorded per day. Each day's open vote entries are closed first; its
+        root is the previous day's log plus its own leaves (figure 4.18). A day with no leaves
+        gets the previous day's root and count. A saved anchor is never computed again, since a
+        finished day's leaves do not change. Every write first checks the run's lease (C.7), so a
+        run that was taken over raises LeaseLost and writes nothing more. Returns the days'
+        anchors.
+        """
+        previous = self.store.latest_anchor_before(next_day(target))
+        if previous is not None:
+            log = MerkleLog.from_hex(previous.entry_count, previous.subtree_hashes)
+            day = next_day(previous.day)
+        else:
+            log = MerkleLog()
+            day = self.store.first_history_day()
+        anchors = []
+        while day is not None and day <= target:
+            anchors.append(self._anchor_day(run_id, day, log))
+            day = next_day(day)
+        return anchors
+
+    def _anchor_day(self, run_id: str, day: str, log: MerkleLog) -> DayAnchor:
+        """Closes the day's vote entries, appends its leaves to `log` in (post_key, seq) order and
+        saves the day's anchor, in one transaction that checks the run's lease first and writes
+        only when the day has no anchor yet. A saved anchor is never written again, so the
+        transaction hash and the block time of its root cannot be lost."""
+        self._close_votes_of(run_id, day)
+        leaves_before = log.count
+        for entry in self.store.history_closed_on(day):
+            log.append(leaf_hash(entry.entry_hash))
+        anchor = DayAnchor(
+            day=day,
+            leaves_before=leaves_before,
+            entry_count=log.count,
+            merkle_root=log.root().hex(),
+            subtree_hashes=log.to_hex(),
+        )
+
+        def save(tx: Transaction) -> DayAnchor:
+            self._holds(tx, run_id)
+            saved = tx.get_anchor(day)
+            if saved is None:
+                tx.put_anchor(anchor)
+            return saved or anchor
+
+        return self.store.transaction(save)
+
+    def _close_votes_of(self, run_id: str, day: str) -> int:
+        """Closes the open vote entries of `day`, each in its own transaction, which checks the
+        run's lease first (C.7); a vote still merging into one is retried by the store's conflict
+        detection and lands on a new entry.
+        """
+        closed = 0
+        for entry in self.store.history_on_day(day, "votes"):
+            if entry.entry_hash is not None:
+                continue
+
+            def close(tx: Transaction, post_id=entry.post_id, seq=entry.seq):
+                self._holds(tx, run_id)
+                current = tx.get_entry(post_id, seq)
+                if current is None or current.entry_hash is not None:
+                    return False
+                # An entry carries its post's pseudonym; the post is read only for one that
+                # does not (table 4.8 counts one read and one write per entry closed).
+                key = current.post_key
+                if key is None:
+                    record = tx.get_post(post_id)
+                    key = self.post_key(record.post["post_id"], record.k_post)
+                tx.put_entry(self.close(current, key))
+                return True
+
+            closed += int(self.store.transaction(close))
+        return closed
+
+    # ------------------------------------------------------------------ the wallet and the backlog
 
     def check_balance(self) -> None:
         """Table 4.10: the recorder's wallet below the threshold is one warning per run."""
@@ -65,263 +204,276 @@ class ChainRecorder:
         if balance < self.settings.chain_low_balance_wei:
             self.metrics.event("chain_balance_low", balance_wei=balance)
 
-    def settle(self) -> list[str]:
-        """Earlier batches first (4.2.2): a mined one is written back, a signed one that never left
-        is broadcast, and one not mined within `chain_stuck_minutes` is replaced by a transaction
-        with the same nonce and a higher fee. Returns the hashes of the replacements sent.
-        """
-        replaced = []
-        for batch in self.store.unfinished_chain_batches():
-            try:
-                receipt = self._mined(batch)
-                if receipt is not None:
-                    self._write_back(batch, receipt)
-                elif batch["status"] == "signed":
-                    self._resend(batch)
-                elif self._stuck(batch):
-                    self._resign(batch, batch["bump"] + 1)
-                    self._resend(batch)
-                    self.metrics.event("chain_replaced", kind=batch["kind"])
-                    replaced.append(batch["tx_hash"])
-            except ChainError as error:
-                self._failed(error)
-                break
-        return replaced
+    def measure_backlog(self, pending: list[HistoryEntry]) -> int:
+        """Table 4.10: the entries waiting for the chain and the age of the oldest, one log line
+        per batch run (the alert is at two hours). `pending` is what `pending_entries` returned,
+        oldest first. Returns the count."""
+        backlog = self.store.count_pending()
+        age = 0
+        if pending:
+            at = datetime.fromisoformat(pending[0].at.replace("Z", "+00:00"))
+            age = max(0, int((self.now() - at).total_seconds()))
+        self.metrics.event("chain_backlog", backlog=backlog, oldest_pending_s=age)
+        return backlog
 
-    def send_pending(self, causes: tuple[str, ...]) -> tuple[int, int, list[str]]:
-        """The closed entries of these causes without a batch, oldest first, in batches; a batch
-        that fails ends the run and the rest wait for the next one (table 4.9).
-        """
-        entries = [e for e in self.store.pending_history(causes) if not e.batch_id]
-        entries.sort(key=lambda e: (e.at, e.post_id, e.seq))
-        sent, tx_hashes = 0, []
-        size = self.settings.chain_batch_size
-        for start in range(0, len(entries), size):
-            chunk = entries[start : start + size]
-            try:
-                tx_hashes.append(self.record_batch(chunk))
-            except ChainError as error:
-                self._failed(error)
-                break
-            sent += len(chunk)
-        return sent, len(entries) - sent, tx_hashes
+    # ------------------------------------------------------------------ the slot
 
-    def record_batch(self, entries: list[HistoryEntry]) -> str:
-        records = [
-            {
-                "post_key": e.post_key,
-                "trust_index": e.after,
-                "machine": e.machine,
-                "real_votes": e.real_votes,
-                "fake_votes": e.fake_votes,
-                "cause": CAUSES[e.cause],
-                "at": unix_seconds(e.at),
-                "entry_hash": e.entry_hash,
-            }
-            for e in entries
-        ]
-        keys = [{"post_id": e.post_id, "seq": e.seq} for e in entries]
-        batch = self._sign({"kind": "batch", "records": records, "keys": keys})
-        self._update_targets(batch, {"batch_id": batch["batch_id"], "tx_hash": batch["tx_hash"]})
-        self._resend(batch)
-        return batch["tx_hash"]
+    def in_flight(self) -> InFlight | None:
+        """The chain jobs' transaction in flight, or None."""
+        registration = self.store.get_job(CHAIN_JOB)
+        return registration.flight() if registration is not None else None
 
-    def day_anchor(self, day: str) -> DayAnchor:
-        """The day's anchor: the previous anchor's log plus the leaves of every day since, each
-        day's leaves in (post_key, seq) order, once the open vote entries of those days are closed
-        (4.2.4). An anchor already on the chain stands as it is.
-        """
-        existing = self.store.get_anchor(day)
-        if existing is not None and existing.tx_hash:
-            return existing
-        previous = self.store.latest_anchor_before(day)
-        if previous is not None:
-            log = MerkleLog.from_hex(previous.entry_count, previous.subtree_hashes)
-            first = datetime.fromisoformat(previous.day).date() + timedelta(days=1)
-        else:
-            log = MerkleLog()
-            first = datetime.fromisoformat(self.store.first_history_day() or day).date()
-        last = datetime.fromisoformat(day).date()
-        days = []
-        current = first
-        while current <= last:
-            label = current.isoformat()
-            self._close_votes_of(label)
-            leaves = self.store.history_closed_on(label)
-            for entry in leaves:
-                log.append(leaf_hash(entry.entry_hash))
-            if leaves:
-                days.append(label)
-            current += timedelta(days=1)
-        anchor = DayAnchor(
-            day=day,
-            days=days,
-            leaves_before=previous.entry_count if previous else 0,
-            entry_count=log.count,
-            merkle_root=log.root().hex(),
-            subtree_hashes=log.to_hex(),
-            computed_at=iso(self.now()),
-        )
-        self.store.put_anchor(anchor)
-        return anchor
+    def _holds(self, tx: Transaction, run_id: str) -> JobRegistration:
+        return holds(tx, CHAIN_JOB, run_id, stamp(self.now()))
 
-    def record_day(self, anchor: DayAnchor) -> str | None:
-        """The day's root on the chain (FR-HS-7). A chain that fails is counted and the
-        anchor waits for the next run: None."""
+    def _save_new(self, run_id: str, flight: InFlight) -> bool:
+        """Saves a newly signed transaction before it is broadcast, in one transaction: the lease,
+        the slot still empty and, for a day, its anchor's tx_hash still None (decision on missed
+        days: the hash is written into the anchor before broadcasting). False writes nothing."""
+
+        def txn(tx: Transaction) -> bool:
+            registration = self._holds(tx, run_id)
+            anchor = tx.get_anchor(flight.day) if flight.kind == "day" else None
+            if registration.in_flight is not None:
+                return False
+            if flight.kind == "day" and (anchor is None or anchor.tx_hash is not None):
+                return False
+            registration.in_flight = asdict(flight)
+            tx.put_job(registration)
+            if anchor is not None:
+                tx.put_anchor(replace(anchor, tx_hash=flight.tx_hash))
+            return True
+
+        return self.store.transaction(txn)
+
+    def _save(self, run_id: str, flight: InFlight) -> None:
+        """Saves the transaction in flight as it now is (sent, or replaced by a new signature);
+        a day's anchor takes the new hash."""
+
+        def txn(tx: Transaction) -> None:
+            registration = self._holds(tx, run_id)
+            anchor = tx.get_anchor(flight.day) if flight.kind == "day" else None
+            registration.in_flight = asdict(flight)
+            tx.put_job(registration)
+            if anchor is not None and anchor.tx_hash != flight.tx_hash:
+                tx.put_anchor(replace(anchor, tx_hash=flight.tx_hash))
+
+        self.store.transaction(txn)
+
+    # ------------------------------------------------------------------ signing a new transaction
+
+    def send_entries(self, run_id: str, entries: list[HistoryEntry], sent: list[str]) -> bool:
+        """One recordBatch of these closed entries (4.2.3: one transaction per batch run, at most
+        `chain_batch_size`): signed, saved in the slot, then broadcast. The entries themselves
+        are written only once it is confirmed (table 4.8). True when it was broadcast; its hash
+        is added to `sent`. A chain that fails leaves the entries pending (table 4.9)."""
+        if not entries:
+            return False
         try:
-            payload = {
-                "kind": "day",
-                "anchor_day": anchor.day,
-                "day": int(anchor.day.replace("-", "")),
-                "count": anchor.entry_count,
-                "root": anchor.merkle_root,
-            }
-            batch = self._sign(payload)
-            self._update_targets(
-                batch, {"batch_id": batch["batch_id"], "tx_hash": batch["tx_hash"]}
-            )
-            anchor.batch_id, anchor.tx_hash = batch["batch_id"], batch["tx_hash"]
-            self._resend(batch)
-            return batch["tx_hash"]
+            records = [record_of(e) for e in entries]
+            nonce = self.chain.nonce()
+            signed = self.chain.sign_batch([Record(**r) for r in records], nonce, 0)
         except ChainError as error:
             self._failed(error)
-            return None
+            return False
+        flight = self._new_flight("entries", nonce, signed)
+        flight.entries = [{"post_id": e.post_id, "seq": e.seq} for e in entries]
+        flight.records = records
+        return self._start(run_id, flight, sent)
 
-    def _close_votes_of(self, day: str) -> int:
-        """Closes the open vote entries of `day`, each in its own transaction; a vote still merging
-        into one is retried by the store's conflict detection and lands on a new entry.
-        """
-        closed = 0
-        for entry in self.store.history_on_day(day, "votes"):
-            if entry.entry_hash is not None:
-                continue
+    def send_day(self, run_id: str, anchor: DayAnchor, sent: list[str]) -> bool:
+        """The recordDay(day, entry_count, merkle_root) of one anchor (FR-HS-7), signed, saved in
+        the slot and in the anchor, then broadcast. True when it was broadcast."""
+        try:
+            nonce = self.chain.nonce()
+            signed = self._sign_day(anchor, nonce, 0)
+        except ChainError as error:
+            self._failed(error)
+            return False
+        flight = self._new_flight("day", nonce, signed)
+        flight.day = anchor.day
+        return self._start(run_id, flight, sent)
 
-            def close(tx: Transaction, post_id=entry.post_id, seq=entry.seq):
-                current = tx.get_entry(post_id, seq)
-                if current is None or current.entry_hash is not None:
-                    return False
-                record = tx.get_post(post_id)
-                key = current.post_key or self.post_key(record.post["post_id"], record.k_post)
-                tx.put_entry(self.close(current, key))
-                return True
+    def _new_flight(self, kind: str, nonce: int, signed: Signed) -> InFlight:
+        return InFlight(
+            batch_id=f"b_{uuid.uuid4().hex[:12]}",
+            kind=kind,
+            nonce=nonce,
+            tx_hash=signed.tx_hash,
+            raw=signed.raw,
+            signed_at=iso(self.now()),
+        )
 
-            closed += int(self.store.transaction(close))
-        return closed
+    def _start(self, run_id: str, flight: InFlight, sent: list[str]) -> bool:
+        if not self._save_new(run_id, flight):
+            return False
+        try:
+            flight = self._broadcast(run_id, flight, sent)
+        except ChainError as error:
+            self._failed(error)
+            return False
+        return flight.status == "sent"
 
-    def _sign(
-        self,
-        payload: dict,
-        batch: dict | None = None,
-        bump: int = 0,
-        fresh_nonce: bool = False,
-    ) -> dict:
-        """Signs a transaction and saves the batch before anything is broadcast, so that its hash is
-        known even if the run stops here and the next run sends the same bytes rather than new ones.
-        With `batch`, re-signs that batch with the same nonce and a higher fee (a replacement).
-        """
-        nonce = batch["nonce"] if batch and not fresh_nonce else self.chain.nonce()
-        if payload["kind"] == "batch":
-            records = [Record(**r) for r in payload["records"]]
+    def _sign_day(self, anchor: DayAnchor, nonce: int, bump: int) -> Signed:
+        return self.chain.sign_day(
+            day_number(anchor.day), anchor.entry_count, anchor.merkle_root, nonce, bump
+        )
+
+    def _sign_again(self, flight: InFlight, nonce: int, bump: int) -> InFlight:
+        """The same records under `nonce` with fees raised `bump` times; the old hash joins
+        `replaced`, so that its receipt is still asked for (C.3)."""
+        if flight.kind == "entries":
+            records = [Record(**r) for r in flight.records]
             signed = self.chain.sign_batch(records, nonce, bump)
         else:
-            day, count, root = payload["day"], payload["count"], payload["root"]
-            signed = self.chain.sign_day(day, count, root, nonce, bump)
-        if batch is None:
-            batch = {
-                "batch_id": f"b_{uuid.uuid4().hex[:12]}",
-                "kind": payload["kind"],
-                "payload": payload,
-                "nonce": nonce,
-                "created_at": iso(self.now()),
-                "replaced": [],
-            }
-        else:
-            batch["replaced"] = [*batch.get("replaced", []), batch["tx_hash"]]
-            batch["nonce"] = nonce
-        batch.update(
-            {
-                "tx_hash": signed.tx_hash,
-                "raw": signed.raw,
-                "bump": bump,
-                "status": "signed",
-                "sent_at": None,
-            }
+            signed = self._sign_day(self.store.get_anchor(flight.day), nonce, bump)
+        return replace(
+            flight,
+            nonce=nonce,
+            bump=bump,
+            tx_hash=signed.tx_hash,
+            raw=signed.raw,
+            replaced=[*flight.replaced, flight.tx_hash],
+            status="signed",
+            signed_at=iso(self.now()),
+            sent_at=None,
         )
-        self.store.put_chain_batch(batch)
-        return batch
 
-    def _broadcast(self, batch: dict) -> None:
-        self.chain.broadcast(batch["raw"])
-        batch["status"], batch["sent_at"] = "sent", iso(self.now())
-        self.store.put_chain_batch(batch)
-        self.metrics.event("chain_sent", kind=batch["kind"])
+    # ------------------------------------------------------------------ broadcasting
 
-    def _update_targets(self, batch: dict, changes: dict) -> None:
-        """Applies `changes` to the batch's entries, or to its day's anchor, where they still point
-        to this batch (or to none yet).
+    def _broadcast(
+        self, run_id: str, flight: InFlight, sent: list[str], retry: bool = True
+    ) -> InFlight:
+        """Broadcasts the signed bytes, then saves `sent`. A nonce the node has used and an
+        underpriced replacement are each handled once (4.2.2); anything else is a ChainError
+        and the transaction stays `signed` for the next run."""
+        try:
+            self.chain.broadcast(flight.raw)
+        except NonceUsed:
+            if not retry:
+                raise
+            return self._nonce_used(run_id, flight, sent)
+        except Underpriced:
+            if not retry:
+                raise
+            flight = self._sign_again(flight, flight.nonce, flight.bump + 1)
+            self._save(run_id, flight)
+            return self._broadcast(run_id, flight, sent, retry=False)
+        sent.append(flight.tx_hash)
+        flight = replace(flight, status="sent", sent_at=iso(self.now()))
+        self._save(run_id, flight)
+        self.metrics.event("chain_sent", kind=flight.kind)
+        return flight
+
+    def _nonce_used(self, run_id: str, flight: InFlight, sent: list[str]) -> InFlight:
+        """The node says the nonce is used. The receipts of every hash are asked for first: one
+        found means the transaction was mined meanwhile, and it is waited for, never sent again
+        (4.3: one event per entry). Only when none is found is it signed with a fresh nonce."""
+        if self._receipt_of(flight) is not None:
+            flight = replace(flight, status="sent", sent_at=flight.sent_at or iso(self.now()))
+            self._save(run_id, flight)
+            return flight
+        flight = self._sign_again(flight, self.chain.nonce(), 0)
+        self._save(run_id, flight)
+        return self._broadcast(run_id, flight, sent, retry=False)
+
+    def _stuck(self, flight: InFlight) -> bool:
+        sent_at = datetime.fromisoformat(flight.sent_at.replace("Z", "+00:00"))
+        return self.now() - sent_at > timedelta(minutes=self.settings.chain_stuck_minutes)
+
+    def _push(self, run_id: str, flight: InFlight, sent: list[str]) -> InFlight:
+        """A transaction with no receipt: broadcast again if it never left (4.1.8: the same
+        bytes), or replaced with the same nonce and a higher fee once it has waited for
+        `chain_stuck_minutes` (4.2.2)."""
+        if flight.status == "signed":
+            return self._broadcast(run_id, flight, sent)
+        if not self._stuck(flight):
+            return flight
+        flight = self._sign_again(flight, flight.nonce, flight.bump + 1)
+        self._save(run_id, flight)
+        self.metrics.event("chain_replaced", kind=flight.kind)
+        return self._broadcast(run_id, flight, sent)
+
+    # ------------------------------------------------------------------ settling (4.1.8, 4.2.2)
+
+    def settle(self, run_id: str, sent: list[str]) -> bool:
+        """Settles the transaction in flight; True when the slot is empty afterwards.
+
+        It asks for the receipt of the transaction's hash, then of each hash it replaced, newest
+        first. Without one it is pushed (`_push`); a receipt with `chain_confirmations` is written
+        back. It asks again every `chain_receipt_poll_s` until `chain_receipt_wait_s` has passed
+        (4.2.3: three minutes); a transaction still waiting then ends the run's sending, and the
+        next run starts here. Hashes broadcast meanwhile are added to `sent`.
         """
-        if batch["kind"] == "batch":
-            for key in batch["payload"]["keys"]:
-                entry = self.store.get_entry(key["post_id"], key["seq"])
-                if entry is not None and entry.batch_id in (None, batch["batch_id"]):
-                    self.store.put_entry(replace(entry, **changes))
-        else:
-            anchor = self.store.get_anchor(batch["payload"]["anchor_day"])
-            if anchor is not None and anchor.batch_id in (None, batch["batch_id"]):
-                # An anchor has no chain_status: recorded_at says it is on the chain.
-                kept = {name: value for name, value in changes.items() if name != "chain_status"}
-                self.store.put_anchor(replace(anchor, **kept))
+        flight = self.in_flight()
+        if flight is None:
+            return True
+        try:
+            for attempt in range(self._polls() + 1):
+                if attempt:
+                    self.sleep(self.settings.chain_receipt_poll_s)
+                found = self._receipt_of(flight)
+                if found is None:
+                    if attempt == 0:
+                        flight = self._push(run_id, flight, sent)
+                    continue
+                tx_hash, receipt = found
+                if confirmations(receipt, self.chain.head()) >= self.settings.chain_confirmations:
+                    self._write_back(run_id, flight, tx_hash, receipt)
+                    return True
+        except ChainError as error:
+            self._failed(error)
+        return False
 
-    def _mined(self, batch: dict) -> Receipt | None:
-        """The receipt of the batch's transaction, or of a replaced one that was mined after all."""
-        for tx_hash in [batch["tx_hash"], *reversed(batch.get("replaced", []))]:
+    def _polls(self) -> int:
+        """How many more times a run asks for the receipt after the first."""
+        wait, poll = self.settings.chain_receipt_wait_s, self.settings.chain_receipt_poll_s
+        return math.ceil(wait / poll) if wait > 0 and poll > 0 else 0
+
+    def _receipt_of(self, flight: InFlight) -> tuple[str, Receipt] | None:
+        """The receipt of the transaction, or of one it replaced that was mined after all."""
+        for tx_hash in [flight.tx_hash, *reversed(flight.replaced)]:
             receipt = self.chain.receipt(tx_hash)
             if receipt is not None:
-                if tx_hash != batch["tx_hash"]:
-                    batch["tx_hash"] = tx_hash
-                    self._update_targets(batch, {"tx_hash": tx_hash})
-                return receipt
+                return tx_hash, receipt
         return None
 
-    def _resign(self, batch: dict, bump: int, fresh_nonce: bool = False) -> None:
-        self._sign(batch["payload"], batch, bump, fresh_nonce)
-        self._update_targets(batch, {"tx_hash": batch["tx_hash"]})
-
-    def _resend(self, batch: dict) -> None:
-        """Broadcasts a signed batch. A nonce the node has used gets a fresh one, an underpriced
-        replacement a higher fee, each once per run; anything else stays signed for the next run.
-        """
-        try:
-            self._broadcast(batch)
-        except NonceUsed:
-            self._resign(batch, 0, fresh_nonce=True)
-            self._broadcast(batch)
-        except Underpriced:
-            self._resign(batch, batch["bump"] + 1)
-            self._broadcast(batch)
-
-    def _stuck(self, batch: dict) -> bool:
-        sent = datetime.fromisoformat(batch["sent_at"].replace("Z", "+00:00"))
-        return self.now() - sent > timedelta(minutes=self.settings.chain_stuck_minutes)
-
-    def _write_back(self, batch: dict, receipt: Receipt) -> None:
-        """A mined batch: its entries (or its day's anchor) are on the chain, with the block's time.
-        A reverted one frees them for a new batch.
-        """
-        if not receipt.ok:
-            self._update_targets(batch, {"batch_id": None, "tx_hash": None})
-            batch["status"] = "reverted"
-            self.store.put_chain_batch(batch)
-            self.metrics.event("chain_reverted", kind=batch["kind"])
-            return
+    def _write_back(self, run_id: str, flight: InFlight, tx_hash: str, receipt: Receipt) -> None:
+        """One transaction: the lease; the targets read by key; each entry that still exists
+        written `on_chain` with the batch, the mined hash and the block's time, or the anchor's
+        hash and time; and the registration with the slot empty, last. A reverted transaction
+        writes no entry, so its entries stay pending for the next batch, and a day's anchor gets
+        its tx_hash back to None, so its root is sent again."""
         recorded = iso(datetime.fromtimestamp(receipt.block_time, UTC))
-        self._update_targets(
-            batch,
-            {"chain_status": "on_chain", "tx_hash": batch["tx_hash"], "recorded_at": recorded},
-        )
-        batch["status"], batch["mined_at"] = "mined", recorded
-        self.store.put_chain_batch(batch)
-        self.metrics.event("chain_mined", kind=batch["kind"])
+
+        def txn(tx: Transaction) -> None:
+            registration = self._holds(tx, run_id)
+            if flight.kind == "entries":
+                entries = [tx.get_entry(k["post_id"], k["seq"]) for k in flight.entries]
+                for entry in entries:
+                    # An entry that no longer exists (a removed post) is skipped.
+                    if receipt.ok and entry is not None:
+                        tx.put_entry(
+                            replace(
+                                entry,
+                                chain_status="on_chain",
+                                batch_id=flight.batch_id,
+                                tx_hash=tx_hash,
+                                recorded_at=recorded,
+                            )
+                        )
+            else:
+                anchor = tx.get_anchor(flight.day)
+                if anchor is not None and receipt.ok:
+                    tx.put_anchor(replace(anchor, tx_hash=tx_hash, recorded_at=recorded))
+                elif anchor is not None:
+                    tx.put_anchor(replace(anchor, tx_hash=None))
+            registration.in_flight = None
+            tx.put_job(registration)
+
+        self.store.transaction(txn)
+        outcome = "chain_mined" if receipt.ok else "chain_reverted"
+        self.metrics.event(outcome, kind=flight.kind)
 
     def _failed(self, error: ChainError) -> None:
         self.metrics.event("external_failure", dependency="chain", kind="error")

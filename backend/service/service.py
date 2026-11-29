@@ -26,6 +26,7 @@ from .identity import Identity
 from .jobs import Jobs
 from .leases import Leases
 from .posts import Posts
+from .settlement import Corrections
 from .vote import Votes
 
 
@@ -36,7 +37,7 @@ def _no_identity_provider(uid: str) -> None:
 class Service:
     """The facade of figure 4.4. Routes call these methods and nothing else of the service layer;
     each method hands the call to the use case that owns it (check.py, posts.py, vote.py,
-    account.py, jobs.py)."""
+    account.py, jobs.py, settlement.py)."""
 
     def __init__(
         self,
@@ -70,6 +71,7 @@ class Service:
         self.votes = Votes(deps, self.posts, self.accounts)
         self.jobs = Jobs(deps, self.posts, self.leases)
         self.explanations = Explanations(deps, self.posts)
+        self.corrections = Corrections(deps, self.posts)
 
     # ------------------------------------------------------------------ Check
     # register, run the pipeline, store the result, close
@@ -141,6 +143,15 @@ class Service:
 
     def chain_daily(self, day: str | None = None) -> dict:
         return self.jobs.run("chain_daily", self.jobs.chain_daily, day=day)
+
+    # ------------------------------------------------------------------ Corrections
+    # an administrator's operation (4.2.5, item six of the runbook): a script calls it, no route
+
+    def correct_fact_check(self, post_id: str) -> dict:
+        return self.corrections.correct(post_id)
+
+    def preview_correction(self, post_id: str) -> dict:
+        return self.corrections.preview(post_id)
 
     # ------------------------------------------------------------------ health
 

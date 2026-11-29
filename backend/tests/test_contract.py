@@ -1,4 +1,5 @@
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 from fastapi.routing import APIRoute
 
@@ -54,11 +55,15 @@ def test_every_response_matches_its_schema(client):
     assert schema_errors("Explanation", explanation.json()) == []
     score = client.get(f"/posts/{post_id}").json()["score"]
     assert score["blended_band"] == "uncertain" and score["params_version"] == "params-0"
-    today = day_of(datetime.now(UTC))
+    # Only a day that has ended is anchored (4.2.2): a closed entry of yesterday's, so that the
+    # daily run has a day to anchor.
+    yesterday = day_of(datetime.now(UTC) - timedelta(days=1))
+    store = client.app.state.service.store
+    store.append_history(replace(store.get_entry(post_id, 1), post_id="x:1", day=yesterday))
     scheduler = {"Authorization": "Bearer sched-ok"}
-    daily = client.post(f"/internal/chain/daily?day={today}", headers=scheduler)
+    daily = client.post(f"/internal/chain/daily?day={yesterday}", headers=scheduler)
     assert daily.status_code == 200 and schema_errors("RunSummary", daily.json()) == []
-    audit = client.get(f"/audit/{today}")
+    audit = client.get(f"/audit/{yesterday}")
     assert audit.status_code == 200, audit.text
     assert schema_errors("AuditDay", audit.json()) == []
 

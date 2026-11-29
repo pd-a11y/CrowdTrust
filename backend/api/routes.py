@@ -10,6 +10,7 @@ startup probe.
 
 import json
 import logging
+import re
 import time
 import uuid
 from typing import Annotated
@@ -34,6 +35,10 @@ log = logging.getLogger(logs.LOGGER)
 
 # 4.1.3: the client's version goes to the log line; a longer header is cut, not refused.
 CLIENT_VERSION_LOGGED = 64
+# Table 4.10, B.13: the client's count of the posts it failed to recognise, a whole number from 1
+# to 99 with no leading zero; any other value is ignored, so one request cannot claim an unbounded
+# count and a malformed report never breaks the request.
+RECOGNITION_FAILURES = re.compile(r"[1-9][0-9]?")
 # FR-HS-9: what the catch-all handler (api/errors.py) answers for an exception a route raised.
 UNHANDLED_STATUS = 503
 
@@ -47,7 +52,7 @@ def create_api(
 ) -> FastAPI:
     """The verifier is needed only with the public routes, the scheduler's only with the internal
     ones."""
-    app = FastAPI(title="CrowdTrust API", version="1.8.0")
+    app = FastAPI(title="CrowdTrust API", version="1.9.0")
     app.state.service = service
 
     # A middleware added later runs outside the ones added before it: the log line is outermost,
@@ -74,8 +79,14 @@ def create_api(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
         allow_methods=["GET", "POST", "DELETE"],
-        # 4.1.3: the clients send their version in X-Client-Version.
-        allow_headers=["Authorization", "Content-Type", "X-Client-Version"],
+        # 4.1.3: the clients send their version in X-Client-Version; table 4.10: their count of
+        # the posts they failed to recognise in X-Client-Recognition-Failures.
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "X-Client-Version",
+            "X-Client-Recognition-Failures",
+        ],
         expose_headers=["Location", "Retry-After"],
     )
 
@@ -85,7 +96,9 @@ def create_api(
     async def log_request(request: Request, call_next):
         """One JSON log line per request (4.1.7, 4.2.5), also for a request whose handler raised:
         the catch-all handler that answers it 503 sits outside this middleware, so the line is
-        written here with that status and the exception goes on to it."""
+        written here with that status and the exception goes on to it. The client's report of the
+        posts it failed to recognise is logged first, whatever the request's answer will be."""
+        report_recognition_failures(request, service.metrics)
         started = time.monotonic()
         record, token = metrics.start_request()
         try:
@@ -215,15 +228,50 @@ def request_line(
         "status": status,
         "ms": round((time.monotonic() - started) * 1000),
     }
-    client_version = request.headers.get("X-Client-Version")
-    if client_version is not None:
-        line["client_version"] = client_version[:CLIENT_VERSION_LOGGED]
+    version = client_version(request)
+    if version is not None:
+        line["client_version"] = version
     if record.post_id is not None:
         line["post_id"] = record.post_id
     calls = record.calls()
     if calls:
         line["calls"] = calls
     return line
+
+
+def client_version(request: Request) -> str | None:
+    """The client's version from X-Client-Version, cut to its first 64 characters (4.1.3), or None
+    when the request does not name one."""
+    version = request.headers.get("X-Client-Version")
+    if version is None:
+        return None
+    return version[:CLIENT_VERSION_LOGGED]
+
+
+def recognition_failures(request: Request) -> int | None:
+    """The count in X-Client-Recognition-Failures (table 4.10, B.13), or None when the header is
+    absent or its value is not a whole number from 1 to 99. A header sent on two lines is ignored
+    like one line with both values: a proxy may join the lines, and the answer must not depend on
+    whether one did."""
+    values = request.headers.getlist("X-Client-Recognition-Failures")
+    if len(values) != 1 or RECOGNITION_FAILURES.fullmatch(values[0]) is None:
+        return None
+    return int(values[0])
+
+
+def report_recognition_failures(request: Request, events: metrics.Metrics) -> None:
+    """Table 4.10: a post the extension cannot recognise never reaches the backend (B.13), so the
+    client counts its failures and sends the count with its next request. One event
+    `client_recognition_failures` with the count, and the client's version when the request names
+    one, so a broken release shows; never an IP address."""
+    count = recognition_failures(request)
+    if count is None:
+        return
+    fields = {"count": count}
+    version = client_version(request)
+    if version is not None:
+        fields["client_version"] = version
+    events.event("client_recognition_failures", **fields)
 
 
 def health_route(app: FastAPI, service: Service, settings: Settings) -> None:

@@ -1099,6 +1099,8 @@ export interface components {
     parameters: {
         /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
         ClientVersion: string;
+        /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+        ClientRecognitionFailures: number;
         /** @description A Malaysian calendar day, `YYYY-MM-DD`. */
         Day: string;
         /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
@@ -1120,6 +1122,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path?: never;
             cookie?: never;
@@ -1171,6 +1175,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path: {
                 check_id: components["parameters"]["CheckId"];
@@ -1197,6 +1203,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
@@ -1224,6 +1232,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
@@ -1251,6 +1261,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
@@ -1303,6 +1315,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
@@ -1334,6 +1348,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
@@ -1365,6 +1381,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
@@ -1396,6 +1414,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path?: never;
             cookie?: never;
@@ -1420,6 +1440,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path?: never;
             cookie?: never;
@@ -1444,6 +1466,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path?: never;
             cookie?: never;
@@ -1467,6 +1491,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path?: never;
             cookie?: never;
@@ -1502,6 +1528,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path?: never;
             cookie?: never;
@@ -1526,6 +1554,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path: {
                 /** @description A Malaysian calendar day, `YYYY-MM-DD`. */
@@ -1553,6 +1583,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path?: never;
             cookie?: never;
@@ -1577,6 +1609,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path?: never;
             cookie?: never;
@@ -1595,6 +1629,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path?: never;
             cookie?: never;
@@ -1616,6 +1652,8 @@ export interface operations {
             header?: {
                 /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
+                /** @description How many times the client failed to recognise a post since its last request that carried this header and was answered (system design table 4.10, appendix B.13): a link without a status number leaves the panel at the paste box, and that failure never reaches the server otherwise. The client sends it only when the number is above zero, with nothing else: no page address, no text. The server logs the event `client_recognition_failures` with the count and the client's version. A value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the request is answered as if the header were absent, never refused. */
+                "X-Client-Recognition-Failures"?: components["parameters"]["ClientRecognitionFailures"];
             };
             path?: never;
             cookie?: never;

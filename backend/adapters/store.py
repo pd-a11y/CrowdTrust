@@ -210,9 +210,10 @@ class HistoryEntry:
 
     `machine`, `real_votes` and `fake_votes` are the audit fields of table 4.7 beside `before` and
     `after`; `v`, `post_key` and `prev_hash` complete the canonical form whose hash is
-    `entry_hash`. `closed_day` is the day the entry was closed, which orders it in the Merkle log
-    (4.2.4). `chain_status` is `open` while the day's votes still accumulate on it, `pending` once
-    it is closed and waits for the chain, `on_chain` once a mined batch carries it (C.1)."""
+    `entry_hash`. Its `day` orders it in the Merkle log (4.1.8, 4.2.4). `chain_status` is `open`
+    while the day's votes still accumulate on it, `pending` once it is closed and waits for the
+    chain, `on_chain` once the transaction that carries it has two confirmations (C.1, C.3);
+    `batch_id`, `tx_hash` and `recorded_at` are written then, once."""
 
     post_id: str
     seq: int
@@ -228,7 +229,6 @@ class HistoryEntry:
     post_key: str | None = None
     prev_hash: str | None = None
     entry_hash: str | None = None
-    closed_day: str | None = None
     chain_status: str = "pending"
     batch_id: str | None = None
     tx_hash: str | None = None
@@ -237,21 +237,86 @@ class HistoryEntry:
 
 @dataclass
 class DayAnchor:
-    """day_anchors/{day}: the Merkle log of every closed entry up to a Malaysian day (table 4.3,
-    4.2.4). `days` are the closing days whose leaves this anchor added after `leaves_before`;
-    `subtree_hashes` are the roots of the log's perfect subtrees, from which the next day's root is
-    computed; `batch_id` and `tx_hash` name the transaction that records it (FR-HS-7)."""
+    """day_anchors/{day}: the Merkle log of every closed entry up to the end of a Malaysian day
+    (table 4.3, 4.2.4). The day's leaves are the closed entries whose `day` is that day, appended
+    after the `leaves_before` leaves of the days before; `subtree_hashes` are the roots of the
+    log's perfect subtrees, from which the next day's root is computed (figure 4.18).
+
+    `tx_hash` is the transaction that records the root (FR-HS-7): None until it is signed, saved
+    before it is broadcast, replaced by a fee bump's hash, None again if it reverted. `recorded_at`
+    is the block's time once two confirmations hold, which makes the day `on_chain`."""
 
     day: str
-    days: list[str]
     leaves_before: int
     entry_count: int
     merkle_root: str
     subtree_hashes: list[str]
-    computed_at: str
-    batch_id: str | None = None
     tx_hash: str | None = None
     recorded_at: str | None = None
+
+
+@dataclass
+class InFlight:
+    """The one transaction a chain job has in flight, kept in the job's registration (table 4.3,
+    C.3): what was signed, its nonce, its hash and the hashes it replaced, and what it carries.
+
+    `kind` is `entries` (a recordBatch of `records`, one per entry of `entries`, the `{post_id,
+    seq}` of each in order) or `day` (the recordDay of the anchor of `day`). `replaced` holds the
+    earlier hashes, oldest first; `raw` the signed bytes, broadcast again as they are; `status` is
+    `signed` until a broadcast was taken, then `sent`. A rerun sends the same bytes, or signs a
+    replacement from `records` with the same nonce (4.2.2)."""
+
+    batch_id: str
+    kind: str
+    nonce: int
+    tx_hash: str
+    replaced: list[str] = field(default_factory=list)
+    raw: str = ""
+    bump: int = 0
+    status: str = "signed"
+    signed_at: str = ""
+    sent_at: str | None = None
+    entries: list[dict] = field(default_factory=list)
+    records: list[dict] = field(default_factory=list)
+    day: str | None = None
+
+
+@dataclass
+class JobRegistration:
+    """checks/running__job:<job>: a scheduled job's registration (table 4.3, C.7). It
+    holds the lease of the run under way, `run_id` until `lease_until`, and, for the chain jobs,
+    the transaction in flight as an `InFlight` dictionary. It has no `expires_at`, so the TTL of
+    `checks` never removes it: a transaction in flight must outlive the run that sent it."""
+
+    job: str
+    run_id: str | None = None
+    lease_until: str | None = None
+    in_flight: dict | None = None
+
+    def flight(self) -> InFlight | None:
+        """The transaction in flight as a record, or None when the slot is empty."""
+        return record_from(InFlight, self.in_flight) if self.in_flight else None
+
+
+class LeaseLost(Exception):
+    """The run no longer holds its job's lease: another run took it over, or it ended (C.7)."""
+
+
+def holds(tx: "Transaction", job: str, run_id: str, now: str) -> JobRegistration:
+    """Reads the job's registration in the caller's transaction and returns it while `run_id`
+    still holds the lease at `now` (a stamp); otherwise raises LeaseLost, and the run stops
+    (C.7: a job checks before each step that the registration is still its own)."""
+    registration = tx.get_job(job)
+    if registration is None or registration.run_id != run_id:
+        raise LeaseLost(job)
+    if registration.lease_until is None or registration.lease_until <= now:
+        raise LeaseLost(job)
+    return registration
+
+
+def job_key(job: str) -> str:
+    """The document key of a job's registration in `checks`."""
+    return f"{REGISTRATION}job:{job}"
 
 
 @dataclass
@@ -513,13 +578,10 @@ class Transaction(Protocol):
     def put_entry(self, entry: HistoryEntry) -> None: ...
     def get_check(self, check_id: str) -> CheckRecord | None: ...
     def put_check(self, check: CheckRecord) -> None: ...
-    def get_registration(self, key: str) -> dict | None: ...
-    def put_registration(self, key: str, registration: dict) -> None: ...
-    def delete_registration(self, key: str) -> None: ...
+    def get_job(self, job: str) -> JobRegistration | None: ...
+    def put_job(self, registration: JobRegistration) -> None: ...
     def get_anchor(self, day: str) -> DayAnchor | None: ...
     def put_anchor(self, anchor: DayAnchor) -> None: ...
-    def get_chain_batch(self, batch_id: str) -> dict | None: ...
-    def put_chain_batch(self, batch: dict) -> None: ...
     def get_feedback(self, post_id: str, participant_id: str) -> FeedbackRecord | None: ...
     def put_feedback(self, feedback: FeedbackRecord) -> None: ...
     def get_report(self, post_id: str, option: str, note: str) -> ReportRecord | None: ...
@@ -536,10 +598,11 @@ class Store(Transaction, Protocol):
     def votes_of(self, uid: str) -> list[VoteRecord]: ...
     def posts_needing_votes(self, limit: int) -> list[PostRecord]: ...
     def posts_due_for_recheck(self, day: str, limit: int) -> list[PostRecord]: ...
-    def pending_history(self, causes: tuple[str, ...]) -> list[HistoryEntry]: ...
+    def pending_entries(self, limit: int) -> list[HistoryEntry]: ...
+    def count_pending(self) -> int: ...
     def history_on_day(self, day: str, cause: str) -> list[HistoryEntry]: ...
     def history_closed_on(self, day: str) -> list[HistoryEntry]: ...
-    def unfinished_chain_batches(self) -> list[dict]: ...
+    def unrecorded_anchors(self) -> list[DayAnchor]: ...
     def latest_anchor_before(self, day: str) -> DayAnchor | None: ...
     def first_history_day(self) -> str | None: ...
     def hit(

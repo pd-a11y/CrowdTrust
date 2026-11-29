@@ -4,7 +4,7 @@ library's objects records the `timeout` (and the retry) each call of FirestoreSt
 import pytest
 
 from backend.adapters.firestore_store import FirestoreStore, _Access
-from backend.adapters.store import VoteRecord
+from backend.adapters.store import JobRegistration, VoteRecord
 from backend.settings import Settings
 
 from .test_store import entry, post
@@ -56,6 +56,24 @@ class Collection:
     def stream(self, **kwargs):
         self.calls.append(("stream", kwargs))
         return iter(())
+
+    def count(self):
+        return Count(self.calls)
+
+
+class Count:
+    """A count query: one call, which answers one aggregation result."""
+
+    def __init__(self, calls):
+        self.calls = calls
+
+    def get(self, **kwargs):
+        self.calls.append(("count", kwargs))
+        return [[CountResult()]]
+
+
+class CountResult:
+    value = 0
 
 
 class Client:
@@ -110,11 +128,15 @@ def vote():
         ("set", lambda s: s.put_vote(vote())),
         ("create", lambda s: s.append_history(entry("x:1", 1))),
         ("delete", lambda s: s.delete_vote("x:1", "alice")),
-        ("delete", lambda s: s.delete_registration("check__x:1")),
+        ("get", lambda s: s.get_job("chain")),
+        ("set", lambda s: s.put_job(JobRegistration("chain"))),
         ("stream", lambda s: s.votes_of_post("x:1")),
         ("stream", lambda s: s.posts_needing_votes(20)),
         ("stream", lambda s: s.posts_due_for_recheck("2026-10-12", 200)),
-        ("stream", lambda s: s.pending_history(["first_check"])),
+        ("stream", lambda s: s.pending_entries(100)),
+        ("stream", lambda s: s.history_closed_on("2026-10-12")),
+        ("stream", lambda s: s.unrecorded_anchors()),
+        ("count", lambda s: s.count_pending()),
     ],
 )
 def test_each_call_outside_a_transaction_has_the_limit(kind, call):

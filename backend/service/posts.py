@@ -104,16 +104,15 @@ class Posts(UseCase):
         }
 
     def audit_day(self, day: str) -> dict:
-        """GET /audit/{day}: the leaves the day added to the log, in the log's order, and the day's
-        anchor (step four of the outsider's check).
+        """GET /audit/{day}: the leaves the day added to the log, the closed entries whose day it
+        is in (post_key, seq) order, and the day's anchor (step four of the outsider's check).
         """
         anchor = self.store.get_anchor(day)
         if anchor is None:
             raise ServiceError("not_found", "No anchor for that day.")
         leaves = [
             {"post_key": e.post_key, "seq": e.seq, "entry_hash": e.entry_hash}
-            for closed_day in anchor.days
-            for e in self.store.history_closed_on(closed_day)
+            for e in self.store.history_closed_on(day)
         ]
         return {
             "day": day,

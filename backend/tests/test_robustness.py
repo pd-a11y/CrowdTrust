@@ -8,6 +8,7 @@ The dependencies are fakes with a mode each; the budgets are shrunk through Sett
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -659,7 +660,10 @@ def test_a_recheck_run_stops_after_ten_minutes_and_the_next_run_takes_the_rest()
     as left, as the posts over K are."""
     clock = Clock()
     facts = SlowLookups(clock, minutes=6)
-    client, _ = make(fact_checks=facts, clock=clock)
+    # The job's lease outlasts the run, as the scheduler's 15 minutes outlast the recheck's 10
+    # (4.2.3); each post's transaction checks it (C.7).
+    settings = replace(FAST, task_lease_s=900.0)
+    client, _ = make(settings, fact_checks=facts, clock=clock)
     assert client.app.state.service.settings.recheck_max_seconds == 600
     for n in range(4):
         client.post("/checks", json={"text": f"Claim number {n}."})

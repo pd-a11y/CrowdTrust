@@ -4,7 +4,8 @@ daily (UC-10), each run under a lease the length of the scheduler's attempt dead
 from collections.abc import Callable
 from datetime import timedelta
 
-from ..adapters.store import Transaction
+from ..adapters.store import LeaseLost, Transaction
+from ..pipeline.chain_recorder import CHAIN_JOB
 from ..pipeline.interfaces import FactCheckResult, ReadPost
 from ..times import day_of, iso
 from .base import Deps, UseCase
@@ -16,6 +17,9 @@ from .settlement import Settlement, fact_check_snapshot, postponed_snapshot
 
 # UC-09: a recheck run stops after this many failures in a row and leaves the rest to the next run.
 RECHECK_FAILURES_IN_A_ROW = 5
+# The registration each job runs under: the two chain jobs share one (4.2.2), so only
+# one transaction is ever signed at a time.
+LEASE_OF = {"recheck": "recheck", "chain_batch": CHAIN_JOB, "chain_daily": CHAIN_JOB}
 
 
 class Jobs(UseCase):
@@ -30,16 +34,23 @@ class Jobs(UseCase):
 
         A second trigger while a run holds the lease gets 409 already_running; the scheduler retries
         later, and the work already done is not repeated because every step is idempotent (4.2.2).
+        The runner is given its `run_id`, which each of its transactions checks first (C.7); a run
+        whose lease was taken over stops there and answers 200, while the run that took over
+        carries on. The chain jobs count what they had done before; a recheck stopped this way
+        answers 0 and 0, its posts done so far being committed already.
         """
-        key = f"job:{job}"
-        run_id, running = self.leases.claim(key, self.settings.task_lease_s)
+        lease = LEASE_OF[job]
+        run_id, running = self.leases.claim(lease, self.settings.task_lease_s)
         if running is not None:
             raise ServiceError("already_running", f"The previous {job} run has not finished.")
         started = self.now()
         try:
-            processed, failed, extra = runner(**params)
+            processed, failed, extra = runner(run_id=run_id, **params)
+        except LeaseLost:
+            self._lease_lost(job)
+            processed, failed, extra = 0, 0, {}
         finally:
-            self.leases.release(key, run_id)
+            self.leases.release(lease, run_id)
         return {
             "job": job,
             "started_at": iso(started),
@@ -49,7 +60,7 @@ class Jobs(UseCase):
             **extra,
         }
 
-    def recheck(self) -> tuple[int, int, dict]:
+    def recheck(self, run_id: str) -> tuple[int, int, dict]:
         """UC-09: posts without a verdict are searched again, oldest due first, `recheck_batch` at
         most per run and for `recheck_max_seconds` at most (4.2.3: K = 200 posts or 10 minutes);
         a post not reached waits for the next run, and the summary counts it as left.
@@ -81,6 +92,8 @@ class Jobs(UseCase):
             result = self.pipeline.lookup(read, self.now())
 
             def apply(tx: Transaction, post_id=post["post_id"], result=result) -> None:
+                # C.7: the run's lease is checked first, before the post is read or written.
+                self.leases.holds(tx, LEASE_OF["recheck"], run_id)
                 self._recheck_post(tx, post_id, result, settlement)
 
             self.store.transaction(apply)
@@ -123,31 +136,72 @@ class Jobs(UseCase):
 
     # ------------------------------------------------------------------ the chain (UC-10, 4.2.2)
 
-    def chain_batch(self) -> tuple[int, int, dict]:
-        """About every 15 minutes: earlier batches are settled, then the pending first scores and
-        verdicts go to the chain in batches of `chain_batch_size` (FR-HS-6).
-        """
-        self.recorder.check_balance()
-        replaced = self.recorder.settle()
-        sent, left, tx_hashes = self.recorder.send_pending(("first_check", "fact_check"))
-        return sent, left, {"tx_hashes": replaced + tx_hashes}
+    def chain_batch(self, run_id: str) -> tuple[int, int, dict]:
+        """About every 15 minutes, one transaction a run (4.2.3): the transaction in flight is
+        settled first; with the slot empty, the oldest day root not recorded yet is sent if there
+        is one, otherwise up to `chain_batch_size` closed entries, oldest first, of every cause
+        (FR-HS-6), and the run waits up to three minutes for two confirmations.
 
-    def chain_daily(self, day: str | None = None) -> tuple[int, int, dict]:
-        """Once a day, at 00:10 Asia/Kuala_Lumpur, for `day` (yesterday by default): the open vote
-        entries up to that day are closed, every closed entry not yet anchored joins the Merkle log
-        and the root is recorded (FR-HS-7), and the closed vote entries go to the chain (FR-HS-6).
-
-        Safe to repeat: a day's root is determined by its entries, a batch already sent is not sent
-        again, and days the task missed are caught up by the next run.
+        `processed` is the entries (or the day) put in the transaction sent this run, `failed` the
+        entries left for later runs, `tx_hashes` the hashes broadcast this run, replacements
+        included. The backlog and the oldest entry's age are logged (table 4.10).
         """
-        target = day or day_of(self.now() - timedelta(days=1))
-        self.recorder.check_balance()
-        anchor = self.recorder.day_anchor(target)
-        replaced = self.recorder.settle()
-        sent, left, tx_hashes = self.recorder.send_pending(("votes",))
-        if anchor.batch_id is None:
-            tx_hash = self.recorder.record_day(anchor)
-            if tx_hash is not None:
-                tx_hashes.append(tx_hash)
-        extra = {"tx_hashes": replaced + tx_hashes, "merkle_root": anchor.merkle_root}
-        return sent, left, extra
+        recorder, sent = self.recorder, []
+        processed = left = 0
+        recorder.check_balance()
+        try:
+            free = recorder.settle(run_id, sent)
+            pending = self.store.pending_entries(self.settings.chain_batch_size)
+            backlog = left = recorder.measure_backlog(pending)
+            if free:
+                unrecorded = self.store.unrecorded_anchors()
+                if unrecorded and recorder.send_day(run_id, unrecorded[0], sent):
+                    processed = 1
+                elif not unrecorded and recorder.send_entries(run_id, pending, sent):
+                    processed, left = len(pending), backlog - len(pending)
+                if processed:
+                    recorder.settle(run_id, sent)
+        except LeaseLost:
+            self._lease_lost("chain_batch")
+        return processed, left, {"tx_hashes": sent}
+
+    def chain_daily(self, run_id: str, day: str | None = None) -> tuple[int, int, dict]:
+        """Once a day, at 00:10 Asia/Kuala_Lumpur: every finished day up to `day` (yesterday by
+        default, never later) that has no anchor yet is anchored, one day at a time in date
+        order, its open vote entries closed first (4.2.2, 4.2.4); then the roots not recorded
+        yet are sent oldest first, one transaction at a time, each waited for before the next,
+        so the DayRecorded events follow the dates. The vote entries closed here go to the chain
+        with the next batch run (4.2.3: the daily job sends one transaction).
+
+        Safe to repeat: a saved anchor is never computed again, and a root in flight is settled
+        before anything else is sent. `processed` is the roots sent this run, `failed` the
+        anchored days whose root is still to be sent.
+        """
+        yesterday = day_of(self.now() - timedelta(days=1))
+        target = min(day or yesterday, yesterday)
+        recorder, sent = self.recorder, []
+        recorder.check_balance()
+        processed = left = 0
+        try:
+            recorder.anchor_days(run_id, target)
+            # The roots still to be sent, also when the slot is busy and none can go this run.
+            left = len(self.store.unrecorded_anchors())
+            free = recorder.settle(run_id, sent)
+            while free:
+                unrecorded = self.store.unrecorded_anchors()
+                left = len(unrecorded)
+                if not unrecorded or not recorder.send_day(run_id, unrecorded[0], sent):
+                    break
+                processed, left = processed + 1, left - 1
+                free = recorder.settle(run_id, sent)
+        except LeaseLost:
+            self._lease_lost("chain_daily")
+        # The root of the day the run was given: None for a day that has not ended, or one
+        # whose anchor this run could not save.
+        anchor = self.store.get_anchor(day or yesterday)
+        extra = {"tx_hashes": sent, "merkle_root": anchor.merkle_root if anchor else None}
+        return processed, left, extra
+
+    def _lease_lost(self, job: str) -> None:
+        """C.7: another run took the job's lease over, or it ended; this run stops here."""
+        self.metrics.event("lease_lost", kind=job)

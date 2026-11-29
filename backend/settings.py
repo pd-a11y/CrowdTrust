@@ -152,6 +152,15 @@ class Settings:
     # is replaced by one with the same nonce and a higher fee (table 4.9).
     chain_batch_size: int = field(default_factory=lambda: _int("CHAIN_BATCH_SIZE", 100))
     chain_stuck_minutes: int = 30
+    # C.3: an entry is on_chain once its transaction has this many confirmations (the block that
+    # holds it counts as one). C.4 lists the setting: two confirmations.
+    chain_confirmations: int = field(default_factory=lambda: _int("CHAIN_CONFIRMATIONS", 2))
+    # 4.2.3, C.7: a chain run waits this long for its transaction's receipt and confirmations,
+    # asking every `chain_receipt_poll_s`; then it returns and the next run asks first.
+    chain_receipt_wait_s: float = field(
+        default_factory=lambda: _float("CHAIN_RECEIPT_WAIT_S", 180.0)
+    )
+    chain_receipt_poll_s: float = 5.0
     # The cap on one RPC call; the chain jobs are off the waiting path (NFR-PF-6).
     chain_timeout_s: float = 10.0
     # Table 4.10: a warning in the log when the recorder's wallet holds less than this (0.05 ETH).

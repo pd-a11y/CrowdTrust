@@ -16,6 +16,8 @@ PROD_KEYS = (
     "RECHECK_BATCH",
     "CHAIN_ID",
     "CHAIN_BATCH_SIZE",
+    "CHAIN_CONFIRMATIONS",
+    "CHAIN_RECEIPT_WAIT_S",
     "CHECKS_PER_MINUTE",
     "CHECKS_PER_DAY",
     "VOTES_PER_MINUTE",
@@ -39,6 +41,8 @@ def test_the_defaults_are_chapter_fours(clean):
     assert (s.new_account_cap, s.recheck_days, s.crowd_k) == (0.2, 30, 40)
     assert (s.external_timeout_s, s.check_lease_s, s.recheck_batch) == (2.0, 60.0, 200)
     assert (s.chain_id, s.chain_batch_size) == (11155111, 100)
+    # C.3: two confirmations; 4.2.3: a chain run waits three minutes for them, asking every 5 s.
+    assert (s.chain_confirmations, s.chain_receipt_wait_s, s.chain_receipt_poll_s) == (2, 180, 5)
 
 
 def test_the_rate_limits_are_settings_with_the_designs_defaults(clean):
@@ -64,10 +68,13 @@ def test_the_environment_overrides_them(clean):
     clean.setenv("CROWD_K", "10")
     clean.setenv("EXTERNAL_TIMEOUT_S", "3.5")
     clean.setenv("CHAIN_ID", "1")
+    clean.setenv("CHAIN_CONFIRMATIONS", "3")
+    clean.setenv("CHAIN_RECEIPT_WAIT_S", "60")
     s = Settings()
     assert (s.model_version, s.log_level) == ("qtrust-2026.11", "DEBUG")
     assert (s.new_account_cap, s.recheck_days, s.crowd_k) == (0.5, 45, 10)
     assert (s.external_timeout_s, s.chain_id) == (3.5, 1)
+    assert (s.chain_confirmations, s.chain_receipt_wait_s) == (3, 60.0)
 
 
 def test_an_empty_value_is_the_default_and_a_wrong_one_stops_the_start(clean):

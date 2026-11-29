@@ -76,6 +76,7 @@ def create_app(
     clock=None,
     chain: Chain | None = None,
     keys: Keys | None = None,
+    sleep=None,
 ) -> FastAPI:
     settings = settings or Settings()
     keys = keys_for(settings, keys or Keys.from_environment())
@@ -100,8 +101,9 @@ def create_app(
     # The pipeline keeps its time limits and counts its degradations with the service's own.
     pipeline.settings = settings
     pipeline.metrics = metrics
+    # `sleep` is the chain jobs' pause between two asks for a receipt (time.sleep by default).
     recorder = ChainRecorder(
-        chain or default_chain(settings, keys), store, keys, settings, clock, metrics
+        chain or default_chain(settings, keys), store, keys, settings, clock, metrics, sleep
     )
     service = Service(
         settings,

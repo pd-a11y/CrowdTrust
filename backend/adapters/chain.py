@@ -61,7 +61,14 @@ class Chain(Protocol):
     def sign_day(self, day: int, count: int, root: str, nonce: int, bump: int = 0) -> Signed: ...
     def broadcast(self, raw: str) -> None: ...
     def receipt(self, tx_hash: str) -> Receipt | None: ...
+    def head(self) -> int: ...
     def balance_wei(self) -> int: ...
+
+
+def confirmations(receipt: Receipt, head: int) -> int:
+    """How many blocks hold the transaction or follow it: the block that holds it is the first
+    (C.3: an entry is on_chain after two)."""
+    return head - receipt.block_number + 1
 
 
 class NoChain:
@@ -81,6 +88,9 @@ class NoChain:
 
     def receipt(self, tx_hash) -> Receipt | None:
         return None
+
+    def head(self) -> int:
+        raise ChainError("no chain configured")
 
     def balance_wei(self) -> int:
         raise ChainError("no chain configured")
@@ -103,8 +113,9 @@ def event_of(record: Record) -> dict:
 class FakeChain:
     """An in-memory chain for the tests.
 
-    Broadcast transactions wait in a mempool until `mine()`; a later transaction with the same
-    nonce replaces the earlier one, as on Ethereum. `mode` is ok, error (every call fails),
+    Broadcast transactions wait in a mempool until `mine()`, which makes one block, empty when the
+    mempool is; a later transaction with the same nonce replaces the earlier one, and a nonce
+    already mined is refused (NonceUsed), as on Ethereum. `mode` is ok, error (every call fails),
     offline (only the broadcast fails) or drop (a broadcast is accepted and the transaction
     never mined). The events of mined transactions are kept, decoded, for the verification
     tests.
@@ -148,7 +159,7 @@ class FakeChain:
             return
         payload = json.loads(raw)
         if payload["nonce"] in self.mined_nonces:
-            raise ChainError("nonce too low")
+            raise NonceUsed("nonce too low")
         self.mempool[payload["nonce"]] = ("0x" + hashlib.sha256(raw.encode()).hexdigest(), payload)
 
     def mine(self, at: int) -> None:
@@ -178,6 +189,11 @@ class FakeChain:
     def receipt(self, tx_hash: str) -> Receipt | None:
         self._fail()
         return self.mined.get(tx_hash)
+
+    def head(self) -> int:
+        """The latest block's number: the blocks mined so far."""
+        self._fail()
+        return self.blocks
 
     def balance_wei(self) -> int:
         return 10**18

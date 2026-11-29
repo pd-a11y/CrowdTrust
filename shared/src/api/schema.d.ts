@@ -429,12 +429,15 @@ export interface paths {
         put?: never;
         /**
          * Record first scores and fact-check changes on Sepolia
-         * @description Cloud Scheduler calls this about every 15 minutes (UC-10). It writes the pending first
-         *     scores and fact-check changes to Sepolia in batches of 100 records (FR-HS-6) and saves the
-         *     transaction hash on each history entry; a later run marks the entries on chain once the
-         *     transaction is mined. Entries from a failed transaction stay pending for the next run, a
-         *     transaction not mined within 30 minutes is replaced with the same nonce, and a batch already
-         *     sent is never sent again (system design 4.2.2). Checks and votes never wait for it (NFR-PF-6).
+         * @description Cloud Scheduler calls this about every 15 minutes (UC-10). Each run sends one transaction
+         *     (system design 4.2.3): a day's Merkle root not recorded yet, oldest first, if there is one;
+         *     otherwise up to 100 closed history entries waiting for the chain, oldest first, whatever
+         *     their cause (FR-HS-6). It waits up to three minutes for two confirmations and then marks the
+         *     entries on chain with the transaction hash and the block's time; a transaction still
+         *     waiting is settled first by the next run, of this job or the daily one. Entries from a
+         *     failed transaction stay pending for the next run, a transaction not mined within 30
+         *     minutes is replaced with the same nonce, and a transaction already sent is never sent
+         *     again (system design 4.2.2). Checks and votes never wait for it (NFR-PF-6).
          */
         post: operations["runChainBatch"];
         delete?: never;
@@ -453,12 +456,16 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Record the day's vote changes and the daily Merkle root on Sepolia
-         * @description Cloud Scheduler calls this once a day, at 00:10 Asia/Kuala_Lumpur (UC-10). It closes the
-         *     previous day's vote entries, writes one record per post for them, with the score and vote
-         *     counts at that time (FR-HS-6), and records the Merkle root of every entry closed so far
-         *     (FR-HS-7, system design 4.1.8). The day is a parameter, yesterday by default, and a run is
-         *     safe to repeat: the root of a day is determined by its entries.
+         * Close the day's vote changes and record the daily Merkle roots on Sepolia
+         * @description Cloud Scheduler calls this once a day, at 00:10 Asia/Kuala_Lumpur (UC-10). It anchors
+         *     every finished day not anchored yet, one day at a time in date order: it closes the day's
+         *     vote entries, one per post with the score and vote counts at that time, and computes the
+         *     Merkle root of every entry closed up to the end of that day (FR-HS-7, system design 4.1.8).
+         *     It then records the roots not recorded yet in date order, one transaction at a time, each
+         *     waited for before the next, so the `DayRecorded` events follow the dates. The vote entries
+         *     it closes go on chain with the next `chain/batch` run (FR-HS-6). The day is a parameter,
+         *     yesterday by default; a day later than yesterday has not ended and is not anchored. A run
+         *     is safe to repeat: a day's root is determined by its entries and is never computed again.
          */
         post: operations["runChainDaily"];
         delete?: never;
@@ -767,13 +774,13 @@ export interface components {
             /** @description SHA-256 of the canonical form. Null while the day's votes entry is still open. */
             entry_hash: components["schemas"]["Hex64"] | null;
             /**
-             * @description Whether the entry is recorded on Sepolia yet (FR-HS-8). First scores and fact-check changes go in about every 15 minutes; vote changes once a day.
+             * @description Whether the entry is recorded on Sepolia yet (FR-HS-8), `on_chain` once the transaction that holds it has two confirmations. Entries go in about every 15 minutes; vote changes once the day has ended.
              * @enum {string}
              */
             chain_status: "pending" | "on_chain";
             /**
              * Format: date-time
-             * @description When the transaction holding this entry was mined. Null while pending.
+             * @description The time of the block that holds the entry's transaction. Null while pending.
              */
             recorded_at: string | null;
             tx_hash: string | null;
@@ -922,7 +929,7 @@ export interface components {
             leaves_before: number;
             /** @description How many leaves the log holds after this day; the `entryCount` of the day's `DayRecorded` event. */
             entry_count: number;
-            /** @description The day's leaves in the log's order. A leaf is SHA-256(0x00 ‖ entry_hash). */
+            /** @description The day's leaves in the log's order, the closed entries whose day it is, by (post_key, seq). A leaf is SHA-256(0x00 ‖ entry_hash). */
             leaves: components["schemas"]["AuditLeaf"][];
             merkle_root: components["schemas"]["Hex64"];
             /** @enum {string} */
@@ -941,13 +948,13 @@ export interface components {
             started_at: string;
             /** Format: date-time */
             finished_at: string;
-            /** @description Posts rechecked, or history entries recorded on chain. */
+            /** @description Posts rechecked; for `chain_batch`, the history entries (or the one day's root) in the transaction sent this run; for `chain_daily`, the days whose root was sent this run. */
             processed: number;
-            /** @description Posts or entries left for the next run. */
+            /** @description Posts, entries or days' roots left for a later run. */
             failed: number;
-            /** @description Sepolia transactions sent in this run. Chain jobs only. */
+            /** @description Sepolia transactions broadcast in this run, replacements included. Chain jobs only. */
             tx_hashes?: string[];
-            /** @description The day's Merkle root. `chain_daily` only. */
+            /** @description The Merkle root of the day the run was given, null when that day has no anchor yet. `chain_daily` only. */
             merkle_root?: string | null;
         };
         Error: {
@@ -1565,7 +1572,7 @@ export interface operations {
     runChainDaily: {
         parameters: {
             query?: {
-                /** @description The Malaysian calendar day to close and anchor, `YYYY-MM-DD`. Default yesterday. */
+                /** @description The last Malaysian calendar day to close and anchor, `YYYY-MM-DD`. Default yesterday; never later than yesterday. */
                 day?: string;
             };
             header?: {

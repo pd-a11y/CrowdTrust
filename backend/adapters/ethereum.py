@@ -146,6 +146,10 @@ class EthereumChain:
 
         return self._guard(get)
 
+    def head(self) -> int:
+        """The latest block's number, from which a receipt's confirmations are counted."""
+        return self._guard(lambda: int(self.w3.eth.block_number))
+
     def balance_wei(self) -> int:
         signer = self._signer()
         return self._guard(lambda: self.w3.eth.get_balance(signer.address))

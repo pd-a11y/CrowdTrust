@@ -219,8 +219,9 @@ def test_the_script_run_reads_the_env_file_that_is_named(tmp_path):
 def test_no_real_address_is_in_the_repository():
     """The addresses are arguments: nothing under infra/ or in the env file names a mailbox."""
     address = re.compile(r"[A-Za-z0-9._%+-]+@(?!example\.com)[A-Za-z0-9-]+\.[A-Za-z.]+")
+    # Files only: running the tests leaves a folder of compiled files beside the scripts.
     paths = [*(ROOT / "infra").iterdir(), *(ROOT / "config").iterdir()]
-    for path in paths:
+    for path in (p for p in paths if p.is_file()):
         text = path.read_text(encoding="utf-8")
         found = [m for m in address.findall(text) if not m.endswith(".gserviceaccount.com")]
         assert found == [], path

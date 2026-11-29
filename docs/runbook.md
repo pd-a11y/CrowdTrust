@@ -7,7 +7,7 @@ System design 4.2.5: the seven things to know when the service is running. The d
 During user testing, alerts (table 4.10) go to the Extension and Backend Lead, second the Coordinator and Test Lead; a response within an hour between 09:00 and 23:00 Malaysian time (to be confirmed). Where to look:
 
 - Cloud Run → `crowdtrust-api` (the public service: the routes the clients call) and `crowdtrust-jobs` (the internal service: the three routes Cloud Scheduler calls) → Metrics (requests, latency, instances, 5xx) and Revisions (what runs, since when, from which commit).
-- Cloud Logging, `resource.type="cloud_run_revision"`: the service's lines are JSON. `jsonPayload.status>=500` for failures; `jsonPayload.event="external_failure"` for oEmbed, the fact-check API or the RPC provider; `jsonPayload.event="chain_balance_low"` for the wallet; the `RunSummary` the scheduled jobs log for the backlog of pending entries and of rechecks.
+- Cloud Logging, `resource.type="cloud_run_revision"`, in the log bucket `crowdtrust-logs` (asia-southeast1, kept 30 days), where the `_Default` sink writes (in Logs Explorer, refine the scope to that bucket's storage): the service's lines are JSON. `jsonPayload.status>=500` for failures; `jsonPayload.event="external_failure"` for oEmbed, the fact-check API or the RPC provider; `jsonPayload.event="chain_balance_low"` for the wallet; the `RunSummary` the scheduled jobs log for the backlog of pending entries and of rechecks.
 - Cloud Scheduler: the three jobs' last runs and failures.
 
 ## 2. Maintenance mode

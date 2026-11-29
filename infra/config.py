@@ -6,6 +6,10 @@
     python infra/config.py runtime-yaml public    # a revision's environment, for --env-vars-file:
     python infra/config.py runtime-yaml internal  #   the public service's, or the internal one's
 
+The file read is config/prod.env, or the one CROWDTRUST_ENV_FILE names when it is set: a copy for a
+throwaway project, where the decommissioning list is rehearsed (C.8, docs/decommissioning.md)
+without editing the production file.
+
 One image runs as two Cloud Run services (figure 4.2, C.2): the public one (CLOUD_RUN_SERVICE,
 SERVICE_ROLE=public) and the internal one (CLOUD_RUN_JOBS_SERVICE, SERVICE_ROLE=internal), each
 with its own service account and only the secrets it needs (4.1.7). The service accounts, the
@@ -20,6 +24,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROD_ENV = ROOT / "config" / "prod.env"
+# Names another env file in place of config/prod.env (infra/lib.sh reads the same variable).
+ENV_FILE_VARIABLE = "CROWDTRUST_ENV_FILE"
 
 # The four secrets of 4.1.7: the name in Secret Manager -> the variable the service reads.
 SECRETS = {
@@ -122,8 +128,16 @@ SERVICE_ACCOUNTS = {
 }
 
 
-def read(path: pathlib.Path = PROD_ENV) -> dict[str, str]:
-    """KEY=value lines; blank lines and # comments skipped; a value runs to the end of the line."""
+def env_file() -> pathlib.Path:
+    """The env file in use: the one CROWDTRUST_ENV_FILE names, or config/prod.env."""
+    named = os.environ.get(ENV_FILE_VARIABLE, "")
+    return pathlib.Path(named) if named else PROD_ENV
+
+
+def read(path: pathlib.Path | None = None) -> dict[str, str]:
+    """KEY=value lines; blank lines and # comments skipped; a value runs to the end of the line.
+    Without a path, the env file in use (env_file())."""
+    path = env_file() if path is None else path
     values: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -174,6 +188,9 @@ def names(values: dict[str, str]) -> dict[str, str]:
             "JOBS_SECRET_BINDINGS": bindings(JOBS_SECRETS),
             "WIF_POOL": "github",
             "WIF_PROVIDER": "crowdtrust",
+            # 4.1.7, C.2: the request logs, which hold client addresses, are kept in a bucket of
+            # the project's region for 30 days; the _Default sink writes to it.
+            "LOG_BUCKET": "crowdtrust-logs",
         }
     )
     return derived
@@ -204,8 +221,9 @@ def runtime_env(values: dict[str, str], role: str) -> dict[str, str]:
     return env
 
 
-def main(argv: list[str] | None = None, path: pathlib.Path = PROD_ENV) -> int:
+def main(argv: list[str] | None = None, path: pathlib.Path | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    path = env_file() if path is None else path
     command = args[0] if args else "check"
     values = read(path)
     # infra/lib.sh looks the number up when the file does not have it yet.
@@ -214,10 +232,10 @@ def main(argv: list[str] | None = None, path: pathlib.Path = PROD_ENV) -> int:
     )
     found = problems(values)
     if found:
-        sys.stderr.write("config/prod.env:\n  " + "\n  ".join(found) + "\n")
+        sys.stderr.write(f"{path.name}:\n  " + "\n  ".join(found) + "\n")
         return 1
     if command == "check":
-        sys.stdout.write("config/prod.env: every key known, no secret\n")
+        sys.stdout.write(f"{path.name}: every key known, no secret\n")
     elif command == "env":
         sys.stdout.write("".join(f"{key}={value}\n" for key, value in names(values).items()))
     elif command == "runtime-yaml" and len(args) == 2 and args[1] in ROLES:

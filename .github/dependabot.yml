@@ -1,0 +1,21 @@
+# System design 4.3 and appendix D (the supply chain): updates of the dependencies come as pull
+# requests, each checked by CI like any other change. Weekly, for the backend's Python packages,
+# each front-end package with a lock file, and the actions the workflows use.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /extension
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

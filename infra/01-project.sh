@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Once per project (system design 4.1.9): the APIs, the image repository with its cleanup policy,
-# the database with its backups, the bucket of the model weights, and the five service accounts
-# with their roles. Safe to run again: every step finds what exists.
+# the database with its backups, the bucket of the model weights, the bucket of the logs with the
+# _Default sink pointed at it (4.1.7, C.2), the five service accounts, the Data Access audit logs
+# of Firestore and Secret Manager (C.2), and the accounts' roles. Safe to run again: every step
+# finds what exists.
 #
 #   infra/01-project.sh
 #
 # Before it: the project was created in the Firebase console (so Hosting and Authentication are
 # on), billing is linked, config/prod.env names it, and `gcloud auth login` was done by an owner.
-# After it: infra/02-secrets.sh, infra/03-github.sh, infra/04-scheduler.sh.
+# After it: infra/02-secrets.sh, infra/03-github.sh, infra/04-scheduler.sh, infra/05-test-accounts.sh.
 
 source "$(dirname "$0")/lib.sh"
 
@@ -19,7 +21,8 @@ gcloud services enable \
   cloudresourcemanager.googleapis.com serviceusage.googleapis.com \
   logging.googleapis.com monitoring.googleapis.com storage.googleapis.com \
   firebase.googleapis.com firebaserules.googleapis.com firebasehosting.googleapis.com \
-  identitytoolkit.googleapis.com --quiet
+  identitytoolkit.googleapis.com containerscanning.googleapis.com --quiet
+# containerscanning: Artifact Analysis scans each image pushed; CD reads the result (4.3, D).
 
 say "Artifact Registry: $ARTIFACT_REPOSITORY in $GCP_REGION, keeping the five newest images (4.1.9)"
 if ! gcloud artifacts repositories describe "$ARTIFACT_REPOSITORY" --location "$GCP_REGION" >/dev/null 2>&1; then
@@ -46,12 +49,54 @@ if [ -n "${MODEL_BUCKET:-}" ]; then
   fi
 fi
 
+# 4.1.7, C.2: the request logs hold client addresses. The default bucket is in global and a bucket
+# cannot change location, so the _Default sink writes to a bucket of the project's region, kept 30
+# days (NFR-PR-2), not extended. Before any deployment: a sink changes only what is written after it.
+say "Cloud Logging: the bucket $LOG_BUCKET in $GCP_REGION, kept 30 days, and the _Default sink to it (4.1.7, C.2)"
+if gcloud logging buckets describe "$LOG_BUCKET" --location "$GCP_REGION" >/dev/null 2>&1; then
+  gcloud logging buckets update "$LOG_BUCKET" --location "$GCP_REGION" --retention-days 30 --quiet >/dev/null
+  echo "$LOG_BUCKET exists: retention 30 days"
+else
+  gcloud logging buckets create "$LOG_BUCKET" --location "$GCP_REGION" --retention-days 30 \
+    --description "CrowdTrust: every log the _Default sink routes, request logs included" --quiet >/dev/null
+  echo "$LOG_BUCKET created in $GCP_REGION, retention 30 days"
+fi
+# The filter is the _Default sink's own: everything but the audit logs that go to _Required.
+default_filter='NOT LOG_ID("cloudaudit.googleapis.com/activity")'
+default_filter+=' AND NOT LOG_ID("externalaudit.googleapis.com/activity")'
+default_filter+=' AND NOT LOG_ID("cloudaudit.googleapis.com/system_event")'
+default_filter+=' AND NOT LOG_ID("externalaudit.googleapis.com/system_event")'
+default_filter+=' AND NOT LOG_ID("cloudaudit.googleapis.com/access_transparency")'
+default_filter+=' AND NOT LOG_ID("externalaudit.googleapis.com/access_transparency")'
+gcloud logging sinks update _Default \
+  "logging.googleapis.com/projects/$GCP_PROJECT_ID/locations/$GCP_REGION/buckets/$LOG_BUCKET" \
+  --log-filter "$default_filter" --quiet >/dev/null
+echo "_Default -> $LOG_BUCKET"
+
 say "Service accounts (infra/config.py names them)"
 ensure_service_account crowdtrust-api "CrowdTrust API: the public Cloud Run service"
 ensure_service_account crowdtrust-jobs "CrowdTrust jobs: the internal Cloud Run service"
 ensure_service_account crowdtrust-scheduler "CrowdTrust scheduler: Cloud Scheduler's OIDC tokens"
 ensure_service_account crowdtrust-deploy "CrowdTrust CD: GitHub Actions on main"
 ensure_service_account crowdtrust-preview "CrowdTrust previews: GitHub Actions on pull requests"
+
+# C.2: administrative operations are run under a person's own account and kept in the audit log.
+# The policy is read, merged by infra/audit_logs.py and written back only when the merge changed it;
+# its etag makes the write fail if someone changed the policy in between (run the script again).
+# After the accounts are made, because the two services' accounts are the ones exempted.
+say "Data Access audit logs: Firestore (the two services exempted) and Secret Manager (C.2)"
+policy="$(mktemp)"
+merged="$(mktemp)"
+trap 'rm -f "$policy" "$merged"' EXIT
+gcloud projects get-iam-policy "$GCP_PROJECT_ID" --format json > "$policy"
+outcome="$("$PYTHON" "$INFRA_DIR/audit_logs.py" "$policy" "$merged" \
+  "serviceAccount:$RUN_SERVICE_ACCOUNT" "serviceAccount:$JOBS_SERVICE_ACCOUNT" | tr -d '\r')"
+if [ "$outcome" = changed ]; then
+  gcloud projects set-iam-policy "$GCP_PROJECT_ID" "$merged" --quiet >/dev/null
+  echo "Data Access audit logs on"
+else
+  echo "Data Access audit logs already on"
+fi
 
 say "The public service: Firestore, Firebase accounts (DELETE /me) and logs; its two secrets come with 02-secrets.sh"
 grant_project_role "serviceAccount:$RUN_SERVICE_ACCOUNT" roles/datastore.user
@@ -62,9 +107,11 @@ say "The internal service (C.2): Firestore and logs; its four secrets come with 
 grant_project_role "serviceAccount:$JOBS_SERVICE_ACCOUNT" roles/datastore.user
 grant_project_role "serviceAccount:$JOBS_SERVICE_ACCOUNT" roles/logging.logWriter
 
-say "CD: revisions, images, the database's rules, indexes and TTL, the website"
+say "CD: revisions, images and their scan results, the database's rules, indexes and TTL, the website"
 grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/run.admin
 grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/artifactregistry.writer
+# The image's scan result, read before any revision is deployed (4.3, appendix D).
+grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/containeranalysis.occurrences.viewer
 grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/datastore.indexAdmin
 grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/firebaserules.admin
 grant_project_role "serviceAccount:$DEPLOY_SERVICE_ACCOUNT" roles/firebasehosting.admin

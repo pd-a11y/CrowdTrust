@@ -94,21 +94,24 @@ const PRIVATE_ID = /\/status\/1845345678901234567$/;
 
 type Failure = { status: number; code: string; reason?: string };
 
+/** A text checked on its own: pasted, or the page text of a link X did not answer for. Its id is the text's. */
+function textResult(text: string, readVia: 'pasted' | 'page_text'): Result {
+  const base = f.pasted13();
+  return { ...base, post: { ...base.post, post_id: textPostId(text), read_via: readVia, text } };
+}
+
 /**
- * A link to a post the mock knows gives its sample; Sample D's other link, X not responding (04b); the private post's,
- * private (04c), with its page text discarded; any other post on X, its page text scored as pasted text when the extension
- * sent it, or deleted (04); any other link, unsupported_link (04d).
+ * A link to a post the mock knows gives its sample; the private post's, private (04c), with its page text discarded;
+ * any other link, unsupported_link (04d). X answers the mock for no other post: with the page text the extension
+ * sent, that text is checked as pasted text, and the answer is the text's, under the text's id, never the link's
+ * (system design 4.1.3, table 4.9). Without it, Sample D's other link is X not responding (04b) and any other post
+ * is deleted (04).
  */
 function lookup(req: CheckRequest, signedIn: boolean): Result | Failure {
-  if (req.text !== undefined) {
-    const id = textPostId(req.text);
-    const base = f.pasted13();
-    return { ...base, post: { ...base.post, post_id: id, text: req.text } };
-  }
+  if (req.text !== undefined) return textResult(req.text, 'pasted');
   const url = req.url ?? '';
   const match = /^https:\/\/(?:mobile\.)?(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/.exec(url);
   if (!match) return { status: 422, code: 'post_unreadable', reason: 'unsupported_link' };
-  if (UNAVAILABLE_ID.test(url)) return { status: 422, code: 'post_unreadable', reason: 'unavailable' };
   if (PRIVATE_ID.test(url)) return { status: 422, code: 'post_unreadable', reason: 'private' };
   const make = byId(signedIn)[`x:${match[1]}`];
   if (make) {
@@ -119,11 +122,8 @@ function lookup(req: CheckRequest, signedIn: boolean): Result | Failure {
     }
     return result;
   }
-  if (req.page_text) {
-    const base = f.pasted13();
-    return { ...base, post: { ...base.post, post_id: `x:${match[1]}`, source: 'x', read_via: 'page_text', url, text: req.page_text } };
-  }
-  return { status: 422, code: 'post_unreadable', reason: 'deleted' };
+  if (req.page_text) return textResult(req.page_text, 'page_text');
+  return { status: 422, code: 'post_unreadable', reason: UNAVAILABLE_ID.test(url) ? 'unavailable' : 'deleted' };
 }
 
 /** A post's result now: the sample in this scenario, or what an earlier check of it answered. */

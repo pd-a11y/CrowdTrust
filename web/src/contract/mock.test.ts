@@ -53,6 +53,19 @@ test('a link X didn’t answer for is a 422 with reason unavailable (04b, API v1
   await expect(anon().check({ url: f.urls.unavailable })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'unavailable' });
 });
 
+test('the page text of a link X didn’t answer for is checked under the text’s id, never the link’s (system design 4.1.3)', async () => {
+  const pageText = 'The harbour ferry will run every 15 minutes from Monday, the operator says.';
+  const { result } = await anon().check({ url: f.urls.unavailable, page_text: pageText });
+  expect(validate('Result', result)).toEqual([]);
+  expect(result.post).toMatchObject({ post_id: textPostId(pageText), source: 'text', read_via: 'page_text', url: null, author_handle: null, text: pageText });
+  // The link's own id has no result; the text's has, and pasting the same text finds it.
+  await expect(anon().getPost('x:1845567890123456789')).rejects.toMatchObject({ status: 404 });
+  expect((await anon().getPost(textPostId(pageText))).post.read_via).toBe('page_text');
+  const pasted = await anon().check({ text: pageText });
+  expect(pasted.fromCache).toBe(true);
+  expect(pasted.result.post.post_id).toBe(textPostId(pageText));
+});
+
 test('a private post’s link is a 422 with reason private, its page text discarded (04c)', async () => {
   await expect(anon().check({ url: f.urls.private, page_text: 'Only for my followers.' })).rejects.toMatchObject({ status: 422, code: 'post_unreadable', reason: 'private' });
 });

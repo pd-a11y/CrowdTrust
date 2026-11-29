@@ -4,7 +4,7 @@ share one place on the instance.
 Inference takes CPU, so the instance runs one at a time; that keeps the memory within its limit and
 the time of a prediction predictable (4.2.4). A prediction takes the place inside its worker thread
 and keeps it until the module returns, also after the wait for it gave up: a timeout limits the
-wait, not the work (line 821). The explanation takes the place too, but gives it up before each
+wait, not the work (4.2.4). The explanation takes the place too, but gives it up before each
 batch: every prediction that is waiting runs first, so a check waits at most one batch, never the
 whole explanation (B.12).
 

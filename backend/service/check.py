@@ -29,6 +29,7 @@ from .identity import Identity
 from .post_id import text_post_id, x_post_id
 from .posts import Posts, holds_result
 from .scoring import half_up, machine_points
+from .settlement import Settlement, fact_check_snapshot
 
 # A finished or failed check stays readable for this long (table 4.4), then the TTL policy removes
 # it.
@@ -65,6 +66,7 @@ class Checks(UseCase):
     def __init__(self, deps: Deps, posts: Posts):
         super().__init__(deps)
         self.posts = posts
+        self.settlement = Settlement(deps.pipeline.crowd)
         self._durations: list[float] = []
 
     # ------------------------------------------------------------------ POST /checks
@@ -220,8 +222,9 @@ class Checks(UseCase):
 
     def _close(self, check: CheckRecord, built: PostRecord) -> tuple[bool, PostRecord | None]:
         """The closing transaction of a check that ends with a result (4.2.2): the post, its
-        history entry and the check's end, at most three writes, only while the post still points
-        to this check. Returns whether it wrote, and the post as stored now (as written, when it
+        history entry, the check's end and, when a new verdict applies, the author's record (its
+        settlement, I7), at most four writes (4.1.4), only while the post still points to this
+        check. Returns whether it wrote, and the post as stored now (as written, when it
         wrote)."""
 
         def close(tx: Transaction) -> tuple[bool, PostRecord | None]:
@@ -232,8 +235,15 @@ class Checks(UseCase):
             record = copy.deepcopy(built)
             record.k_post = current.k_post or new_post_key()
             record.history_seq = current.history_seq
-            if record.machine is not None:
+            record.settled_fact_check = current.settled_fact_check
+            scored = record.machine is not None
+            # Every read before the first write: a new post has no votes, so a verdict's
+            # settlement reads the author's record only.
+            reads = self.settlement.read(tx, record) if scored else None
+            if scored:
                 self.posts.apply_score(tx, record, "first_check")
+            if reads is not None:
+                self.settlement.apply(tx, record, reads)
             tx.put_post(record)
             tx.put_check(replace(check, status="done"))
             return True, record
@@ -360,7 +370,7 @@ class Checks(UseCase):
         post_id = registered.post["post_id"]
         author = self._author(read.author_handle)
         self._in_time(deadline)
-        outcome = self.pipeline.run(read, author, request.override_gate, deadline)
+        outcome = self.pipeline.run(read, author, request.override_gate, deadline, now)
         gate = outcome.gate
         first_checked = registered.post.get("first_checked_at") or iso(now)
         post = {
@@ -407,23 +417,7 @@ class Checks(UseCase):
         ).date()
         # Not searched when the lookup failed: the post keeps its blended score and is searched
         # again tomorrow.
-        found, searched = outcome.fact_check, outcome.searched
-        record.fact_check = {
-            "found": False,
-            "applies": False,
-            "stance": None,
-            "claim_text": None,
-            "rating_text": None,
-            "mapped_score": None,
-            "publisher": None,
-            "review_url": None,
-            "review_date": None,
-            "next_recheck_at": iso(now + timedelta(days=1)),
-            "recheck_until": until.isoformat(),
-            "searched": searched,
-            "last_searched_at": iso(now) if searched else None,
-            **(found or {}),
-        }
+        record.fact_check = fact_check_snapshot(outcome.fact_check, until.isoformat(), now)
         return record
 
     def _author(self, handle: str | None) -> AuthorRecord | None:

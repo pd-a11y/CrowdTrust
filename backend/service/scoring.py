@@ -25,6 +25,14 @@ def half_up(x: float) -> int:
     return math.floor(Fraction(float(x)) + Fraction(1, 2))
 
 
+def verdict_applies(fact_check: dict | None) -> bool:
+    """Whether a post's fact-check snapshot holds a verdict that applies: a fact-check about this
+    claim whose rating is in the rating table (FR-FC-3). Its mapped score is then the Trust Index,
+    voting closes and the reputations are settled."""
+    fc = fact_check or {}
+    return bool(fc.get("applies")) and fc.get("mapped_score") is not None
+
+
 def thousandths(weight: float) -> int:
     """A vote's weight as the store keeps it, in whole thousandths (4.1.5): 0.2 is 200. Integers
     add up to the same total in any order, where floats may not (0.1 + 0.2 + 0.3)."""
@@ -78,9 +86,8 @@ class Scoring:
         Each of the two has its band (B.1).
         """
         blended = max(0, min(100, half_up(blend["trust_index"])))
-        fc = fact_check or {}
-        applies = bool(fc.get("applies")) and fc.get("mapped_score") is not None
-        trust = fc["mapped_score"] if applies else blended
+        applies = verdict_applies(fact_check)
+        trust = fact_check["mapped_score"] if applies else blended
         return {
             "trust_index": trust,
             "band": band(trust),

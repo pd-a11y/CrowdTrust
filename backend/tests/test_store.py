@@ -19,6 +19,7 @@ from backend.adapters.store import (
     POST_PARTS,
     REASON_FIELDS,
     REGISTRATION,
+    STORE_ONLY,
     CacheEntry,
     CheckRecord,
     DayAnchor,
@@ -409,7 +410,8 @@ def test_a_field_added_later_reads_with_its_default_and_one_always_written_is_no
 def test_the_objects_listed_for_a_post_are_the_ones_the_api_shows_and_the_score_writer_keeps():
     """POST_PARTS must list every field of the objects a result shows as they are stored, or a
     read would drop one: the contract's Post, Gate, Machine, FactCheck and Score, the author and a
-    reason; and the crowd's numbers as the score writer keeps them."""
+    reason; and the crowd's numbers as the score writer keeps them. The one exception is named:
+    the fact-check's claim_hash, which the store keeps and the API never returns (STORE_ONLY)."""
     shown = {
         "post": models.Post,
         "gate": models.Gate,
@@ -417,8 +419,11 @@ def test_the_objects_listed_for_a_post_are_the_ones_the_api_shows_and_the_score_
         "fact_check": models.FactCheck,
         "score": models.Score,
     }
+    assert STORE_ONLY == {"fact_check": {"claim_hash"}}
     for name, model in shown.items():
-        assert set(POST_PARTS[name]) == set(model.model_fields), name
+        kept = set(POST_PARTS[name]) - STORE_ONLY.get(name, set())
+        assert kept == set(model.model_fields), name
+        assert not STORE_ONLY.get(name, set()) & set(model.model_fields), name
     assert set(AUTHOR_FIELDS) == set(models.AuthorRecord.model_fields)
     assert set(REASON_FIELDS) == set(models.ReasonItem.model_fields)
     blend = {"weight_level": "low", "low_weight_reason": None, "weight": 0, "real_share": 50}
@@ -601,6 +606,23 @@ def test_votes_come_back_ordered_by_when_they_were_cast(store):
     store.put_vote(VoteRecord("x:1", "bob", "fake", 200, "2026-10-12T12:00:00Z"))
     assert [v.post_id for v in store.votes_of("alice")] == ["x:3", "x:2", "x:1"]
     assert [v.uid for v in store.votes_of_post("x:1")] == ["bob", "alice"]
+    # The same query inside a transaction, before its writes (4.2.2: the settlement's reads).
+    assert [v.uid for v in store.transaction(lambda tx: tx.votes_of_post("x:1"))] == [
+        "bob",
+        "alice",
+    ]
+
+
+def test_a_votes_result_and_a_posts_settled_verdict_round_trip(store):
+    """Table 4.3: votes.settled and posts.settled_fact_check, None until a verdict is settled."""
+    store.put_vote(VoteRecord("x:1", "alice", "fake", 500, "2026-10-13T12:00:00Z", settled="right"))
+    store.put_post(post("x:1", settled_fact_check="c" * 64))
+    assert store.get_vote("x:1", "alice").settled == "right"
+    assert store.get_post("x:1").settled_fact_check == "c" * 64
+    store.put_vote(VoteRecord("x:1", "bob", "real", 500, "2026-10-13T12:01:00Z"))
+    store.put_post(post("x:2"))
+    assert store.get_vote("x:1", "bob").settled is None
+    assert store.get_post("x:2").settled_fact_check is None
 
 
 def test_the_index_file_holds_the_composite_indexes_the_queries_use():

@@ -9,18 +9,22 @@ is also cut to what is left of the request's limit T (4.2.1), when the service p
 """
 
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
 
 from ..metrics import Metrics
 from ..settings import Settings
+from ..times import iso
 from .budget import Budgets, Deadline, StepFailed, StepTimeout
 from .crowd_module import CrowdModule
 from .inference import Inference
 from .interfaces import (
     FACTORS,
+    MAPPED_SCORES,
     AuthorRecord,
     CheckRequest,
     Crowd,
+    FactCheckResult,
     FactChecks,
     Gate,
     GateResult,
@@ -44,10 +48,68 @@ class Outcome:
     """What `run` found (figure 4.4: {gate, machine?, fact_check?})."""
 
     gate: GateResult
-    # None when the gate stopped the check.
+    # Both None when the gate stopped the check; otherwise the search's record is always there,
+    # with `searched` False when the lookup failed.
     machine: MachineResult | None = None
-    fact_check: dict | None = None
-    searched: bool = False
+    fact_check: FactCheckResult | None = None
+
+
+def nothing_found(last_searched_at: str | None, searched: bool = True) -> FactCheckResult:
+    """The record of a search that found nothing, or, with `searched` False, of one that failed
+    (table 4.9: "not searched"): nothing found, nothing applies, every other field null."""
+    return FactCheckResult(
+        found=False,
+        applies=False,
+        stance=None,
+        claim_hash=None,
+        claim_text=None,
+        rating_text=None,
+        mapped_score=None,
+        publisher=None,
+        review_url=None,
+        review_date=None,
+        searched=searched,
+        last_searched_at=last_searched_at,
+    )
+
+
+def not_searched() -> FactCheckResult:
+    """The record of a lookup that failed or ran over its limit."""
+    return nothing_found(None, searched=False)
+
+
+def check_fact_check(result: FactCheckResult) -> None:
+    """Raises ValueError when a module's result breaks the record's rules (B.10), so that it
+    counts as a failed lookup, as a broken machine result fails the check:
+
+    - a verdict that applies with a mapped score outside the rating table (10, 25, 50, 75, 90,
+      or None for a rating outside it), or one that applies though nothing was found;
+    - a result found without its claim's hash: the hash is what marks a settled verdict on the
+      post (I7), so without it a verdict could be settled twice;
+    - a review date that is not a YYYY-MM-DD date: the settlement counts the votes cast before
+      the day it names.
+    """
+    if not isinstance(result, FactCheckResult):
+        raise ValueError(f"a lookup returned {type(result).__name__}, not a FactCheckResult")
+    if result.applies and not result.found:
+        raise ValueError("a fact-check that applies must have been found")
+    if result.applies and result.mapped_score not in (*MAPPED_SCORES, None):
+        raise ValueError(f"a mapped score of {result.mapped_score} is not in the rating table")
+    if result.found and not result.claim_hash:
+        raise ValueError("a fact-check found without its claim's hash")
+    if result.review_date is not None and not _is_day(result.review_date):
+        raise ValueError(f"the review date {result.review_date!r} is not YYYY-MM-DD")
+
+
+def _is_day(value: object) -> bool:
+    """Whether `value` is a date written YYYY-MM-DD, and nothing more."""
+    if not isinstance(value, str) or len(value) != len("YYYY-MM-DD"):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
 
 
 class ScoreUnavailable(Exception):
@@ -129,10 +191,12 @@ class Pipeline:
         author: AuthorRecord | None,
         override_gate: bool,
         deadline: Deadline | None = None,
+        now: datetime | None = None,
     ) -> Outcome:
         """The gate, then the lookup and the machine score. Raises GateUnavailable when the gate
         does not answer, ScoreUnavailable when the machine score does not arrive, and
-        DeadlinePassed when T passed during a step.
+        DeadlinePassed when T passed during a step. `now` is the service's clock: the time of the
+        search, kept as `last_searched_at`.
         """
         if deadline is not None and deadline.passed():
             raise DeadlinePassed()
@@ -146,7 +210,7 @@ class Pipeline:
         # The lookup and the model run side by side, so step 5 takes the longer of the two
         # (4.2.4): one limit of N seconds, taken once before both start.
         both = Deadline(_capped(self.settings.external_timeout_s, deadline))
-        facts_future = self.budgets.submit(lambda: self.fact_checks.lookup(post))
+        facts_future = self.budgets.submit(lambda: self._fact_check(post))
         machine_future = self.budgets.submit(lambda: self._machine(post, author))
         try:
             machine = self.budgets.wait("machine", machine_future, both.left())
@@ -159,33 +223,49 @@ class Pipeline:
 
         try:
             found = self.budgets.wait("fact_checks", facts_future, both.left())
-            searched = True
+            fact_check = self._searched(found, now)
         except (StepTimeout, StepFailed) as error:
             _missed(error, deadline)
             # Only the fact-check evidence is lost: the post keeps its blended score and is searched
             # again tomorrow.
-            found, searched = None, False
-            self.metrics.event(
-                "external_failure", dependency="fact_check_tools", kind=failure_kind(error)
-            )
+            self._lookup_failed(error)
             self.metrics.event("degraded_check", kind="searched_false")
-        return Outcome(gate, machine, found, searched)
+            fact_check = not_searched()
+        return Outcome(gate, machine, fact_check)
 
-    def lookup(self, post: ReadPost) -> dict | None:
-        """A recheck's search (UC-09) under its budget. A miss is counted, then raised again as
-        StepTimeout or StepFailed.
-        """
+    def lookup(self, post: ReadPost, now: datetime | None = None) -> FactCheckResult:
+        """A recheck's search (UC-09) under its budget: always a record, with `searched` False
+        when the lookup failed, ran over its limit or broke the record's rules (each counted)."""
         try:
-            return self.budgets.run(
-                "fact_checks",
-                lambda: self.fact_checks.lookup(post),
-                self.settings.external_timeout_s,
+            found = self.budgets.run(
+                "fact_checks", lambda: self._fact_check(post), self.settings.external_timeout_s
             )
         except (StepTimeout, StepFailed) as error:
-            self.metrics.event(
-                "external_failure", dependency="fact_check_tools", kind=failure_kind(error)
-            )
-            raise
+            self._lookup_failed(error)
+            return not_searched()
+        return self._searched(found, now)
+
+    def _fact_check(self, post: ReadPost) -> FactCheckResult | None:
+        """Step 5a: the module's lookup, held to the record's rules (check_fact_check) inside the
+        worker, so that a broken result fails as an error of the lookup does."""
+        found = self.fact_checks.lookup(post)
+        if found is not None:
+            check_fact_check(found)
+        return found
+
+    @staticmethod
+    def _searched(found: FactCheckResult | None, now: datetime | None) -> FactCheckResult:
+        """The record of a search that answered: the module's result, or nothing found, with the
+        time of the search from the service's clock."""
+        searched_at = iso(now or datetime.now(UTC))
+        if found is None:
+            return nothing_found(searched_at)
+        return replace(found, searched=True, last_searched_at=searched_at)
+
+    def _lookup_failed(self, error: Exception) -> None:
+        self.metrics.event(
+            "external_failure", dependency="fact_check_tools", kind=failure_kind(error)
+        )
 
     def explain(self, text: str) -> WordExplanation | None:
         """The words of `text` that moved its content score most (B.6), under the end-to-end limit

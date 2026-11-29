@@ -5,6 +5,7 @@ that every change of a score goes through."""
 from datetime import datetime, timedelta
 
 from ..adapters.store import (
+    STORE_ONLY,
     FeedbackRecord,
     HistoryEntry,
     PostRecord,
@@ -30,6 +31,15 @@ def holds_result(record: PostRecord | None) -> bool:
     return record is not None and record.gate is not None
 
 
+def as_returned(name: str, part: dict | None) -> dict | None:
+    """An object of a post's document as the API returns it: without the fields only the store
+    keeps (STORE_ONLY), such as the fact-check's claim_hash."""
+    if part is None:
+        return None
+    hidden = STORE_ONLY.get(name, set())
+    return {key: value for key, value in part.items() if key not in hidden}
+
+
 class Posts(UseCase):
     def result(self, record: PostRecord, identity: Identity | None, own: VoteRecord | None) -> dict:
         result = {
@@ -38,7 +48,7 @@ class Posts(UseCase):
             "score": record.score,
             "reasons": None,
             "machine": record.machine,
-            "fact_check": record.fact_check,
+            "fact_check": as_returned("fact_check", record.fact_check),
             "crowd": None,
         }
         if record.score is None:
@@ -227,16 +237,25 @@ class Posts(UseCase):
         else:
             due = datetime.fromisoformat(fc["next_recheck_at"].replace("Z", "+00:00"))
             record.recheck_due = day_of(due)
-        if before == trust and cause != "first_check":
-            return
-        key = self.recorder.post_key(record.post["post_id"], record.k_post)
         is_open = last is not None and last.entry_hash is None
         if cause == "votes" and is_open and last.cause == "votes" and last.day == today:
-            # The day's votes accumulate on one open entry (FR-HS-2).
+            # The day's votes accumulate on one open entry (FR-HS-2), also when the rounded index
+            # stays where it was: table 4.7, its time is the day's last vote and its totals are
+            # the totals at that time.
             last.after, last.at, last.machine = trust, iso(now), m
             last.real_votes, last.fake_votes = record.real_votes, record.fake_votes
             tx.put_entry(last)
             return
+        if before == trust and cause != "first_check":
+            if is_open and applies:
+                # A verdict that applies closes the open votes entry in its own transaction even
+                # when the index stays where it was (4.1.4, 4.1.8: voting closes with it); no
+                # entry is added. A recheck that found no verdict leaves the entry open: the
+                # day's later votes still land on it.
+                key = self.recorder.post_key(record.post["post_id"], record.k_post)
+                tx.put_entry(self.recorder.close(last, key))
+            return
+        key = self.recorder.post_key(record.post["post_id"], record.k_post)
         if is_open:
             # Superseded: the open votes entry closes now, with its hash, and never changes again.
             tx.put_entry(self.recorder.close(last, key))

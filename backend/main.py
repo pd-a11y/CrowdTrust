@@ -25,7 +25,9 @@ def default_store(settings: Settings) -> Store:
     if settings.store == "firestore":
         from .adapters.firestore_store import FirestoreStore
 
-        return FirestoreStore(project=settings.google_cloud_project or None)
+        return FirestoreStore(
+            project=settings.google_cloud_project or None, timeout_s=settings.store_timeout_s
+        )
     return MemoryStore()
 
 

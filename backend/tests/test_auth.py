@@ -1,6 +1,28 @@
 import pytest
+from fastapi.testclient import TestClient
 
-from backend.api.verifier import FirebaseVerifier, InvalidToken, participant_of
+from backend.api.verifier import (
+    FirebaseVerifier,
+    InvalidToken,
+    VerifierUnavailable,
+    participant_of,
+)
+from backend.main import create_app
+from backend.pipeline.pipeline import Pipeline
+from backend.settings import Settings
+
+from .conftest import (
+    USERS,
+    FakeScheduler,
+    FakeVerifier,
+    ReadingStub,
+    agree,
+    auth,
+    count_documents,
+    make_store,
+    schema_errors,
+    still_clock,
+)
 
 
 def test_firebase_rejects_a_malformed_token_without_a_key_file():
@@ -46,3 +68,113 @@ def test_deleting_an_identity_that_no_longer_exists_counts_as_deleted():
     verifier._firebase = lambda: (Auth(ConnectionError("unreachable")), None)
     with pytest.raises(ConnectionError):
         verifier.delete_user("alice")
+
+
+def test_firebase_keys_that_cannot_be_fetched_are_not_an_invalid_token():
+    """Table 4.9: Firebase Admin raises CertificateFetchError when Google's public keys cannot be
+    fetched; that is the identity provider being away, not a wrong token."""
+    from firebase_admin import auth
+
+    class Auth:
+        CertificateFetchError = auth.CertificateFetchError
+
+        def __init__(self, error):
+            self.error = error
+
+        def verify_id_token(self, token, app=None):
+            raise self.error
+
+    verifier = FirebaseVerifier("crowdtrust-test")
+    unreachable = auth.CertificateFetchError("keys unreachable", cause=None)
+    verifier._firebase = lambda: (Auth(unreachable), None)
+    with pytest.raises(VerifierUnavailable):
+        verifier.verify("a sample value")
+    expired = auth.ExpiredIdTokenError("Token expired", cause=None)
+    verifier._firebase = lambda: (Auth(expired), None)
+    with pytest.raises(InvalidToken):
+        verifier.verify("a sample value")
+
+
+# ---- through the API: a verifier whose keys cannot be fetched (table 4.9)
+
+
+class KeysAway(FakeVerifier):
+    """The conftest users' tokens are good, but while `away` no token can be verified; a token
+    that is not a user's is wrong either way."""
+
+    def __init__(self):
+        super().__init__()
+        self.away = False
+
+    def verify(self, token):
+        if token not in USERS:
+            raise InvalidToken(token)
+        if self.away:
+            raise VerifierUnavailable("the keys cannot be fetched")
+        return USERS[token]
+
+
+@pytest.fixture
+def away():
+    verifier = KeysAway()
+    app = create_app(
+        Settings(firebase_project_id="test"),
+        verifier,
+        store=make_store(),
+        pipeline=Pipeline(reader=ReadingStub()),
+        scheduler=FakeScheduler(),
+        clock=still_clock(),
+    )
+    return agree(TestClient(app)), verifier
+
+
+BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
+
+
+def test_a_vote_while_the_keys_cannot_be_fetched_is_503_and_writes_nothing(away):
+    client, verifier = away
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    verifier.away = True
+    response = client.post(
+        f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice")
+    )
+    assert response.status_code == 503, response.text
+    assert response.json()["code"] == "service_unavailable"
+    assert response.json()["retry_after"] >= 1 and "Retry-After" in response.headers
+    assert schema_errors("Error", response.json()) == []
+    store = client.app.state.service.store
+    assert count_documents(store, "votes") == 0
+    assert store.get_post(post_id).real_votes == 0
+    metrics = client.app.state.service.metrics.snapshot()
+    assert metrics["external_failure:keys"] == 1
+    verifier.away = False
+    response = client.post(
+        f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice")
+    )
+    assert response.status_code == 200
+
+
+def test_a_post_read_while_the_keys_cannot_be_fetched_is_the_signed_out_answer(away):
+    client, verifier = away
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    verifier.away = True
+    response = client.get(f"/posts/{post_id}", headers=auth("tok-alice"))
+    assert response.status_code == 200, response.text
+    crowd = response.json()["crowd"]
+    assert crowd["user_vote"] is None and crowd["real_votes"] is None
+    assert crowd["cannot_vote_reason"] == "signed_out"
+    assert client.app.state.service.metrics.snapshot()["external_failure:keys"] == 1
+
+
+def test_a_wrong_token_is_still_401_while_the_keys_cannot_be_fetched(away):
+    client, verifier = away
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    for down in (False, True):
+        verifier.away = down
+        vote = client.post(
+            f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-nobody")
+        )
+        read = client.get(f"/posts/{post_id}", headers=auth("tok-nobody"))
+        assert (vote.status_code, read.status_code) == (401, 401), down
+        assert vote.json()["code"] == read.json()["code"] == "unauthorized"

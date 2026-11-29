@@ -87,8 +87,8 @@ def checked(client, text=None):
 
 
 def test_entries_close_as_they_are_written_and_chain_their_hashes():
-    facts = FakeFactChecks("error")
-    client = make(facts=facts)
+    facts, clock = FakeFactChecks("error"), Clock()
+    client = make(facts=facts, clock=clock)
     post_id = checked(client)
     body, [first] = history(client, post_id)
     assert len(body["post_key"]) == 64 and int(body["post_key"], 16) >= 0
@@ -105,7 +105,9 @@ def test_entries_close_as_they_are_written_and_chain_their_hashes():
     assert votes["prev_hash"] == first["entry_hash"]
 
     # A verdict supersedes the open entry: it closes, and the verdict's entry continues the chain.
+    # The failed lookup is tried again the next day (table 4.9).
     facts.mode, facts.found = "ok", FOUND_FALSE
+    clock.advance(days=1)
     assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 1
     body, [first, votes, verdict] = history(client, post_id)
     assert votes["entry_hash"] is not None and verdict["prev_hash"] == votes["entry_hash"]

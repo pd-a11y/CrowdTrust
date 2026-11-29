@@ -1,0 +1,162 @@
+"""Table 4.9: one Firestore operation has five seconds. Without Firestore: a stand-in for the client
+library's objects records the `timeout` (and the retry) each call of FirestoreStore was given."""
+
+import pytest
+
+from backend.adapters.firestore_store import FirestoreStore, _Access
+from backend.adapters.store import VoteRecord
+from backend.settings import Settings
+
+from .test_store import entry, post
+
+
+class Snapshot:
+    exists = False
+
+    def to_dict(self):
+        return {}
+
+
+class Ref:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def get(self, **kwargs):
+        self.calls.append(("get", kwargs))
+        return Snapshot()
+
+    def set(self, data, **kwargs):
+        self.calls.append(("set", kwargs))
+
+    def create(self, data, **kwargs):
+        self.calls.append(("create", kwargs))
+
+    def delete(self, **kwargs):
+        self.calls.append(("delete", kwargs))
+
+
+class Collection:
+    """A collection and the query built on it: where, order_by and limit return the query."""
+
+    def __init__(self, calls):
+        self.calls = calls
+
+    def document(self, key):
+        return Ref(self.calls)
+
+    def where(self, **kwargs):
+        return self
+
+    def order_by(self, *args, **kwargs):
+        return self
+
+    def limit(self, n):
+        return self
+
+    def stream(self, **kwargs):
+        self.calls.append(("stream", kwargs))
+        return iter(())
+
+
+class Client:
+    def __init__(self):
+        self.calls = []
+
+    def collection(self, name):
+        return Collection(self.calls)
+
+
+class Transaction:
+    """A transaction keeps its writes until the commit: no call of their own, so no timeout."""
+
+    def __init__(self, calls):
+        self.calls = calls
+
+    def set(self, ref, data):
+        self.calls.append(("tx.set", {}))
+
+    def create(self, ref, data):
+        self.calls.append(("tx.create", {}))
+
+    def delete(self, ref):
+        self.calls.append(("tx.delete", {}))
+
+
+LIMIT = Settings().store_timeout_s
+
+
+def store():
+    return FirestoreStore(client=Client(), timeout_s=LIMIT)
+
+
+def bounded(kwargs):
+    """The call was given the limit as its timeout, and a retry that ends at the same moment."""
+    return kwargs["timeout"] == LIMIT and kwargs["retry"].timeout == LIMIT
+
+
+def test_the_limit_is_five_seconds():
+    assert LIMIT == 5.0
+
+
+def vote():
+    return VoteRecord("x:1", "alice", "real", 200, "2026-10-12T08:30:00Z")
+
+
+@pytest.mark.parametrize(
+    "kind, call",
+    [
+        ("get", lambda s: s.get_post("x:1")),
+        ("set", lambda s: s.put_post(post("x:1"))),
+        ("set", lambda s: s.put_vote(vote())),
+        ("create", lambda s: s.append_history(entry("x:1", 1))),
+        ("delete", lambda s: s.delete_vote("x:1", "alice")),
+        ("delete", lambda s: s.delete_registration("check__x:1")),
+        ("stream", lambda s: s.votes_of_post("x:1")),
+        ("stream", lambda s: s.posts_needing_votes(20)),
+        ("stream", lambda s: s.posts_due_for_recheck("2026-10-12", 200)),
+        ("stream", lambda s: s.pending_history(["first_check"])),
+    ],
+)
+def test_each_call_outside_a_transaction_has_the_limit(kind, call):
+    s = store()
+    call(s)
+    assert s.db.calls, "no call reached the client"
+    for made, kwargs in s.db.calls:
+        assert made == kind
+        assert bounded(kwargs), kwargs
+
+
+def test_a_read_in_a_transaction_has_the_limit_and_its_writes_wait_for_the_commit():
+    s = store()
+    tx = Transaction(s.db.calls)
+    access = _Access(s, tx)
+    access.get_post("x:1")
+    access.put_post(post("x:1"))
+    access.append_history(entry("x:1", 1))
+    access.delete_vote("x:1", "alice")
+    (read, kwargs), *writes = s.db.calls
+    assert read == "get" and kwargs["transaction"] is tx and bounded(kwargs)
+    assert [made for made, _ in writes] == ["tx.set", "tx.create", "tx.delete"]
+
+
+def test_without_a_limit_the_library_keeps_its_defaults():
+    s = FirestoreStore(client=Client())
+    s.get_post("x:1")
+    s.put_post(post("x:1"))
+    s.votes_of_post("x:1")
+    assert [kwargs for _, kwargs in s.db.calls] == [{}, {}, {}]
+
+
+def test_the_deployment_builds_the_store_with_the_settings_limit(monkeypatch):
+    import backend.adapters.firestore_store as module
+    from backend.main import default_store
+
+    made = {}
+
+    class Recording(FirestoreStore):
+        def __init__(self, **kwargs):
+            made.update(kwargs)
+
+    monkeypatch.setattr(module, "FirestoreStore", Recording)
+    default_store(Settings(store="firestore", google_cloud_project="demo"))
+    assert made == {"project": "demo", "timeout_s": 5.0}

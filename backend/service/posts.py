@@ -209,16 +209,20 @@ class Posts(UseCase):
         }
         record.crowd = Scoring.crowd(mix, m, blended, record.real_votes, record.fake_votes)
         record.voting_open = not applies
-        record.needs_votes = not applies and band(trust) == "uncertain"
+        # 4.1.3: pasted text, and a page text checked as one, may hold a third party's personal
+        # data, so only a post read from X is ever listed as needing votes.
+        read_from_x = record.post["source"] == "x"
+        record.needs_votes = read_from_x and not applies and band(trust) == "uncertain"
         record.has_votes = record.real_votes + record.fake_votes > 0
         today = day_of(now)
         record.recheck_active = (
             bool(fc) and not applies and (fc.get("recheck_until") or "") >= today
         )
-        # Not searched (the lookup failed): due at the next run; else on the day of next_recheck_at.
+        # Due on the day of next_recheck_at, the next day, whether the lookup found nothing or
+        # failed (table 4.9: a failed lookup is tried again the next day, not at the next run).
         if not record.recheck_active:
             record.recheck_due = None
-        elif not fc.get("searched") or not fc.get("next_recheck_at"):
+        elif not fc.get("next_recheck_at"):
             record.recheck_due = today
         else:
             due = datetime.fromisoformat(fc["next_recheck_at"].replace("Z", "+00:00"))

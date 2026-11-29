@@ -104,9 +104,17 @@ class _Access:
         self._store = store
         self._tx = transaction
 
+    # A write in a transaction is only kept by the transaction until its commit, which is one
+    # call with no time limit of ours (see FirestoreStore); a read or a direct write is a call of
+    # its own, bounded by the store's limit.
+
     def _get(self, collection: str, key: str) -> dict | None:
         ref = self._store._col(collection).document(key)
-        snapshot = ref.get(transaction=self._tx) if self._tx is not None else ref.get()
+        bound = self._store._bound()
+        if self._tx is not None:
+            snapshot = ref.get(transaction=self._tx, **bound)
+        else:
+            snapshot = ref.get(**bound)
         return _from_doc(snapshot.to_dict()) if snapshot.exists else None
 
     def _set(self, collection: str, key: str, data: dict) -> None:
@@ -114,14 +122,14 @@ class _Access:
         if self._tx is not None:
             self._tx.set(ref, _to_doc(data))
         else:
-            ref.set(_to_doc(data))
+            ref.set(_to_doc(data), **self._store._bound())
 
     def _delete(self, collection: str, key: str) -> None:
         ref = self._store._col(collection).document(key)
         if self._tx is not None:
             self._tx.delete(ref)
         else:
-            ref.delete()
+            ref.delete(**self._store._bound())
 
     def get_post(self, post_id):
         data = self._get("posts", post_id)
@@ -166,7 +174,7 @@ class _Access:
         if self._tx is not None:
             self._tx.create(ref, _to_doc(asdict(entry)))
         else:
-            ref.create(_to_doc(asdict(entry)))
+            ref.create(_to_doc(asdict(entry)), **self._store._bound())
 
     def get_entry(self, post_id, seq):
         data = self._get("history", history_key(post_id, seq))
@@ -232,16 +240,53 @@ class _Access:
 
 
 class FirestoreStore:
-    def __init__(self, client=None, project: str | None = None, prefix: str = ""):
+    """`timeout_s` is table 4.9's limit on one Firestore operation (5 s, Settings.store_timeout_s):
+    a document's get, set, create and delete and a query's stream are each given it as their
+    `timeout`, with a retry of the transient errors that starts no new attempt after the same
+    seconds. An operation that does not answer therefore ends at the limit. (The library gives an
+    attempt that starts in the limit's last second the whole limit again, so one that first fails
+    fast and then hangs can take up to twice the limit.) Without a limit, the client library
+    allows a call 60 s and retries it for up to 60 s more. A transaction's begin, commit and
+    rollback take no timeout in this library (Transaction._begin, _commit, _rollback pass none),
+    so they keep its defaults; the transaction's reads are bounded."""
+
+    def __init__(
+        self,
+        client=None,
+        project: str | None = None,
+        prefix: str = "",
+        timeout_s: float | None = None,
+    ):
         from google.cloud import firestore
 
         self._firestore = firestore
         self.db = client or firestore.Client(project=project or None)
         self.prefix = prefix
+        self.timeout_s = timeout_s
         self._plain = _Access(self, None)
 
     def _col(self, name: str):
         return self.db.collection(f"{self.prefix}{name}")
+
+    def _bound(self) -> dict:
+        """The keyword arguments that hold one call to `timeout_s`, or none without a limit.
+
+        A float timeout alone limits only one attempt's wait: the method's default retry would
+        start again for up to 60 s. The retry here takes the transient errors the library's own
+        retries take and starts no new attempt once the same seconds have passed; then RetryError,
+        or DeadlineExceeded, becomes StoreUnavailable in `_guard`."""
+        if self.timeout_s is None:
+            return {}
+        from google.api_core import retry
+
+        bounded = retry.Retry(
+            predicate=retry.if_transient_error,
+            initial=0.1,
+            maximum=1.0,
+            multiplier=1.3,
+            timeout=self.timeout_s,
+        )
+        return {"retry": bounded, "timeout": self.timeout_s}
 
     def _guard(self, fn: Callable[..., T], *args) -> T:
         from google.api_core import exceptions as gexc
@@ -380,7 +425,7 @@ class FirestoreStore:
         return FieldFilter(name, op, value)
 
     def _stream(self, query):
-        return self._guard(lambda: list(query.stream()))
+        return self._guard(lambda: list(query.stream(**self._bound())))
 
     def _records(self, cls: type[T], query) -> list[T]:
         return [record_from(cls, _from_doc(d.to_dict())) for d in self._stream(query)]

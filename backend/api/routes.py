@@ -45,7 +45,7 @@ def create_api(
 ) -> FastAPI:
     """The verifier is needed only with the public routes, the scheduler's only with the internal
     ones."""
-    app = FastAPI(title="CrowdTrust API", version="1.5.0")
+    app = FastAPI(title="CrowdTrust API", version="1.7.0")
     app.state.service = service
 
     # A middleware added later runs outside the ones added before it: the log line is outermost,

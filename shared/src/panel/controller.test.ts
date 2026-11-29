@@ -266,8 +266,8 @@ test('details this version doesn’t know are left out: a weight level, a cause 
   expect(voters.querySelector('.ct-reason__name')?.textContent).toBe('Voters');
   expect(voters.querySelector('.ct-reason__later')?.textContent).toBe('Shown after you vote');
 
-  const corrected = { ...f.history.b14, entries: [{ ...f.history.b14.entries[0]!, cause: 'correction' as const }, ...f.history.b14.entries.slice(1)] };
-  const { panel: p2, root: r2 } = setup(async () => f.b14(), { host: { api: { check: async () => ({ result: f.b14(), fromCache: false }), getHistory: async () => corrected } as unknown as Api } });
+  const reviewed = { ...f.history.b14, entries: [{ ...f.history.b14.entries[0]!, cause: 'reviewed' as never }, ...f.history.b14.entries.slice(1)] };
+  const { panel: p2, root: r2 } = setup(async () => f.b14(), { host: { api: { check: async () => ({ result: f.b14(), fromCache: false }), getHistory: async () => reviewed } as unknown as Api } });
   p2.checkText(f.urls.b);
   await settle();
   r2.querySelector<HTMLAnchorElement>('.ct-links a:last-child')!.click();
@@ -307,6 +307,66 @@ test('daily rechecks ended: only the status line changes, and voting stays open 
   await settle();
   expect(text(root, '.ct-act .ct-status')).toBe('No fact-check found. Daily rechecks ended on 12 Nov 2026.');
   expect(root.querySelector('.ct-vote')).not.toBeNull();
+});
+
+const statusLines = (root: Element) => Array.from(root.querySelectorAll('.ct-act .ct-status'), (line) => line.textContent);
+
+test('the day of a correction: no vote buttons, and the line says when voting reopens (system design 4.2.5)', async () => {
+  const { panel, root } = setup(async () => f.b14Corrected());
+  panel.checkText(f.urls.b);
+  await settle();
+  expect(text(root, '#verdict-title')).toBe('Trust Index 51 out of 100: Uncertain');
+  expect(root.querySelector('.ct-vote')).toBeNull();
+  expect(statusLines(root)).toEqual(['Fact-check removed. Voting reopens on 15 Oct 2026.']);
+  expect(text(root, '.ct-act .ct-status__key')).toBe('Fact-check removed.');
+  expect(text(root, '.ct-act .ct-nowrap')).toBe('15 Oct 2026.');
+});
+
+test('a reader who voted before the correction keeps the line about the vote', async () => {
+  const paused = f.b14Corrected(true);
+  const crowd = { ...f.b13Voted().crowd, cannot_vote_reason: 'voting_paused' as const, voting_reopens_on: '2026-10-15' };
+  const { panel, root } = setup(async () => ({ ...paused, crowd }));
+  panel.checkText(f.urls.b);
+  await settle();
+  expect(root.querySelector('.ct-vote')).toBeNull();
+  expect(statusLines(root)).toEqual(['You voted Real.', 'Fact-check removed. Voting reopens on 15 Oct 2026.']);
+});
+
+test('a pause without its day still offers no vote', async () => {
+  const paused = f.b14Corrected();
+  const { panel, root } = setup(async () => ({ ...paused, crowd: { ...paused.crowd!, voting_reopens_on: null } }));
+  panel.checkText(f.urls.b);
+  await settle();
+  expect(root.querySelector('.ct-vote')).toBeNull();
+  expect(statusLines(root)).toEqual(['Fact-check removed. Voting is paused for now.']);
+});
+
+test('after a correction the change line and the history name it', async () => {
+  const seen = new Map<string, number>([[f.ids.b, 10]]);
+  const store: LastSeen = { get: async (id) => seen.get(id) ?? null, set: async (id, s) => void seen.set(id, s) };
+  const api = { check: async () => ({ result: f.b14Corrected(), fromCache: false }), getHistory: async () => f.history.b14Corrected } as unknown as Api;
+  const { panel, root } = setup(async () => f.b14Corrected(), { lastSeen: store, host: { api } });
+  panel.checkText(f.urls.b);
+  await settle();
+  await settle();
+  expect(text(root, '.ct-verdict__change')).toBe('Changed from 10 on 14 Oct 2026: fact-check removed.');
+  root.querySelector<HTMLAnchorElement>('.ct-links a:last-child')!.click();
+  await settle();
+  expect(Array.from(root.querySelectorAll('.ct-history__cause'), (c) => c.textContent)).toEqual(['Fact-check removed', 'Fact-check published', 'Voters', 'First checked']);
+});
+
+test.each([
+  ['signed_out', true],
+  ['email_not_verified', true],
+  ['account_on_hold', false],
+])('a reader who can’t vote because of %s is offered the vote buttons: %s', async (reason, offered) => {
+  const b = f.b13(true);
+  const { panel, root } = setup(async () => ({ ...b, crowd: { ...b.crowd!, can_vote: false, cannot_vote_reason: reason as never } }));
+  panel.checkText(f.urls.b);
+  await settle();
+  expect(root.querySelector('.ct-vote') !== null).toBe(offered);
+  // The line above the buttons stays, whatever the reason.
+  expect(statusLines(root)).toEqual(['No fact-check yet. Rechecked daily.']);
 });
 
 test('a score that changed since last view says so (13)', async () => {

@@ -1,6 +1,6 @@
 # Runbook
 
-System design 4.2.5: the six things to know when the service is running. The deployment itself is `docs/setup/deployment.md`; the end of the project `docs/decommissioning.md`.
+System design 4.2.5: the seven things to know when the service is running. The deployment itself is `docs/setup/deployment.md`; the end of the project `docs/decommissioning.md`.
 
 ## 1. On call
 
@@ -77,3 +77,27 @@ A "Report a problem" with the option `different_claim` says a fact-check was mat
 5. Record the incident in `docs/incidents/` (section 5): the report, what you checked, the post, the script's output, and the time.
 
 The script writes through the store with your credentials, not through the API: the Data Access audit logs of Firestore record the writes under your account (C.2). Maintenance mode (section 2), which holds the routes, does not hold the script, and none is needed: the correction is one transaction, so a vote or a recheck on the same post comes either before it or after it. The script needs no key: the pseudonym comes from the post's history.
+
+## 7. Removing an author's record or a pasted text
+
+UC-12 (4.1.7, table 4.4, C.2): an author asks for their record to go, or a report asks for a pasted text to go. It is done within 21 days of receiving the request, by one of the two administrators, with a personal account; the Data Access audit logs record the writes under that account.
+
+Checking an author's request. The author posts, publicly on their own account, the fixed sentence "Please remove my CrowdTrust record.", then sends Report a problem with Something else and the link of that post in the note. Read the proof post the way the system reads a post, through oEmbed:
+
+```bash
+curl -s "https://publish.twitter.com/oembed?url=<the proof post's link>"
+```
+
+Two things must hold: `author_url` is the account whose record is to be removed, and `html` contains the sentence. A post that is not public gives no answer, so the request cannot be checked; ask nothing more of the author, since the team does not reply to requests. Without both, nothing is removed: anyone could otherwise erase the record of an author with a poor one. A pasted text needs no proof post (table 4.4): the report itself names the text.
+
+Running the removal. From a plain shell (no `CROWDTRUST_STORE` of its own), signed in with `gcloud auth application-default login` and with `GOOGLE_CLOUD_PROJECT` set to the project, first without `--yes`, which only reads and prints the posts, their history entries and votes, and the writes each takes:
+
+```bash
+python tools/erase.py author <handle> --env config/prod.env
+```
+
+then the same with `--yes`. For a pasted text, `post <post_id>` (the `text:` id the report names) in place of `author <handle>`. The author's tombstone, `{handle, removed}`, is written first; then each post is erased in one transaction: its history entries become tombstones that keep their leaves in the Merkle log, and its document, its `k_post` and its votes are deleted. A post too large for one transaction (2E + V + 1 writes above 500: E history entries, V votes) is printed and not erased; the exit status is then 1. A run that stops half-way is run again: it writes the same tombstone and finds only the posts not yet erased.
+
+The script writes through the store, not through the API, so maintenance mode (section 2), which holds the routes, does not hold it, and it needs none: each post is erased in one transaction, which a vote or a check of the same post either precedes or follows, and the author's tombstone is written before any post, so a check meanwhile already scores the author as removed.
+
+Afterwards. Run the removal once more without `--yes`: it must report 0 posts. A check of one of the author's posts that was running during the removal can leave that post behind, and the same command with `--yes` erases it. Then run the outsider's check (`tools/verify_audit.py`) on any other post, with `--day` yesterday: every step passes, and step 4 prints the erased entries of each day and in all. The removed posts answer 404; a later check of one of them starts again with a new `k_post`, so a new pseudonym and history, and scores the author as removed. The events already on the chain stay; nobody can tie them to the post once its `k_post` is gone. The removal is complete once the backups' and PITR's retention has passed (4.2.5). Record the request and the run in `docs/incidents/`; the author may then delete the proof post.

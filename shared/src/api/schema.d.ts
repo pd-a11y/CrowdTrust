@@ -287,10 +287,11 @@ export interface paths {
          * Delete the signed-in user's account
          * @description Deletes the account and its personal data (system design 4.1.7). The account's record is replaced by a
          *     tombstone that refuses a token issued before the deletion until it expires. A vote on a post whose
-         *     voting has closed is kept in anonymous form, with the post's totals unchanged, so past scores still
-         *     match the history (FR-HS-5). A vote on a post still open is taken out of the totals and the score is
-         *     computed again, logged in the day's votes entry, so the same person signing up again is not counted
-         *     twice. Then the account is deleted from Firebase Authentication.
+         *     voting has closed, or is paused for the day of a correction, is kept in anonymous form, with the
+         *     post's totals unchanged, so past scores still match the history (FR-HS-5). A vote on a post still
+         *     open is taken out of the totals and the score is computed again, logged in the day's votes entry, so
+         *     the same person signing up again is not counted twice. Then the account is deleted from Firebase
+         *     Authentication.
          *
          *     503 means a step did not finish: send the request again. It starts over, and what was done stays
          *     done.
@@ -619,7 +620,7 @@ export interface components {
             baseline: number;
             /**
              * @description Up to five main reasons (FR-MS-5). The crowd item appears only after the user has voted or
-             *     once voting has closed (FR-VT-5). With every item present, the effects add up to
+             *     once a verdict is published (FR-VT-5). With every item present, the effects add up to
              *     `blended_index` minus `baseline`; the backend rounds them so they do.
              */
             items: components["schemas"]["ReasonItem"][];
@@ -704,9 +705,9 @@ export interface components {
             last_searched_at: string | null;
         };
         /**
-         * @description Before the user votes, only `weight_level`, `low_weight_reason`, `user_vote`, `can_vote` and
-         *     `cannot_vote_reason` are filled; the rest are null (FR-VT-5). They are filled after the user
-         *     has voted or once voting has closed.
+         * @description Before the user votes, the numbers (`weight`, `real_share`, `n_eff`, `real_votes` and
+         *     `fake_votes`) are null (FR-VT-5). They are filled after the user has voted or once a verdict
+         *     is published. While a correction pauses voting they stay as on any open post.
          */
         Crowd: {
             /**
@@ -734,11 +735,20 @@ export interface components {
             user_vote: "real" | "fake" | null;
             can_vote: boolean;
             /**
-             * @description Why `can_vote` is false. `verdict_published`: the post takes no votes, because a verdict was
-             *     published, or until the Malaysian day after a correction.
+             * @description Why `can_vote` is false. When several reasons hold, the first in this order is given:
+             *     `verdict_published` (a verdict is published and the post takes no more votes),
+             *     `voting_paused` (a correction took a fact-check off the post, and voting reopens on
+             *     `voting_reopens_on`), `signed_out`, `already_voted`, `email_not_verified`, `rate_limited`.
+             *     The first two are the post's state: every viewer gets them, signed in or not.
              * @enum {string|null}
              */
-            cannot_vote_reason: "signed_out" | "email_not_verified" | "rate_limited" | "already_voted" | "verdict_published" | null;
+            cannot_vote_reason: "signed_out" | "email_not_verified" | "rate_limited" | "already_voted" | "verdict_published" | "voting_paused" | null;
+            /**
+             * Format: date
+             * @description The Malaysian day on which voting reopens after a correction (system design 4.2.5). Null
+             *     unless `cannot_vote_reason` is `voting_paused`.
+             */
+            voting_reopens_on: string | null;
         };
         History: {
             post_id: components["schemas"]["PostId"];
@@ -923,11 +933,22 @@ export interface components {
         /** @description 32 bytes as 64 lowercase hex characters. */
         Hex64: string;
         AuditLeaf: {
-            post_key: components["schemas"]["Hex64"];
+            /** @description The entry's pseudonym; null exactly when `erased` is true. */
+            post_key: components["schemas"]["Hex64"] | null;
             seq: number;
             entry_hash: components["schemas"]["Hex64"];
+            /**
+             * @description True for the leaf of a removed post's entry, which keeps only its place in the log (system
+             *     design 4.1.8): its hash stays, so every day's root still rebuilds, and its pseudonym is no
+             *     longer returned.
+             */
+            erased: boolean;
         };
-        /** @description What a day added to the Merkle log of closed history entries, and the day's anchor (FR-HS-7). */
+        /**
+         * @description What a day added to the Merkle log of closed history entries, and the day's anchor (FR-HS-7). An
+         *     erased leaf is checked by its place in the list only: it joins the log like any other leaf, and
+         *     no event is looked up for it (system design 4.1.8).
+         */
         AuditDay: {
             /** Format: date */
             day: string;

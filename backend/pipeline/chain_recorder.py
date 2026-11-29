@@ -439,9 +439,10 @@ class ChainRecorder:
         return None
 
     def _write_back(self, run_id: str, flight: InFlight, tx_hash: str, receipt: Receipt) -> None:
-        """One transaction: the lease; the targets read by key; each entry that still exists
-        written `on_chain` with the batch, the mined hash and the block's time, or the anchor's
-        hash and time; and the registration with the slot empty, last. A reverted transaction
+        """One transaction: the lease; the targets read by key; each entry that is still the
+        one that was sent (the same hash) written `on_chain` with the batch, the mined hash and
+        the block's time, or the anchor's hash and time; and the registration with the slot
+        empty, last. A reverted transaction
         writes no entry, so its entries stay pending for the next batch, and a day's anchor gets
         its tx_hash back to None, so its root is sent again."""
         recorded = iso(datetime.fromtimestamp(receipt.block_time, UTC))
@@ -450,9 +451,12 @@ class ChainRecorder:
             registration = self._holds(tx, run_id)
             if flight.kind == "entries":
                 entries = [tx.get_entry(k["post_id"], k["seq"]) for k in flight.entries]
-                for entry in entries:
-                    # An entry that no longer exists (a removed post) is skipped.
-                    if receipt.ok and entry is not None:
+                for entry, record in zip(entries, flight.records, strict=True):
+                    # Only the entry that was sent is written: one that no longer exists (a
+                    # removed post) is skipped, and so is one that took its key since (the same
+                    # link checked again starts at seq 1, with another hash; C.2).
+                    sent = entry is not None and entry.entry_hash == record["entry_hash"]
+                    if receipt.ok and sent:
                         tx.put_entry(
                             replace(
                                 entry,

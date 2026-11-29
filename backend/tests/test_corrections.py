@@ -23,7 +23,7 @@ from backend.service.errors import ServiceError
 from backend.service.settlement import fact_check_snapshot
 from backend.settings import Settings
 from backend.times import iso
-from tools import correct_fact_check
+from tools import admin, correct_fact_check
 
 from . import test_chain
 from .conftest import SPEC, agree, auth, make_store, schema_errors
@@ -210,18 +210,32 @@ def test_voting_stays_closed_until_the_next_malaysian_day_and_one_votes_entry_a_
     assert schema_errors("Error", refused.json()) == []
     assert store.entries_of(post_id) == entries
     assert store.get_vote(post_id, "user3") is None
-    crowd = client.get(f"/posts/{post_id}", headers=auth("tok-user-3")).json()["crowd"]
-    assert (crowd["can_vote"], crowd["cannot_vote_reason"]) == (False, "verdict_published")
+    read = client.get(f"/posts/{post_id}", headers=auth("tok-user-3"))
+    assert schema_errors("Result", read.json()) == []
+    crowd = read.json()["crowd"]
+    assert (crowd["can_vote"], crowd["cannot_vote_reason"]) == (False, "voting_paused")
+    assert crowd["voting_reopens_on"] == "2026-10-14"
     assert crowd["real_votes"] is None, "the numbers stay hidden, as on any open post"
     own = client.get(f"/posts/{post_id}", headers=auth("tok-user-1")).json()["crowd"]
-    # A voter sees the numbers; the reason given first is the one of a post taking no votes.
-    assert own["real_votes"] == 1 and own["cannot_vote_reason"] == "verdict_published"
+    # A voter sees the numbers; the post's state is given before the viewer's own vote.
+    assert own["real_votes"] == 1 and own["cannot_vote_reason"] == "voting_paused"
+    # A reader who is not signed in is told the same, and is not asked to sign in to vote.
+    anyone = client.get(f"/posts/{post_id}").json()["crowd"]
+    assert (anyone["cannot_vote_reason"], anyone["voting_reopens_on"]) == (
+        "voting_paused",
+        "2026-10-14",
+    )
 
     # 23:59 the same Malaysian day: still closed.
     clock.now = datetime(2026, 10, 13, 15, 59, tzinfo=UTC)
     assert vote(client, post_id, "real", 3).status_code == 409
-    # The next Malaysian day: votes count again, on a votes entry of that day.
+    # The next Malaysian day: the pause and its day are gone, and votes count again, on a votes
+    # entry of that day.
     clock.now = datetime(2026, 10, 13, 16, 0, tzinfo=UTC)
+    crowd = client.get(f"/posts/{post_id}", headers=auth("tok-user-3")).json()["crowd"]
+    assert (crowd["can_vote"], crowd["cannot_vote_reason"]) == (True, None)
+    assert crowd["voting_reopens_on"] is None
+    assert client.get(f"/posts/{post_id}").json()["crowd"]["cannot_vote_reason"] == "signed_out"
     assert vote(client, post_id, "real", 3).status_code == 200
     clock.advance(minutes=5)
     assert vote(client, post_id, "real", 4).status_code == 200
@@ -505,7 +519,7 @@ def test_the_script_refuses_an_env_that_is_not_productions(tmp_path, monkeypatch
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "")
     env = tmp_path / "prod.env"
     env.write_text("# a comment\n\nCROWD_K=40\nCROWDTRUST_STORE=firestore\n", encoding="utf-8")
-    assert correct_fact_check.env_lines(env) == {"CROWD_K": "40", "CROWDTRUST_STORE": "firestore"}
+    assert admin.env_lines(env) == {"CROWD_K": "40", "CROWDTRUST_STORE": "firestore"}
     with pytest.raises(SystemExit) as stopped:
         correct_fact_check.main(["x:1", "--env", str(env)])
     assert stopped.value.code == 2  # GOOGLE_CLOUD_PROJECT is not set

@@ -128,6 +128,27 @@ def test_a_recheck_settles_the_votes_before_the_publication_day_and_the_author_o
     assert record.score["basis"] == "fact_check" and record.fact_check["next_recheck_at"] is None
 
 
+def test_a_published_verdict_is_what_every_reader_is_told_signed_in_or_not():
+    """B.9: a post whose verdict is published takes no more votes, whoever reads it. The reason
+    is verdict_published before signed_out, so a reader who is not signed in is not asked to
+    sign in to vote; the numbers show to everyone, and a vote is 409 voting_closed."""
+    client, post_id, _ = three_votes()
+    agree(client, ["tok-user-4"])
+    assert recheck(client)["processed"] == 1
+    for headers in ({}, auth("tok-user-4"), auth("tok-user-1")):
+        read = client.get(f"/posts/{post_id}", headers=headers)
+        assert schema_errors("Result", read.json()) == []
+        crowd = read.json()["crowd"]
+        assert (crowd["can_vote"], crowd["cannot_vote_reason"]) == (False, "verdict_published")
+        assert crowd["voting_reopens_on"] is None
+        assert (crowd["real_votes"], crowd["fake_votes"]) == (1, 2)
+    refused = client.post(
+        f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-user-4")
+    )
+    assert refused.status_code == 409 and refused.json()["code"] == "voting_closed"
+    assert schema_errors("Error", refused.json()) == []
+
+
 def test_the_same_verdict_passed_through_the_recheck_again_moves_no_count():
     client, post_id, clock = three_votes()
     service = client.app.state.service

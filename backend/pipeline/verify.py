@@ -5,7 +5,9 @@ runs them against the API and Sepolia.
 Step 1 reads the history; step 2 finds each closed entry's ScoreRecorded event and reports how long
 after the entry the block recorded it; step 3 recomputes the entry's hash from the entry's fields
 and the event's vote counts; step 4 rebuilds the Merkle log day by day and compares each day's root
-and count with its DayRecorded event.
+and count with its DayRecorded event. A removed post's entries are tombstones: their leaves, marked
+erased, are checked by their place in the log only, and step 4 reports how many there are, so a
+lawful erasure is told apart from tampering (4.1.8).
 """
 
 from dataclasses import dataclass
@@ -120,10 +122,16 @@ def check_days(days: list[dict], day_events: dict[str, dict]) -> list[Finding]:
     DayRecorded event. Every day has its anchor (one per day, back-filled in date order), so the
     days must follow one another with none missing; each must continue the previous one's count,
     and its root and count must equal what its leaves give and what the chain holds.
+
+    An erased leaf (a removed post's entry, 4.1.8) has no post_key: it joins the log by its hash
+    at its place in the day's list, like any other leaf, and no event is looked up for it. Each
+    day with erased leaves gives one finding with their number, and the findings end with the
+    total, so a lawful erasure is reported and never taken for tampering.
     """
     findings: list[Finding] = []
     log = MerkleLog()
     previous = None
+    total_erased = 0
     for day in sorted(days, key=lambda d: d["day"]):
         label = day["day"]
         if previous is not None and label != _next_day(previous):
@@ -133,6 +141,10 @@ def check_days(days: list[dict], day_events: dict[str, dict]) -> list[Finding]:
             findings.append(Finding(4, False, f"{label}: leaves_before does not continue the log"))
         for leaf in day["leaves"]:
             log.append(leaf_hash(leaf["entry_hash"]))
+        erased = erased_leaves(day)
+        total_erased += erased
+        if erased:
+            findings.append(Finding(4, True, f"{label}: {erased} entries erased"))
         rebuilt = log.count == day["entry_count"] and log.root().hex() == day["merkle_root"]
         findings.append(
             Finding(
@@ -154,7 +166,13 @@ def check_days(days: list[dict], day_events: dict[str, dict]) -> list[Finding]:
                 4, recorded, f"{label}: the chain's root {'matches' if recorded else 'differs'}"
             )
         )
+    findings.append(Finding(4, True, f"{total_erased} entries erased in all"))
     return findings
+
+
+def erased_leaves(day: dict) -> int:
+    """How many of a GET /audit/{day} body's leaves are erased."""
+    return sum(1 for leaf in day["leaves"] if leaf.get("erased"))
 
 
 def _next_day(day: str) -> str:

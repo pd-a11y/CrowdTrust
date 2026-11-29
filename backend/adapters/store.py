@@ -10,7 +10,10 @@ as a function (`Store.transaction(fn)`, figure 4.5), so that it can be retried o
 History is append-only (4.1.4): `append_history` creates an entry and fails with EntryExists if
 its key is taken, so no entry is ever overwritten by a later one with the same number; `put_entry`
 changes an existing entry, for the three changes the design allows (the day's votes accumulating
-on the open entry, closing it, and its chain status).
+on the open entry, closing it, and its chain status). The one exception is a removed post
+(UC-12): `erase_post` rewrites each of its entries as a tombstone, `ErasedEntry`, which keeps the
+entry's leaf in the Merkle log (4.1.8, C.3). The entry queries never return a tombstone; only
+`history_closed_on`, the day's leaves, does.
 
 A store that cannot answer raises StoreUnavailable: table 4.9's one dependency that never
 degrades, which the API turns into 503 with a Retry-After for the client.
@@ -241,6 +244,81 @@ class HistoryEntry:
     batch_id: str | None = None
     tx_hash: str | None = None
     recorded_at: str | None = None
+
+
+@dataclass
+class ErasedEntry:
+    """A history entry of a removed post, rewritten as a tombstone (C.3, table 4.4, UC-12).
+
+    It keeps only what the Merkle log needs: the day and the pseudonym and number that place the
+    leaf among the day's leaves, the entry's hash, which is the leaf, and the mark (4.1.8: a lawful
+    erasure leaves a tombstone, so every day's root can still be rebuilt). It is stored under a
+    random key (`erased_key`), with no post id in the key or the document, so nothing leads from
+    the post to it. These five fields are the whole document."""
+
+    day: str
+    post_key: str
+    seq: int
+    entry_hash: str
+    erased: bool = True
+
+    def document(self) -> dict:
+        return dataclasses.asdict(self)
+
+
+def erased_key() -> str:
+    """The key of a tombstone in `history`: 32 random hex characters (C.3)."""
+    return secrets.token_hex(16)
+
+
+def history_from(data: dict) -> "HistoryEntry | ErasedEntry":
+    """A document of `history` as stored: a tombstone (it has `erased`) or an entry."""
+    if data.get("erased"):
+        return record_from(ErasedEntry, data)
+    return record_from(HistoryEntry, data)
+
+
+def tombstone_of(entry: HistoryEntry, close: Callable[[HistoryEntry], HistoryEntry]) -> ErasedEntry:
+    """The tombstone of one entry of a post being erased. An entry still open (the day's votes)
+    has no hash yet, so it is closed first with `close`, the chain recorder's: its leaf then joins
+    the log at the end of its day like any other (4.1.8). The store itself computes no hash."""
+    if entry.entry_hash is None:
+        entry = close(entry)
+    return ErasedEntry(entry.day, entry.post_key, entry.seq, entry.entry_hash)
+
+
+# Firestore's limit on the writes of one transaction, as its documentation has given it (the
+# installed client sets none of its own). Erasing a post writes each entry's tombstone, deletes the
+# entry, deletes each vote and deletes the post: 2E + V + 1 writes.
+TRANSACTION_WRITES = 500
+
+
+def erasure_writes(entries: int, votes: int) -> int:
+    """The writes of erasing a post with `entries` history entries and `votes` votes."""
+    return 2 * entries + votes + 1
+
+
+class TooManyWrites(Exception):
+    """Erasing this post would take more writes than one transaction holds; nothing was written,
+    and the administrator's script reports the post instead of erasing it."""
+
+    def __init__(self, post_id: str, writes: int):
+        super().__init__(f"{post_id}: {writes} writes, more than {TRANSACTION_WRITES}")
+        self.post_id = post_id
+        self.writes = writes
+
+
+def check_writes(post_id: str, entries: int, votes: int) -> None:
+    """Raises TooManyWrites when the erasure would not fit in one transaction."""
+    writes = erasure_writes(entries, votes)
+    if writes > TRANSACTION_WRITES:
+        raise TooManyWrites(post_id, writes)
+
+
+def author_tombstone(handle: str) -> dict:
+    """authors/{handle} once the author's record is removed (table 4.4, UC-12): only the handle
+    and the mark, a list of whom not to record again; the counts went with the record."""
+    return {"handle": handle, "removed": True}
 
 
 @dataclass
@@ -581,6 +659,11 @@ class Transaction(Protocol):
     def put_tombstone(self, tombstone: Tombstone) -> None: ...
     def get_author(self, handle: str) -> AuthorRecord | None: ...
     def put_author(self, author: AuthorRecord) -> None: ...
+    def put_author_tombstone(self, handle: str) -> None:
+        """authors/{handle} becomes exactly {handle, removed: true} (table 4.4, UC-12); get_author
+        then reads a removed author with zero counts."""
+        ...
+
     def append_history(self, entry: HistoryEntry) -> None: ...
     def get_entry(self, post_id: str, seq: int) -> HistoryEntry | None: ...
     def put_entry(self, entry: HistoryEntry) -> None: ...
@@ -609,10 +692,29 @@ class Store(Transaction, Protocol):
     def pending_entries(self, limit: int) -> list[HistoryEntry]: ...
     def count_pending(self) -> int: ...
     def history_on_day(self, day: str, cause: str) -> list[HistoryEntry]: ...
-    def history_closed_on(self, day: str) -> list[HistoryEntry]: ...
+    def history_closed_on(self, day: str) -> list[HistoryEntry | ErasedEntry]:
+        """The leaves a day adds to the Merkle log: its closed entries and the tombstones of
+        erased ones, in (post_key, seq) order, so a day's leaves are the same before and after an
+        erasure (4.1.8, C.3)."""
+        ...
+
     def unrecorded_anchors(self) -> list[DayAnchor]: ...
     def latest_anchor_before(self, day: str) -> DayAnchor | None: ...
     def first_history_day(self) -> str | None: ...
+    def posts_of_author(self, handle: str) -> list[str]:
+        """The ids of the posts whose `post.author_handle` is `handle` (UC-12): equality on one
+        field, so no composite index."""
+        ...
+
+    def erase_post(self, post_id: str, close: Callable[[HistoryEntry], HistoryEntry]) -> int | None:
+        """Erases a post in one transaction (table 4.4, C.3, UC-12): reads the post, its history
+        entries and its votes (anonymised ones included) before the first write; writes each
+        entry again as an ErasedEntry under a random key (an open one closed first by `close`) and
+        deletes the original; deletes the votes; deletes the post, and its k_post with it.
+        Returns the number of entries erased; None, writing nothing, when there is no post.
+        Raises TooManyWrites, writing nothing, when it would not fit in one transaction."""
+        ...
+
     def hit(
         self, key: str, per_minute: int, per_day: int | None, now: datetime
     ) -> Refused | None: ...

@@ -16,6 +16,7 @@ from typing import TypeVar
 from .store import (
     AuthorRecord,
     CacheEntry,
+    CheckRecord,
     DayAnchor,
     EntryExists,
     FeedbackRecord,
@@ -300,14 +301,13 @@ class MemoryStore:
 
     # ---- checks and registrations
 
-    def get_check(self, check_id: str) -> dict | None:
+    def get_check(self, check_id: str) -> CheckRecord | None:
         with self._lock:
-            check = self.checks.get(check_id)
-            return copy.deepcopy(check) if check else None
+            return self._read(CheckRecord, self.checks.get(check_id))
 
-    def put_check(self, check: dict) -> None:
+    def put_check(self, check: CheckRecord) -> None:
         with self._lock:
-            self.checks[check["check_id"]] = copy.deepcopy(check)
+            self.checks[check.check_id] = asdict(check)
 
     def get_registration(self, key: str) -> dict | None:
         with self._lock:

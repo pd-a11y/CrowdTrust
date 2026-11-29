@@ -15,10 +15,11 @@ from .interfaces import (
 
 
 class StubReader:
-    """The stub finds no link readable, so the extension's page_text is used."""
+    """The stub has no oEmbed, so X never answers it: a link is `unavailable`, and the extension's
+    page_text, when sent, is checked under its own id (table 4.9)."""
 
     def read(self, url: str) -> ReadPost:
-        raise Unreadable("private")
+        raise Unreadable("unavailable")
 
 
 class StubGate:

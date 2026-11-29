@@ -1,159 +1,368 @@
-"""Check (figure 4.1, service layer): register the check, run the pipeline, store the result,
-close (4.2.2). One check runs per post; a check that finished is served from the store."""
+"""Check (figure 4.1, service layer): the life of one check (4.2.2).
 
+A check is registered on the post: `posts/{id}.running_check_id` names `checks/{check_id}`, which
+holds its status and when it started. One transaction reads the post and the check it points to:
+a stored result is the answer and nothing is written; a check running within its lease is answered
+as running (202); otherwise a new registration takes its place, two writes. The request then runs
+the steps and writes nothing until the end, when one closing transaction first makes sure the post
+still points to this check, gives up every write if it does not, and otherwise writes the result,
+the history entry and the check's end, and clears the pointer. A check that stopped half-way leaves
+only its registration, which expires by the clock: nobody writes that it expired. A poller reads
+the check document only, and the stage it shows comes from the clock (4.1.3).
+"""
+
+import copy
 import statistics
 import time
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 
-from ..adapters.store import PostRecord, Transaction, new_post_key
-from ..pipeline.interfaces import AuthorRecord, CheckRequest, Unreadable
-from ..pipeline.pipeline import ScoreUnavailable
+from ..adapters.store import CheckRecord, PostRecord, Transaction, new_post_key
+from ..pipeline.budget import Deadline
+from ..pipeline.interfaces import AuthorRecord, CheckRequest, ReadPost, Unreadable
+from ..pipeline.pipeline import DeadlinePassed, GateUnavailable, ScoreUnavailable
 from ..times import iso, stamp
 from .base import Deps, UseCase
 from .errors import ServiceError
 from .identity import Identity
-from .leases import CHECK_KEEP_DAYS, Leases
 from .post_id import text_post_id, x_post_id
-from .posts import Posts
+from .posts import Posts, holds_result
 from .scoring import half_up, machine_points
 
+# A finished or failed check stays readable for this long (table 4.4), then the TTL policy removes
+# it.
+CHECK_KEEP_DAYS = 7
 
-def public(check: dict) -> dict:
-    """A check as the API returns it: without the TTL field the store keeps on it (4.1.4)."""
-    return {key: value for key, value in check.items() if key != "expires_at"}
+# Table 4.9, B.2: model failures in a row under one model version after which a post answers
+# check_failed.
+CHECK_FAILURES = 3
+
+# 4.1.3, B.3: the steps a poller sees, in order.
+STAGES = ("reading", "checking_claim", "finding_fact_checks", "scoring")
+
+
+def new_check_id() -> str:
+    return f"chk_{uuid.uuid4().hex[:12]}"
+
+
+def _instant(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+@dataclass
+class Registration:
+    """What the registration transaction found: a stored result, a running check, or a new
+    registration (4.2.2)."""
+
+    state: str  # stored, running or new
+    record: PostRecord | None
+    check: CheckRecord | None = None
+    taken_over: bool = False
 
 
 class Checks(UseCase):
-    def __init__(self, deps: Deps, posts: Posts, leases: Leases):
+    def __init__(self, deps: Deps, posts: Posts):
         super().__init__(deps)
         self.posts = posts
-        self.leases = leases
         self._durations: list[float] = []
 
-    def check(self, request: CheckRequest, identity: Identity | None) -> dict:
+    # ------------------------------------------------------------------ POST /checks
+
+    def check(
+        self, request: CheckRequest, identity: Identity | None, deadline: Deadline | None = None
+    ) -> dict:
+        # 4.2.1: the limit T of a public route bounds the whole request. The route takes it once,
+        # when it starts; a caller that passes none gets it from here.
+        deadline = deadline or Deadline(self.settings.public_timeout_s)
         if request.url is not None:
             post_id = x_post_id(request.url)
             if post_id is None:
                 raise ServiceError("post_unreadable", "Only X links.", reason="unsupported_link")
         else:
             post_id = text_post_id(request.text)
+        return self._check(post_id, request, identity, deadline)
 
-        key = f"check:{post_id}"
+    def _check(
+        self,
+        post_id: str,
+        request: CheckRequest,
+        identity: Identity | None,
+        deadline: Deadline,
+        given: ReadPost | None = None,
+    ) -> dict:
+        """One check of `post_id`: registered, run and closed. `given` is a text already in hand
+        (the page text of a link X did not answer for), which is not read again."""
+        try:
+            # Once T has passed nothing more is registered or run.
+            self._in_time(deadline)
+            registration = self._register(post_id, request.override_gate)
+            if registration.state == "stored":
+                # No check document is kept for an answer from the store: its id cannot be polled.
+                return self._answer(new_check_id(), registration.record, identity, from_cache=True)
+            if registration.state == "running":
+                return self._running(registration.check)
+            if registration.taken_over:
+                self.metrics.event("lease_taken_over", kind="check")
+            return self._run_and_close(registration, request, identity, deadline, given)
+        except DeadlinePassed as error:
+            # 4.2.1: the request ends with 503 and a check it registered is not closed; the
+            # registration stands until the lease ends, and the next request after that takes it
+            # over.
+            self.metrics.event("check_failed", step="time_limit", kind="timeout")
+            raise self._unavailable("The check ran out of time.") from error
 
-        def claim(tx: Transaction):
-            # 4.2.2: the post and its registration are read in one transaction, so a check that
-            # finished while this request waited is served from the cache, never run again (I3).
-            current = tx.get_post(post_id)
-            rescore = request.override_gate and current is not None and current.score is None
-            if current is not None and not rescore:
-                return "done", current, None
-            run_id, running = self.leases.lease(
-                tx,
-                key,
-                self.settings.check_lease_s,
-                lambda t, new: self._progress(new, post_id, "reading", t),
-            )
-            return ("running" if running else "new"), current, running or run_id
-
-        state, stored, check_id = self.store.transaction(claim)
-        if state == "done":
-            fresh = f"chk_{uuid.uuid4().hex[:12]}"
-            return self._done(fresh, post_id, stored, identity, from_cache=True)
-        if state == "running":
-            check = public(self.store.get_check(check_id))
-            if check["status"] != "done":
-                # Running: poll it (FR-CL-6). Failed: the poll shows the error.
-                return check
-            # It finished between the two reads: the result, as from the cache.
-            fresh = f"chk_{uuid.uuid4().hex[:12]}"
-            finished = self.store.get_post(post_id)
-            return self._done(fresh, post_id, finished, identity, from_cache=True)
-
+    def _run_and_close(
+        self,
+        registration: "Registration",
+        request: CheckRequest,
+        identity: Identity | None,
+        deadline: Deadline,
+        given: ReadPost | None,
+    ) -> dict:
+        check = registration.check
         started = time.monotonic()
         try:
-            record = self._run(request, post_id, stored, check_id)
-            self._durations = (self._durations + [time.monotonic() - started])[-50:]
-            return self._done(check_id, post_id, record, identity, from_cache=False)
+            self._in_time(deadline)
+            read = given or self._read(request, deadline)
         except ServiceError as error:
-            self.store.put_check(
-                {
-                    "check_id": check_id,
-                    "post_id": post_id,
-                    "status": "failed",
-                    "error": error.body(),
-                    "expires_at": stamp(self.now() + timedelta(days=CHECK_KEEP_DAYS)),
-                }
-            )
+            self._close_failed(check, error)
+            if error.reason == "unavailable" and request.page_text:
+                # Table 4.9, 4.1.3: X did not answer, so the page text is checked as a pasted
+                # text would be, under its own id; the link's post was not read and gets no
+                # result (B.3).
+                text = request.page_text.strip()
+                page = ReadPost("text", "page_text", None, None, None, text)
+                text_id = text_post_id(request.page_text)
+                return self._check(text_id, request, identity, deadline, page)
             raise
-        finally:
-            self.leases.release(key, check_id)
-
-    def typical_seconds(self) -> float | None:
-        return round(statistics.median(self._durations), 1) if len(self._durations) >= 5 else None
-
-    def get_check(self, check_id: str) -> dict:
-        check = self.store.get_check(check_id)
-        if check is None:
-            raise ServiceError("not_found", "No such check.")
-        return public(check)
-
-    def _progress(
-        self, check_id: str, post_id: str, stage: str, tx: Transaction | None = None
-    ) -> None:
-        """What a client polling GET /checks/{id} sees while the check runs (FR-CL-6)."""
-        (tx or self.store).put_check(
-            {
-                "check_id": check_id,
-                "post_id": post_id,
-                "status": "running",
-                "progress": {"stage": stage, "typical_seconds": self.typical_seconds()},
-                "expires_at": stamp(self.now() + timedelta(days=CHECK_KEEP_DAYS)),
-            }
-        )
-
-    def _done(self, check_id, post_id, record, identity, from_cache) -> dict:
-        check = {
-            "check_id": check_id,
-            "post_id": post_id,
-            "status": "done",
-            "from_cache": from_cache,
-            "result": self.posts.result(record, identity, self.posts.own_vote(record, identity)),
-        }
-        self.store.put_check(
-            {
-                **check,
-                "result": self.posts.result(record, None, None),
-                "expires_at": stamp(self.now() + timedelta(days=CHECK_KEEP_DAYS)),
-            }
-        )
-        return check
-
-    def _run(
-        self, request: CheckRequest, post_id: str, stored: PostRecord | None, check_id: str
-    ) -> PostRecord:
-        """A new check: the pipeline's steps (table 4.9), then the first score in one
-        transaction."""
-        now = self.now()
         try:
-            read = self.pipeline.read(request)
+            built = self._run(request, registration.record, read, deadline)
+        except GateUnavailable as error:
+            # Table 4.9: no result without the gate, and nothing of one is stored.
+            failure = self._unavailable("The relevance gate did not answer.")
+            self._close_failed(check, failure)
+            raise failure from error
+        except ScoreUnavailable as error:
+            # A score cannot be missing (table 4.9): the check fails and the client tries again.
+            failure = self._unavailable("The model did not answer.")
+            self._close_failed(check, failure, model_failed=True)
+            raise failure from error
+        self._in_time(deadline)
+        closed, current = self._close(check, built)
+        if not closed:
+            # Taken over after its lease (4.2.2): this request wrote nothing, and answers from what
+            # is stored now.
+            if holds_result(current):
+                return self._answer(new_check_id(), current, identity, from_cache=True)
+            raise self._unavailable("The check was taken over by another request.")
+        self._durations = (self._durations + [time.monotonic() - started])[-50:]
+        return self._answer(check.check_id, current, identity, from_cache=False)
+
+    @staticmethod
+    def _in_time(deadline: Deadline) -> None:
+        if deadline.passed():
+            raise DeadlinePassed()
+
+    def _unavailable(self, message: str) -> ServiceError:
+        return ServiceError(
+            "service_unavailable", message, retry_after=self.settings.service_retry_after_s
+        )
+
+    def _read(self, request: CheckRequest, deadline: Deadline) -> ReadPost:
+        """Step 1 (table 4.9). A private or deleted post is a normal result, and the page text is
+        dropped with it; X not answering is `unavailable`."""
+        try:
+            return self.pipeline.read(request, deadline)
         except Unreadable as error:
             raise ServiceError(
                 "post_unreadable", "The link can't be read.", reason=error.reason
             ) from error
-        author = self._author(read.author_handle)
-        try:
-            outcome = self.pipeline.run(
-                read,
-                author,
-                request.override_gate,
-                on_stage=lambda stage: self._progress(check_id, post_id, stage),
+
+    def _register(self, post_id: str, override_gate: bool) -> Registration:
+        """The registration transaction (4.2.2, C.6): reads the post and the check it points to,
+        then writes nothing, or the new check and the pointer on the post."""
+        now = self.now()
+
+        def register(tx: Transaction) -> Registration:
+            current = tx.get_post(post_id)
+            # "Check anyway" on a post the gate stopped scores it again (FR-RG-5).
+            rescore = override_gate and holds_result(current) and current.score is None
+            if holds_result(current) and not rescore:
+                return Registration("stored", current)
+            if current is not None and self._failed_out(current):
+                # Table 4.9, B.2: three model failures in a row under this model version; nothing
+                # is registered or run until the version changes.
+                raise ServiceError(
+                    "check_failed", "This post cannot be checked under the running model version."
+                )
+            taken_over = False
+            if current is not None and current.running_check_id:
+                running = tx.get_check(current.running_check_id)
+                if running is not None and running.status == "running":
+                    if not self._expired(running, now):
+                        return Registration("running", current, running)
+                    taken_over = True
+            check = CheckRecord(
+                check_id=new_check_id(),
+                post_id=post_id,
+                status="running",
+                started_at=stamp(now),
+                expires_at=stamp(now + timedelta(days=CHECK_KEEP_DAYS)),
             )
-        except ScoreUnavailable as error:
-            raise self._no_score() from error
-        gate, gate_failed = outcome.gate, outcome.gate_failed
-        first_checked = stored.post["first_checked_at"] if stored else iso(now)
+            record = current or PostRecord(post={"post_id": post_id})
+            record.running_check_id = check.check_id
+            tx.put_check(check)
+            tx.put_post(record)
+            return Registration("new", record, check, taken_over)
+
+        return self.store.transaction(register)
+
+    def _close(self, check: CheckRecord, built: PostRecord) -> tuple[bool, PostRecord | None]:
+        """The closing transaction of a check that ends with a result (4.2.2): the post, its
+        history entry and the check's end, at most three writes, only while the post still points
+        to this check. Returns whether it wrote, and the post as stored now (as written, when it
+        wrote)."""
+
+        def close(tx: Transaction) -> tuple[bool, PostRecord | None]:
+            current = tx.get_post(check.post_id)
+            if current is None or current.running_check_id != check.check_id:
+                return False, current
+            # A fresh copy each attempt: the store may run this function again.
+            record = copy.deepcopy(built)
+            record.k_post = current.k_post or new_post_key()
+            record.history_seq = current.history_seq
+            if record.machine is not None:
+                self.posts.apply_score(tx, record, "first_check")
+            tx.put_post(record)
+            tx.put_check(replace(check, status="done"))
+            return True, record
+
+        return self.store.transaction(close)
+
+    def _close_failed(
+        self, check: CheckRecord, error: ServiceError, model_failed: bool = False
+    ) -> None:
+        """The closing transaction of a check that ends with an error the client is told: the
+        pointer cleared (with, when the model's score did not arrive, the count of such failures)
+        and the check failed with the Error body, two writes, only while the post still points to
+        this check."""
+        model_version = self.settings.model_version
+
+        def close(tx: Transaction) -> None:
+            current = tx.get_post(check.post_id)
+            if current is None or current.running_check_id != check.check_id:
+                return
+            current.running_check_id = None
+            if model_failed:
+                # Table 4.9, B.2: counted per model version; another version starts again at 1.
+                same = current.failed_model_version == model_version
+                current.check_failures = current.check_failures + 1 if same else 1
+                current.failed_model_version = model_version
+            tx.put_post(current)
+            tx.put_check(replace(check, status="failed", error=error.body()))
+
+        self.store.transaction(close)
+
+    # ------------------------------------------------------------------ GET /checks/{check_id}
+
+    def get_check(self, check_id: str, identity: Identity | None = None) -> dict:
+        """The check document as a poller sees it (FR-CL-6). Running within its lease: its stage
+        from the clock. Running past it: failed, since the instance that ran it stopped (derived,
+        never written). Done: the post's result for the caller. Failed: its error. A check
+        answered from the store was never stored, so its id is not_found."""
+        check = self.store.get_check(check_id)
+        if check is None:
+            raise ServiceError("not_found", "No such check.")
+        if check.status == "running":
+            if not self._expired(check, self.now()):
+                return self._running(check)
+            interrupted = ServiceError(
+                "service_unavailable",
+                "The check was interrupted.",
+                retry_after=self.settings.service_retry_after_s,
+            )
+            return self._failed(check, interrupted.body())
+        if check.status == "failed":
+            return self._failed(check, check.error)
+        record = self.store.get_post(check.post_id)
+        if not holds_result(record):
+            raise ServiceError("not_found", "No such check.")
+        return self._answer(check.check_id, record, identity, from_cache=False)
+
+    def typical_seconds(self) -> float | None:
+        return round(statistics.median(self._durations), 1) if len(self._durations) >= 5 else None
+
+    def stage(self, check: CheckRecord, now: datetime) -> str:
+        """The step a running check is at, from the time since it started and the typical time of
+        the steps before the last (4.1.3, B.3); the last one, scoring, lasts until the check
+        closes."""
+        elapsed = (now - _instant(check.started_at)).total_seconds()
+        typical = (
+            self.settings.stage_reading_s,
+            self.settings.stage_checking_claim_s,
+            self.settings.stage_finding_fact_checks_s,
+        )
+        ends = 0.0
+        for stage, seconds in zip(STAGES, typical, strict=False):
+            ends += seconds
+            if elapsed < ends:
+                return stage
+        return STAGES[-1]
+
+    def _failed_out(self, record: PostRecord) -> bool:
+        return (
+            record.check_failures >= CHECK_FAILURES
+            and record.failed_model_version == self.settings.model_version
+        )
+
+    def _expired(self, check: CheckRecord, now: datetime) -> bool:
+        return now - _instant(check.started_at) >= timedelta(seconds=self.settings.check_lease_s)
+
+    def _running(self, check: CheckRecord) -> dict:
+        return {
+            "check_id": check.check_id,
+            "post_id": check.post_id,
+            "status": "running",
+            "progress": {
+                "stage": self.stage(check, self.now()),
+                "typical_seconds": self.typical_seconds(),
+            },
+        }
+
+    @staticmethod
+    def _failed(check: CheckRecord, error: dict | None) -> dict:
+        return {
+            "check_id": check.check_id,
+            "post_id": check.post_id,
+            "status": "failed",
+            "error": error,
+        }
+
+    def _answer(self, check_id: str, record: PostRecord, identity, from_cache: bool) -> dict:
+        return {
+            "check_id": check_id,
+            "post_id": record.post["post_id"],
+            "status": "done",
+            "from_cache": from_cache,
+            "result": self.posts.result(record, identity, self.posts.own_vote(record, identity)),
+        }
+
+    # ------------------------------------------------------------------ the run
+
+    def _run(
+        self, request: CheckRequest, registered: PostRecord, read: ReadPost, deadline: Deadline
+    ) -> PostRecord:
+        """The steps after the reading (table 4.9), writing nothing: the post as the close will
+        store it. Raises GateUnavailable or ScoreUnavailable when no result can be given, and
+        DeadlinePassed when T passed."""
+        now = self.now()
+        post_id = registered.post["post_id"]
+        author = self._author(read.author_handle)
+        self._in_time(deadline)
+        outcome = self.pipeline.run(read, author, request.override_gate, deadline)
+        gate = outcome.gate
+        first_checked = registered.post.get("first_checked_at") or iso(now)
         post = {
             "post_id": post_id,
             "source": read.source,
@@ -164,20 +373,13 @@ class Checks(UseCase):
             "first_checked_at": first_checked,
             "text": read.text,
         }
+        # Only the user's own "Check anyway" marks a result overridden (table 4.9).
         overridden = gate.status != "pass" and request.override_gate
         record = PostRecord(
-            post=post,
-            gate={
-                "status": gate.status,
-                "reason": gate.reason,
-                "overridden": overridden or gate_failed,
-            },
-            k_post=stored.k_post if stored and stored.k_post else new_post_key(),
-            history_seq=stored.history_seq if stored else 0,
+            post=post, gate={"status": gate.status, "reason": gate.reason, "overridden": overridden}
         )
         if outcome.machine is None:
-            # The gate stopped the check.
-            self.store.put_post(record)
+            # The gate stopped the check: the post is stored with its gate and no score.
             return record
 
         machine = outcome.machine
@@ -187,7 +389,7 @@ class Checks(UseCase):
             items = machine_points(half_up(machine.m), machine.items)
         except ValueError as error:
             self.metrics.event("check_failed", step="machine", kind="error")
-            raise self._no_score() from error
+            raise ScoreUnavailable() from error
         record.machine = {
             "m": half_up(machine.m),
             "c": half_up(machine.c),
@@ -222,33 +424,12 @@ class Checks(UseCase):
             "last_searched_at": iso(now) if searched else None,
             **(found or {}),
         }
-
-        def first(tx: Transaction) -> PostRecord:
-            # A check whose lease was taken over may have finished meanwhile: its score stands,
-            # and history is append-only, so this one writes nothing (I3, 4.1.4).
-            current = tx.get_post(post_id)
-            if current is not None and current.score is not None:
-                return current
-            if current is not None:
-                record.k_post, record.history_seq = current.k_post, current.history_seq
-            self.posts.apply_score(tx, record, "first_check")
-            tx.put_post(record)
-            return record
-
-        return self.store.transaction(first)
-
-    def _no_score(self) -> ServiceError:
-        """A score cannot be missing (table 4.9): the check fails and the client tries again."""
-        return ServiceError(
-            "service_unavailable",
-            "The model did not answer.",
-            retry_after=self.settings.service_retry_after_s,
-        )
+        return record
 
     def _author(self, handle: str | None) -> AuthorRecord | None:
         """The author's record as the contract has it, for the machine score and the API, from the
-        stored record read by key (B.10) outside a transaction: one of the four reads of a new
-        post's check (4.1.4).
+        stored record read by key (B.10) outside a transaction: one of the reads of a new post's
+        check (4.1.4).
 
         None for a post without an author (pasted text, page text). A stored record gives its
         counts and their reputation (crowd.reputation); an author without one gets the prior, the

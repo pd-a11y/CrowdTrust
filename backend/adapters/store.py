@@ -43,10 +43,15 @@ class EntryExists(Exception):
 
 @dataclass
 class PostRecord:
-    """posts/{post_id}: what one check shows, the vote totals, and the derived query fields."""
+    """posts/{post_id}: what one check shows, the vote totals, and the derived query fields.
+
+    The document is made when the post's first check registers (4.2.2, C.6). Until a check closes
+    with a result it holds only the post's id in `post`, the pointer to the running check and the
+    count of failed checks; `gate` is None, which is how the service tells such a document from a
+    result."""
 
     post: dict
-    gate: dict
+    gate: dict | None = None
     # The contract's Machine object: M, C and S rounded half up (B.9), and the author's record as
     # the service built it for the score (B.10).
     machine: dict | None = None
@@ -86,6 +91,31 @@ class PostRecord:
     # The per-post key behind the chain's pseudonym (4.1.8); 32 random bytes, never returned by the
     # API.
     k_post: str = ""
+    # 4.2.2, C.6: checks/{running_check_id} is the check registered on the post; None when none
+    # runs. The closing transaction writes only while it still names its own check.
+    running_check_id: str | None = None
+    # Table 4.9, B.2: the checks in a row whose model score did not arrive, under the model version
+    # `failed_model_version`; at 3 the post answers check_failed until the model version changes.
+    check_failures: int = 0
+    failed_model_version: str | None = None
+
+
+@dataclass
+class CheckRecord:
+    """checks/{check_id}: one check registered on a post (4.2.2, figure 4.3, C.6).
+
+    `status` is running, done or failed; `started_at` is when it registered, from which a poller
+    works out its stage and whether its lease has ended (4.1.3: nothing between the registration
+    and the close is written, and an expired lease is derived, never written). `expires_at` is
+    the TTL that removes the document (table 4.4). `error` is the Error body of a failed check. The
+    result of a done check is the post's."""
+
+    check_id: str
+    post_id: str
+    status: str
+    started_at: str
+    expires_at: str
+    error: dict | None = None
 
 
 @dataclass
@@ -458,8 +488,8 @@ class Transaction(Protocol):
     def append_history(self, entry: HistoryEntry) -> None: ...
     def get_entry(self, post_id: str, seq: int) -> HistoryEntry | None: ...
     def put_entry(self, entry: HistoryEntry) -> None: ...
-    def get_check(self, check_id: str) -> dict | None: ...
-    def put_check(self, check: dict) -> None: ...
+    def get_check(self, check_id: str) -> CheckRecord | None: ...
+    def put_check(self, check: CheckRecord) -> None: ...
     def get_registration(self, key: str) -> dict | None: ...
     def put_registration(self, key: str, registration: dict) -> None: ...
     def delete_registration(self, key: str) -> None: ...

@@ -20,9 +20,25 @@ export interface paths {
          *     `gate.status` other than `pass` and no score; sending the request again with
          *     `override_gate: true` scores it anyway and marks the result (FR-RG-5, FR-RG-6).
          *
-         *     If the server cannot read `url`, it scores `page_text` as pasted text when the extension sent
-         *     it. Otherwise it answers 422 `post_unreadable`, and the web version asks the user to
-         *     paste the text (FR-CL-5).
+         *     If X does not answer for `url` (a timeout or an error) and the extension sent `page_text`, the
+         *     server checks the page text as it checks pasted text: the answer is that text's check, so its
+         *     `post_id` is `text:<SHA-256>`, not the link's, `read_via` is `page_text`, and the result is kept
+         *     under the text's id only, since the server cannot confirm the text is the post's (system
+         *     design 4.1.3, table 4.9). The link's id gets no result. Without `page_text` the answer is 422
+         *     `post_unreadable` with `reason` `unavailable`, and the web version asks the user to paste the
+         *     text (FR-CL-5). A private or deleted post is a normal result, not a failure: 422
+         *     `post_unreadable` with `reason` `private` or `deleted`, whatever `page_text` the request
+         *     carries, which is dropped.
+         *
+         *     A stored result is answered from the store, `from_cache` true, and nothing is written: its
+         *     `check_id` names no stored check, so `GET /checks/{check_id}` answers it 404. The check that
+         *     computed the result can be polled.
+         *
+         *     A new check is registered on the post for 60 seconds, its lease. If the relevance gate or the
+         *     model does not answer, the check fails with 503 `service_unavailable` and nothing of a result
+         *     is stored; the next request runs it again at once. If the whole request runs past its limit
+         *     of 15 seconds, it ends with 503 and the registration stands until its lease ends, after which
+         *     a new request takes the check over (system design 4.2.1, 4.2.2).
          *
          *     Limits: 30 checks per clock minute and D = 1,000 per Malaysian day per IP address, shared
          *     with the word-level explanation (FR-VT-4). Over the minute's limit the answer is 429
@@ -45,7 +61,12 @@ export interface paths {
         };
         /**
          * Poll a running check
-         * @description Returns the check with its progress while it runs, its result when done, or its error if it failed.
+         * @description Returns the check with its progress while it runs, its result when done (built for the
+         *     caller, as `GET /posts/{post_id}` returns it), or its error if it failed. Nothing is written
+         *     while a check runs: the stage is worked out from when the check started and the typical time
+         *     of each step (system design 4.1.3). A check whose instance stopped before it closed reads
+         *     `failed` with `service_unavailable` once its lease of 60 seconds has passed. The `check_id` of
+         *     a result answered from the store names no stored check: 404.
          */
         get: operations["getCheck"];
         put?: never;
@@ -478,7 +499,7 @@ export interface components {
             url?: string;
             /** @description Pasted post text, up to 5,000 characters. It gets no source score (FR-RG-2). */
             text?: string;
-            /** @description Extension only. The text the page shows, used only when the server cannot read `url`; it is then scored as pasted text (FR-CL-5). */
+            /** @description Extension only. The text the page shows, used only when X does not answer for `url`; it is then checked as pasted text, under the text's own id, and the answer carries that id (FR-CL-5, system design table 4.9). Dropped when the post is private or deleted. */
             page_text?: string;
             /**
              * @description True when the user chose "Check anyway" after "No checkable claim" (FR-RG-5).
@@ -497,7 +518,7 @@ export interface components {
             result?: components["schemas"]["Result"];
             error?: components["schemas"]["Error"];
         } & (unknown & unknown & unknown);
-        /** @description Where a running check is. The client shows progress while a new check runs (FR-CL-6). */
+        /** @description Where a running check is. The client shows progress while a new check runs (FR-CL-6). The server does not record the steps: `stage` is worked out from when the check started and the typical time of each step, constants of the server's configuration (system design 4.1.3, B.3). */
         Progress: {
             /** @enum {string} */
             stage: "reading" | "checking_claim" | "finding_fact_checks" | "scoring";
@@ -1059,7 +1080,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The check is done, or a stored result was returned. */
+            /** @description The check is done, or a stored result was returned (`from_cache` true). */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1081,7 +1102,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond (`reason` is `unavailable`); the web version asks the user to paste the text, or to try again. Or the post cannot be checked under the running model version (`check_failed`, system design B.2), which is not worth retrying until the model version changes. This version of the server does not return `check_failed` yet. */
+            /** @description The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond (`reason` is `unavailable`); the web version asks the user to paste the text, or to try again. Or the post cannot be checked under the running model version (`check_failed`, system design B.2), which is not worth retrying until the model version changes: three checks of the post in a row ended without the model's score under that version, and the server registers and runs nothing for the post until a new model version is running. */
             422: {
                 headers: {
                     [name: string]: unknown;

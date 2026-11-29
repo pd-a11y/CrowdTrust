@@ -18,7 +18,9 @@ from backend.adapters.store import (
     AUTHOR_FIELDS,
     POST_PARTS,
     REASON_FIELDS,
+    REGISTRATION,
     CacheEntry,
+    CheckRecord,
     DayAnchor,
     EntryExists,
     FeedbackRecord,
@@ -208,15 +210,16 @@ def test_the_two_queries_use_the_derived_fields(store):
 def test_users_authors_checks_and_registrations_round_trip(store):
     store.put_user(UserRecord("alice", "a@example.com", None, None, "2026-10-13T12:00:00Z", 2, 1))
     assert store.get_user("alice").r == 2
-    check = {
-        "check_id": "chk_1",
-        "post_id": "x:1",
-        "status": "running",
-        "progress": {"stage": "reading", "typical_seconds": None},
-        "expires_at": "2026-10-20T12:00:00.000000Z",
-    }
+    # 4.2.2, C.6: a check holds its status and when it started; no result and no progress.
+    check = CheckRecord(
+        "chk_1", "x:1", "running", "2026-10-13T12:00:00.000000Z", "2026-10-20T12:00:00.000000Z"
+    )
     store.put_check(check)
     assert store.get_check("chk_1") == check
+    failed = replace(check, status="failed", error={"code": "service_unavailable"})
+    store.transaction(lambda tx: tx.put_check(failed))
+    assert store.transaction(lambda tx: tx.get_check("chk_1")) == failed
+    assert store.get_check("chk_2") is None
     store.put_registration(
         "check:x:1",
         {"key": "check:x:1", "run_id": "chk_1", "expires_at": "2026-10-13T12:01:00.500000Z"},
@@ -224,6 +227,36 @@ def test_users_authors_checks_and_registrations_round_trip(store):
     assert store.get_registration("check:x:1")["expires_at"] == "2026-10-13T12:01:00.500000Z"
     store.delete_registration("check:x:1")
     assert store.get_registration("check:x:1") is None
+
+
+def test_a_jobs_lease_is_never_read_as_a_check(store):
+    """C.6: the scheduled jobs' leases are kept with the checks, under REGISTRATION; such a key is
+    no check's id, in or outside a transaction."""
+    lease = {"key": "job:recheck", "run_id": "run_1", "expires_at": "2026-10-13T12:15:00.000000Z"}
+    store.put_registration("job:recheck", lease)
+    assert store.get_check(REGISTRATION + "job:recheck") is None
+    assert store.transaction(lambda tx: tx.get_check(REGISTRATION + "job:recheck")) is None
+    assert store.get_registration("job:recheck") == lease
+
+
+def test_a_post_with_only_its_registration_has_no_result_and_no_query_finds_it(store):
+    """4.2.2, C.6: a post's document is made when its first check registers; until that check
+    closes with a result it holds the post's id, the pointer and the failure count, and neither
+    query selects it."""
+    store.put_post(
+        PostRecord(
+            post={"post_id": "x:7"},
+            running_check_id="chk_7",
+            check_failures=2,
+            failed_model_version="model-1",
+        )
+    )
+    record = store.get_post("x:7")
+    assert record.post == {"post_id": "x:7"} and record.gate is None and record.score is None
+    assert (record.running_check_id, record.check_failures) == ("chk_7", 2)
+    assert record.failed_model_version == "model-1"
+    assert store.posts_needing_votes(10) == []
+    assert store.posts_due_for_recheck("2026-10-14", 10) == []
 
 
 def test_a_tombstone_replaces_the_record_with_two_fields(store):

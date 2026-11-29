@@ -95,13 +95,24 @@ class Settings:
     # ones (oEmbed, Fact Check Tools, the model's prediction, which brings its reasons with it);
     # the gate has its own.
     external_timeout_s: float = field(default_factory=lambda: _float("EXTERNAL_TIMEOUT_S", 2.0))
-    gate_timeout_s: float = 0.3
-    # 4.2.1: the end-to-end limit T of a public route. Only the word-level explanation keeps to it
-    # for now (B.6, B.11).
+    # Table 4.9: the gate's limit is 1.0 s; its 0.3 s is the budget of figure 4.16, not the cap.
+    gate_timeout_s: float = 1.0
+    # 4.2.1: the end-to-end limit T of a public route: POST /checks ends with 503 once it passes,
+    # leaving the registration to its lease; the word-level explanation keeps to it too (B.6,
+    # B.11).
     public_timeout_s: float = 15.0
 
     # 4.2.2: a running check's lease; after it the registration counts as expired and is taken over.
     check_lease_s: float = field(default_factory=lambda: _float("CHECK_LEASE_S", 60.0))
+    # 4.1.3, B.3: the typical time of the steps a poller sees. Nothing is written while a check
+    # runs, so its stage is worked out from its start and these. Figure 4.16 and 4.2.1: reading is
+    # one oEmbed call, 0.74 s; checking the claim is the gate, which has no baseline, so its
+    # budget, 0.3 s; the lookup and the model run side by side, and the model's 0.4 s is the only
+    # baseline of the two. The fourth step, scoring, lasts until the check closes, so it needs no
+    # time of its own. All three are to be measured.
+    stage_reading_s: float = 0.74
+    stage_checking_claim_s: float = 0.3
+    stage_finding_fact_checks_s: float = 0.4
     # A scheduled job's lease equals the scheduler's attempt deadline (15 minutes).
     task_lease_s: float = 900.0
     # UC-09: posts rechecked per run, oldest due first; the rest wait for the next run.

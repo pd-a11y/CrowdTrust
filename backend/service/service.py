@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 from ..adapters.store import Store
 from ..metrics import Metrics
+from ..pipeline.budget import Deadline
 from ..pipeline.chain_recorder import ChainRecorder
 from ..pipeline.interfaces import CheckRequest
 from ..pipeline.pipeline import Pipeline
@@ -65,7 +66,7 @@ class Service:
         self.posts = Posts(deps)
         self.accounts = Accounts(deps, self.posts)
         self.leases = Leases(deps)
-        self.checks = Checks(deps, self.posts, self.leases)
+        self.checks = Checks(deps, self.posts)
         self.votes = Votes(deps, self.posts, self.accounts)
         self.jobs = Jobs(deps, self.posts, self.leases)
         self.explanations = Explanations(deps, self.posts)
@@ -73,11 +74,13 @@ class Service:
     # ------------------------------------------------------------------ Check
     # register, run the pipeline, store the result, close
 
-    def check(self, request: CheckRequest, identity: Identity | None) -> dict:
-        return self.checks.check(request, identity)
+    def check(
+        self, request: CheckRequest, identity: Identity | None, deadline: Deadline | None = None
+    ) -> dict:
+        return self.checks.check(request, identity, deadline)
 
-    def get_check(self, check_id: str) -> dict:
-        return self.checks.get_check(check_id)
+    def get_check(self, check_id: str, identity: Identity | None = None) -> dict:
+        return self.checks.get_check(check_id, identity)
 
     def typical_seconds(self) -> float | None:
         return self.checks.typical_seconds()

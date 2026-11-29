@@ -1,0 +1,565 @@
+"""The life of one check (4.2.2, C.6): the registration on the post, the run that writes nothing,
+the closing transaction that writes only while the post still points to its check, the stage a
+poller sees from the clock (4.1.3, B.3), and the reads and writes each path costs (lines 277 and
+1684 of the design)."""
+
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+
+from fastapi.testclient import TestClient
+
+from backend.adapters.memory_store import MemoryStore
+from backend.main import create_app
+from backend.pipeline.interfaces import GateResult, Unreadable
+from backend.pipeline.pipeline import Pipeline
+from backend.service.post_id import text_post_id
+from backend.service.posts import holds_result
+from backend.settings import Settings
+
+from .conftest import (
+    FakeScheduler,
+    FakeVerifier,
+    agree,
+    auth,
+    count_documents,
+    make_store,
+    schema_errors,
+)
+from .test_robustness import (
+    BUSES,
+    FakeFactChecks,
+    FakeGate,
+    FakeMachine,
+    FakeReader,
+    HeldFactChecks,
+    HeldMachine,
+)
+
+BUSES_ID = "x:1845000000000000000"
+
+
+class Clock:
+    """The service's clock, moved by the test."""
+
+    def __init__(self):
+        self.moment = datetime(2026, 11, 7, 10, 0, 0, tzinfo=UTC)
+
+    def __call__(self):
+        return self.moment
+
+    def advance(self, seconds: float) -> None:
+        self.moment += timedelta(seconds=seconds)
+
+
+def make(settings=None, store=None, clock=None, machine=None, gate=None, reader=None, facts=None):
+    pipeline = Pipeline(
+        reader=reader or FakeReader(),
+        gate=gate or FakeGate(),
+        fact_checks=facts or FakeFactChecks(),
+        machine=machine or FakeMachine(),
+    )
+    app = create_app(
+        settings or Settings(firebase_project_id="test", external_timeout_s=3.0),
+        FakeVerifier(),
+        store=store or make_store(),
+        pipeline=pipeline,
+        scheduler=FakeScheduler(),
+        clock=clock,
+    )
+    return agree(TestClient(app, raise_server_exceptions=False))
+
+
+def first_checks(store, post_id=BUSES_ID):
+    return [e for e in store.entries_of(post_id) if e.cause == "first_check"]
+
+
+# ------------------------------------------------------------------ the registration
+
+
+def test_a_stored_result_writes_nothing_and_its_check_id_cannot_be_polled():
+    client = make()
+    first = client.post("/checks", json={"url": BUSES}).json()
+    store = client.app.state.service.store
+    stored, checks = store.get_post(BUSES_ID), count_documents(store, "checks")
+    again = client.post("/checks", json={"url": BUSES})
+    assert again.status_code == 200 and again.json()["from_cache"] is True
+    assert again.json()["check_id"] != first["check_id"]
+    assert schema_errors("Check", again.json()) == []
+    assert store.get_post(BUSES_ID) == stored and count_documents(store, "checks") == checks
+    assert client.get(f"/checks/{again.json()['check_id']}").status_code == 404
+    # The check that computed the result can be polled, and shows it.
+    polled = client.get(f"/checks/{first['check_id']}").json()
+    assert polled["status"] == "done" and polled["result"]["post"]["post_id"] == BUSES_ID
+
+
+def test_the_post_points_to_its_running_check_and_the_close_clears_the_pointer():
+    machine = HeldMachine()
+    client = make(machine=machine)
+    store = client.app.state.service.store
+    done = {}
+    thread = threading.Thread(
+        target=lambda: done.setdefault("r", client.post("/checks", json={"url": BUSES}))
+    )
+    thread.start()
+    assert machine.entered.wait(5)
+    registered = store.get_post(BUSES_ID)
+    assert registered.post == {"post_id": BUSES_ID} and not holds_result(registered)
+    check = store.get_check(registered.running_check_id)
+    assert (check.status, check.post_id, check.error) == ("running", BUSES_ID, None)
+    # Until the check closes with a result the post does not exist for any reader.
+    assert client.get(f"/posts/{BUSES_ID}").status_code == 404
+    assert client.get(f"/posts/{BUSES_ID}/history").status_code == 404
+    vote = client.post(f"/posts/{BUSES_ID}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    assert vote.status_code == 404
+    machine.release.set()
+    thread.join()
+    assert done["r"].status_code == 200
+    closed = store.get_post(BUSES_ID)
+    assert closed.running_check_id is None and closed.check_failures == 0
+    assert store.get_check(check.check_id).status == "done"
+    assert done["r"].json()["check_id"] == check.check_id
+
+
+def test_two_requests_for_a_new_post_run_it_once_and_the_second_polls_the_result():
+    machine = HeldMachine()
+    client = make(machine=machine)
+    first = {}
+    thread = threading.Thread(
+        target=lambda: first.setdefault("r", client.post("/checks", json={"url": BUSES}))
+    )
+    thread.start()
+    assert machine.entered.wait(5)
+    second = client.post("/checks", json={"url": BUSES})
+    assert second.status_code == 202 and second.json()["status"] == "running"
+    assert second.headers["Location"] == f"/checks/{second.json()['check_id']}"
+    assert schema_errors("Check", second.json()) == []
+    machine.release.set()
+    thread.join()
+    assert first["r"].status_code == 200 and first["r"].json()["from_cache"] is False
+    polled = client.get(second.headers["Location"]).json()
+    assert polled["status"] == "done" and polled["result"] == first["r"].json()["result"]
+    assert machine.calls == 1
+    assert len(first_checks(client.app.state.service.store)) == 1
+
+
+def test_a_check_taken_over_after_its_lease_writes_nothing_when_it_ends_late():
+    """4.2.2: the late close finds the post pointing to another check and gives up every write;
+    there is one first_check entry, and the late request answers with the stored result."""
+    machine = HeldFactChecks()
+    lease = 0.5
+    client = make(
+        Settings(firebase_project_id="test", external_timeout_s=3.0, check_lease_s=lease),
+        facts=machine,
+    )
+    store = client.app.state.service.store
+    late = {}
+    thread = threading.Thread(
+        target=lambda: late.setdefault("r", client.post("/checks", json={"url": BUSES}))
+    )
+    thread.start()
+    assert machine.entered.wait(5)
+    late_id = store.get_post(BUSES_ID).running_check_id
+    time.sleep(lease + 0.1)
+    winner = client.post("/checks", json={"url": BUSES})
+    assert winner.status_code == 200 and winner.json()["from_cache"] is False
+    stored, history = store.get_post(BUSES_ID), store.entries_of(BUSES_ID)
+    late_check = store.get_check(late_id)
+    machine.release.set()
+    thread.join()
+    assert late["r"].status_code == 200
+    assert late["r"].json()["from_cache"] is True
+    assert late["r"].json()["result"] == winner.json()["result"]
+    # Nothing of the late check was written: the post, the history and its own check document.
+    assert store.get_post(BUSES_ID) == stored and store.entries_of(BUSES_ID) == history
+    assert store.get_check(late_id) == late_check and late_check.status == "running"
+    assert len(first_checks(store)) == 1
+    # Its registration reads failed: the lease is over.
+    assert client.get(f"/checks/{late_id}").json()["status"] == "failed"
+    assert client.app.state.service.metrics.snapshot()["lease_taken_over:check"] == 1
+
+
+class StoppingGate(FakeGate):
+    """The gate finds no checkable claim."""
+
+    def check(self, text):
+        return self.act(GateResult("no_claim", "This post makes no factual claim."))
+
+
+def test_check_anyway_scores_a_post_the_gate_stopped_once_and_marks_it():
+    """FR-RG-5, FR-RG-6: a post the gate stopped is stored with its gate and no score. "Check
+    anyway" registers a new check on it, which scores it and marks the result overridden; after
+    that the stored result is the answer, with the override or without."""
+    machine = FakeMachine()
+    client = make(machine=machine, gate=StoppingGate())
+    store = client.app.state.service.store
+    stopped = client.post("/checks", json={"url": BUSES})
+    assert stopped.status_code == 200 and schema_errors("Check", stopped.json()) == []
+    result = stopped.json()["result"]
+    assert result["gate"] == {
+        "status": "no_claim",
+        "reason": "This post makes no factual claim.",
+        "overridden": False,
+    }
+    assert result["score"] is None and machine.calls == 0
+    assert store.entries_of(BUSES_ID) == []
+    # Without the override the stored gate result is the answer, and nothing is scored.
+    again = client.post("/checks", json={"url": BUSES}).json()
+    assert again["from_cache"] is True and again["result"] == result and machine.calls == 0
+
+    anyway = client.post("/checks", json={"url": BUSES, "override_gate": True})
+    assert anyway.status_code == 200 and schema_errors("Check", anyway.json()) == []
+    scored = anyway.json()
+    assert scored["from_cache"] is False and machine.calls == 1
+    gate = scored["result"]["gate"]
+    assert (gate["status"], gate["overridden"]) == ("no_claim", True)
+    assert scored["result"]["score"] is not None
+    assert scored["result"]["post"]["first_checked_at"] == result["post"]["first_checked_at"]
+    assert [e.cause for e in store.entries_of(BUSES_ID)] == ["first_check"]
+    assert store.get_post(BUSES_ID).running_check_id is None
+    # Scored once: the stored result answers every later request, the override included.
+    for body in ({"url": BUSES}, {"url": BUSES, "override_gate": True}):
+        later = client.post("/checks", json=body).json()
+        assert later["from_cache"] is True and later["result"] == scored["result"]
+    assert machine.calls == 1
+
+
+# ------------------------------------------------------------------ the poll (4.1.3, B.3)
+
+
+def test_a_poll_shows_the_stage_the_clock_gives_then_failed_past_the_lease_then_done():
+    clock = Clock()
+    machine = HeldMachine()
+    settings = Settings(firebase_project_id="test", external_timeout_s=3.0)
+    client = make(settings, clock=clock, machine=machine)
+    thread = threading.Thread(target=lambda: client.post("/checks", json={"url": BUSES}))
+    thread.start()
+    assert machine.entered.wait(5)
+    running = client.post("/checks", json={"url": BUSES}).json()
+    url = f"/checks/{running['check_id']}"
+    stages = []
+    # The boundaries: 0.74, 1.04, 1.44 (figure 4.16's typical times, Settings).
+    for at in (0.0, 0.5, 0.8, 1.2, 1.5, 30.0):
+        clock.moment = datetime(2026, 11, 7, 10, 0, 0, tzinfo=UTC) + timedelta(seconds=at)
+        polled = client.get(url).json()
+        assert schema_errors("Check", polled) == []
+        stages.append(polled["progress"]["stage"])
+    assert stages == [
+        "reading",
+        "reading",
+        "checking_claim",
+        "finding_fact_checks",
+        "scoring",
+        "scoring",
+    ]
+    clock.advance(settings.check_lease_s)
+    interrupted = client.get(url).json()
+    assert interrupted["status"] == "failed" and schema_errors("Check", interrupted) == []
+    assert interrupted["error"]["code"] == "service_unavailable"
+    assert interrupted["error"]["retry_after"] == settings.service_retry_after_s
+    # Nobody writes that it expired: the document still says running.
+    assert client.app.state.service.store.get_check(running["check_id"]).status == "running"
+    machine.release.set()
+    thread.join()
+    # The close checks only the pointer: no other request took the check over, so it closed.
+    done = client.get(url).json()
+    assert done["status"] == "done" and schema_errors("Check", done) == []
+    # The result is built from the post for the caller: after a vote, the caller's own.
+    vote = client.post(f"/posts/{BUSES_ID}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    assert vote.status_code == 200
+    mine = client.get(url, headers=auth("tok-alice")).json()["result"]["crowd"]
+    anyone = client.get(url).json()["result"]["crowd"]
+    assert mine["real_votes"] == 1 and anyone["real_votes"] is None
+
+
+# ------------------------------------------------------------------ reads and writes (277, 1684)
+
+
+class CountingStore(MemoryStore):
+    """Counts the reads and writes of documents, in and outside transactions (figure 4.5). The
+    rate limits are counted apart, as the design does."""
+
+    def __init__(self):
+        super().__init__()
+        self.reads: list[str] = []
+        self.writes: list[str] = []
+
+    def reset(self):
+        self.reads, self.writes = [], []
+
+    def __getattribute__(self, name):
+        attribute = super().__getattribute__(name)
+        if name.startswith(("get_", "put_", "append_", "delete_")) and callable(attribute):
+            kind = "reads" if name.startswith("get_") else "writes"
+
+            def counted(*args, **kwargs):
+                super(CountingStore, self).__getattribute__(kind).append(name)
+                return attribute(*args, **kwargs)
+
+            return counted
+        return attribute
+
+
+class HoldOnce(FakeFactChecks):
+    """While `hold` is set, the next lookup waits until the test lets it go."""
+
+    def __init__(self):
+        super().__init__("ok")
+        self.hold = threading.Event()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def lookup(self, post):
+        if self.hold.is_set():
+            self.hold.clear()
+            self.entered.set()
+            self.release.wait(5)
+        return super().lookup(post)
+
+
+def test_the_reads_and_writes_of_a_check_can_be_counted():
+    store = CountingStore()
+    machine = HoldOnce()
+    lease = 0.5
+    client = make(
+        Settings(firebase_project_id="test", external_timeout_s=3.0, check_lease_s=lease),
+        store=store,
+        facts=machine,
+    )
+    # A new post: the registration reads the post and writes the check and the pointer; the run
+    # reads the author; the close reads the post again and writes the history, the post and the
+    # check.
+    store.reset()
+    assert client.post("/checks", json={"text": "Buses are free from Monday."}).status_code == 200
+    assert store.reads == ["get_post", "get_post"]  # pasted text has no author to read
+    assert store.writes == ["put_check", "put_post", "append_history", "put_post", "put_check"]
+    store.reset()
+    machine.hold.set()
+    late = {}
+    thread = threading.Thread(
+        target=lambda: late.setdefault("r", client.post("/checks", json={"url": BUSES}))
+    )
+    thread.start()
+    assert machine.entered.wait(5)
+    assert store.reads == ["get_post", "get_author"]
+    assert store.writes == ["put_check", "put_post"]
+    # A check taken over: the post and the expired check it points to are read, then the two
+    # registration writes; the run and the close as for a new post.
+    time.sleep(lease + 0.1)
+    store.reset()
+    assert client.post("/checks", json={"url": BUSES}).status_code == 200
+    assert store.reads == ["get_post", "get_check", "get_author", "get_post"]
+    assert store.writes == ["put_check", "put_post", "append_history", "put_post", "put_check"]
+    # The late close reads the post and writes nothing.
+    store.reset()
+    machine.release.set()
+    thread.join()
+    assert late["r"].json()["from_cache"] is True
+    assert store.reads == ["get_post"] and store.writes == []
+    # A stored result: one read, no write.
+    store.reset()
+    assert client.post("/checks", json={"url": BUSES}).json()["from_cache"] is True
+    assert store.reads == ["get_post"] and store.writes == []
+
+
+# ------------------------------------------------------------------ table 4.9 and the limit T
+
+
+def documents(store, collection):
+    """Every document of a collection, in either store."""
+    if isinstance(store, MemoryStore):
+        return list(getattr(store, collection).values())
+    return [d.to_dict() for d in store._col(collection).stream()]
+
+
+PAGE_TEXT = "A sample page text that only the page shows."
+
+
+def test_a_private_or_deleted_link_drops_the_page_text_and_stores_no_result():
+    for reason in ("private", "deleted"):
+
+        class Gone(FakeReader):
+            def read(self, url, reason=reason):
+                raise Unreadable(reason)
+
+        client = make(reader=Gone())
+        store = client.app.state.service.store
+        response = client.post("/checks", json={"url": BUSES, "page_text": PAGE_TEXT})
+        assert response.status_code == 422 and schema_errors("Error", response.json()) == []
+        assert (response.json()["code"], response.json()["reason"]) == ("post_unreadable", reason)
+        assert not any(
+            holds_result(store.get_post(d["post"]["post_id"])) for d in store_posts(store)
+        )
+        assert documents(store, "history") == []
+        for collection in ("posts", "checks", "history"):
+            assert PAGE_TEXT not in repr(documents(store, collection)), collection
+        assert store.get_post(text_post_id(PAGE_TEXT)) is None
+        # The link's check closed failed, so the next request starts at once.
+        check = store.get_check(next(iter_checks(store)))
+        assert check.status == "failed" and check.error["reason"] == reason
+
+
+def store_posts(store):
+    return documents(store, "posts")
+
+
+def iter_checks(store):
+    return (d["check_id"] for d in documents(store, "checks"))
+
+
+def test_a_link_x_did_not_answer_is_checked_from_its_page_text_under_the_texts_id():
+    client = make(reader=FakeReader("http_5xx"))
+    store = client.app.state.service.store
+    response = client.post("/checks", json={"url": BUSES, "page_text": f"  {PAGE_TEXT} "})
+    assert response.status_code == 200 and schema_errors("Check", response.json()) == []
+    answer = response.json()
+    text_id = text_post_id(PAGE_TEXT)
+    assert answer["post_id"] == answer["result"]["post"]["post_id"] == text_id
+    post = answer["result"]["post"]
+    assert (post["source"], post["read_via"], post["url"], post["author_handle"]) == (
+        "text",
+        "page_text",
+        None,
+        None,
+    )
+    assert answer["result"]["machine"]["s"] is None
+    # The link's post was not read: it has no result, and its check failed as unreadable.
+    assert client.get(f"/posts/{BUSES_ID}").status_code == 404
+    assert not holds_result(store.get_post(BUSES_ID))
+    assert store.get_post(BUSES_ID).running_check_id is None
+    # Pasting the same text afterwards returns that stored result.
+    pasted = client.post("/checks", json={"text": PAGE_TEXT}).json()
+    assert pasted["from_cache"] is True and pasted["post_id"] == text_id
+    assert pasted["result"]["post"]["read_via"] == "page_text"
+    # So does the link with its page text, while X still does not answer.
+    again = client.post("/checks", json={"url": BUSES, "page_text": PAGE_TEXT}).json()
+    assert again["from_cache"] is True and again["post_id"] == text_id
+
+
+def test_a_gate_that_fails_or_is_slow_is_503_stores_no_result_and_the_next_check_runs():
+    for mode in ("error", "hang"):
+        gate = FakeGate(mode)
+        client = make(
+            Settings(firebase_project_id="test", gate_timeout_s=0.05, external_timeout_s=1.0),
+            gate=gate,
+        )
+        store = client.app.state.service.store
+        failed = client.post("/checks", json={"url": BUSES})
+        assert failed.status_code == 503, mode
+        assert failed.json()["code"] == "service_unavailable"
+        assert failed.headers["Retry-After"] == str(failed.json()["retry_after"])
+        record = store.get_post(BUSES_ID)
+        assert not holds_result(record) and record.running_check_id is None
+        assert record.check_failures == 0  # only the model's failures count (table 4.9)
+        gate.mode = "ok"
+        ran = client.post("/checks", json={"url": BUSES})
+        assert ran.status_code == 200 and ran.json()["from_cache"] is False
+        assert ran.json()["result"]["gate"] == {
+            "status": "pass",
+            "reason": None,
+            "overridden": False,
+        }
+
+
+def test_when_t_passes_the_check_is_503_stays_running_and_is_taken_over_after_its_lease():
+    reader = FakeReader("hang")
+    # Long enough for the second request below to find the registration within its lease on the
+    # emulator too.
+    lease = 1.0
+    client = make(
+        Settings(
+            firebase_project_id="test",
+            external_timeout_s=2.0,
+            public_timeout_s=0.2,
+            check_lease_s=lease,
+        ),
+        reader=reader,
+    )
+    store = client.app.state.service.store
+    started = time.monotonic()
+    late = client.post("/checks", json={"url": BUSES})
+    assert time.monotonic() - started < 0.9, "the wait was not cut to what was left of T"
+    assert late.status_code == 503 and late.json()["code"] == "service_unavailable"
+    assert late.json()["retry_after"] == 5
+    check_id = store.get_post(BUSES_ID).running_check_id
+    # Not closed (line 657): the registration stands until its lease ends.
+    assert store.get_check(check_id).status == "running"
+    assert client.post("/checks", json={"url": BUSES}).status_code == 202
+    time.sleep(lease + 0.1)
+    assert client.get(f"/checks/{check_id}").json()["status"] == "failed"
+    reader.mode = "ok"
+    again = client.post("/checks", json={"url": BUSES})
+    assert again.status_code == 200 and again.json()["check_id"] != check_id
+    assert client.app.state.service.metrics.snapshot()["lease_taken_over:check"] == 1
+
+
+class SlowLimits(MemoryStore):
+    """A store whose count of the rate limit takes 0.3 s."""
+
+    def hit(self, *args, **kwargs):
+        time.sleep(0.3)
+        return super().hit(*args, **kwargs)
+
+
+def test_t_covers_the_rate_limit_and_nothing_is_registered_once_it_has_passed():
+    """4.2.1: T bounds the route end to end, so the time the rate limit's count takes is inside
+    it; a request that is already past T registers no check and calls no module."""
+    reader, store = FakeReader(), SlowLimits()
+    client = make(
+        Settings(firebase_project_id="test", external_timeout_s=2.0, public_timeout_s=0.2),
+        store=store,
+        reader=reader,
+    )
+    late = client.post("/checks", json={"url": BUSES})
+    assert late.status_code == 503 and schema_errors("Error", late.json()) == []
+    assert late.json()["code"] == "service_unavailable" and late.json()["retry_after"] == 5
+    assert store.get_post(BUSES_ID) is None and count_documents(store, "checks") == 0
+    assert reader.calls == 0
+    assert client.app.state.service.metrics.snapshot()["check_failed:timeout"] == 1
+
+
+# ------------------------------------------------------------------ check_failed (B.2)
+
+
+def test_three_model_failures_in_a_row_make_the_post_check_failed_until_a_new_model():
+    store = make_store()
+    machine, reader, gate = FakeMachine("error"), FakeReader(), FakeGate()
+    client = make(store=store, machine=machine, reader=reader, gate=gate)
+    for _ in range(3):
+        assert client.post("/checks", json={"url": BUSES}).status_code == 503
+    record = store.get_post(BUSES_ID)
+    assert (record.check_failures, record.failed_model_version) == (3, "stub-0")
+    calls = (reader.calls, gate.calls, machine.calls)
+    refused = client.post("/checks", json={"url": BUSES})
+    assert refused.status_code == 422 and schema_errors("Error", refused.json()) == []
+    assert refused.json()["code"] == "check_failed" and refused.json()["retry_after"] is None
+    assert (reader.calls, gate.calls, machine.calls) == calls, "a module was called"
+    assert store.get_post(BUSES_ID) == record, "something was written"
+    # A new model version checks the post again, and its failures count from 1.
+    newer = make(
+        Settings(firebase_project_id="test", external_timeout_s=3.0, model_version="model-2"),
+        store=store,
+        machine=machine,
+    )
+    assert newer.post("/checks", json={"url": BUSES}).status_code == 503
+    record = store.get_post(BUSES_ID)
+    assert (record.check_failures, record.failed_model_version) == (1, "model-2")
+    # A check that ends with a result sets the count back to 0.
+    machine.mode = "ok"
+    assert newer.post("/checks", json={"url": BUSES}).status_code == 200
+    assert store.get_post(BUSES_ID).check_failures == 0
+
+
+def test_two_model_failures_then_a_result_never_reach_check_failed():
+    machine = FakeMachine("error")
+    client = make(machine=machine)
+    store = client.app.state.service.store
+    for _ in range(2):
+        assert (
+            client.post("/checks", json={"text": "Buses are free from Monday."}).status_code == 503
+        )
+    machine.mode = "ok"
+    done = client.post("/checks", json={"text": "Buses are free from Monday."})
+    assert done.status_code == 200
+    record = store.get_post(done.json()["post_id"])
+    assert (record.check_failures, record.failed_model_version) == (0, None)

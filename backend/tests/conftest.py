@@ -87,7 +87,8 @@ class FakeScheduler:
 
 
 class ReadingStub:
-    """Reads sample posts by status ID; anything else is private."""
+    """Reads sample posts by status ID; status 998 is X not answering (unavailable); anything
+    else is private."""
 
     def read(self, url):
         from backend.pipeline.interfaces import Unreadable
@@ -95,6 +96,8 @@ class ReadingStub:
         if "/status/1845" in url:
             text = "From next month all city buses will be free on weekends."
             return ReadPost("x", "oembed", url, "sample_city_news", "2026-10-12T08:30:00Z", text)
+        if "/status/998" in url:
+            raise RuntimeError("X answered 503")
         raise Unreadable("private")
 
 

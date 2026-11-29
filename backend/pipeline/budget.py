@@ -6,6 +6,7 @@ is dropped. A thread cannot be stopped, so a step that hangs keeps a worker busy
 the pool is sized for that, and a module that honours its own deadline never gets this far.
 """
 
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -26,6 +27,27 @@ class StepFailed(Exception):
         super().__init__(f"{step} failed: {cause}")
         self.step = step
         self.cause = cause
+
+
+class Deadline:
+    """A moment on the monotonic clock, taken once: a wait that must end by it waits at most what
+    is left (4.2.1: the limit T of a public route; 4.2.4: the one limit of the lookup and the model,
+    which run side by side)."""
+
+    def __init__(self, seconds: float, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self.seconds = seconds
+        self.at = clock() + seconds
+
+    def left(self) -> float:
+        return max(0.0, self.at - self._clock())
+
+    def passed(self) -> bool:
+        return self._clock() >= self.at
+
+    def cap(self, seconds: float) -> float:
+        """A step's own limit, cut to what is left."""
+        return min(seconds, self.left())
 
 
 class Budgets:

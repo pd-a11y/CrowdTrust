@@ -29,6 +29,7 @@ from .store import (
     REGISTRATION,
     AuthorRecord,
     CacheEntry,
+    CheckRecord,
     DayAnchor,
     EntryExists,
     FeedbackRecord,
@@ -175,10 +176,15 @@ class _Access:
         self._set("history", history_key(entry.post_id, entry.seq), asdict(entry))
 
     def get_check(self, check_id):
-        return self._get("checks", check_id)
+        # C.6: the scheduled jobs' leases are kept in the same collection, under REGISTRATION;
+        # such a key is no check's id.
+        if check_id.startswith(REGISTRATION):
+            return None
+        data = self._get("checks", check_id)
+        return record_from(CheckRecord, data) if data else None
 
     def put_check(self, check):
-        self._set("checks", check["check_id"], check)
+        self._set("checks", check.check_id, asdict(check))
 
     def get_registration(self, key):
         return self._get("checks", REGISTRATION + key)

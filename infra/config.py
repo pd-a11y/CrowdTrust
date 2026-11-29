@@ -72,6 +72,7 @@ CLOUD_RUN = (
 # The keys that become the revision's environment, read by backend/settings.py.
 RUNTIME = (
     "CROWDTRUST_STORE",
+    "FIRESTORE_DATABASE",
     "CROWDTRUST_ALLOWED_ORIGINS",
     "CHAIN_ID",
     "CHAIN_CONTRACT_ADDRESS",
@@ -89,6 +90,10 @@ RUNTIME = (
     "RECHECK_BATCH",
     "RECHECK_MAX_SECONDS",
     "CHECK_LEASE_S",
+    "PUBLIC_TIMEOUT_S",
+    "STAGE_READING_S",
+    "STAGE_CHECKING_CLAIM_S",
+    "STAGE_FINDING_FACT_CHECKS_S",
     "CHECKS_PER_MINUTE",
     "CHECKS_PER_DAY",
     "VOTES_PER_MINUTE",

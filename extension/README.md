@@ -10,6 +10,7 @@ Checks an X post with one click on the toolbar icon or a right-click on the post
 - Links to the website (How it works, How your vote is weighted, and the privacy policy, `privacy.html`) and to Sepolia Etherscan open in a new tab, through `chrome.tabs.create`.
 - The toolbar icon shows the current post's band, with the score in its title, so the band is never colour alone.
 - The last score seen for each post is kept in `chrome.storage.local` (post IDs and scores only), so a changed score can be flagged without sign-in. The reader's own answers to Was this explanation helpful? are kept there too, so a thumb stays pressed; the API counts the answers and keeps the reports, with no account (NFR-PR-1). Clear data on this device, on the account page, forgets all of these and keeps the sign-in and the privacy consent. Word details are asked for each time their section opens and are never kept.
+- A Check with CrowdTrust that finds no post where the user pointed opens the panel at the paste box (appendix B.13) and adds one to a count in `chrome.storage.local`, a number with no address and no text. The panel's next request reports it in `X-Client-Recognition-Failures` and, once the server has answered, takes it away (table 4.10); every request also names the extension's version in `X-Client-Version`. The count is not the reader's data, so Clear data on this device leaves it.
 
 ## Run it
 
@@ -24,7 +25,7 @@ Load `dist/` at `chrome://extensions` (Developer mode, Load unpacked). Start the
 
 ```bash
 npm run lint        # tsc, eslint
-npm run test        # vitest: manifest (permissions, host access), content-script selectors, icon, last-seen storage, Clear data
+npm run test        # vitest: manifest (permissions, host access), content-script selectors, icon, last-seen storage, the count of recognition failures, Clear data
 npm run test:e2e    # playwright loads dist/ into Chromium: entry points, page text, voting, the Menu, and UI Pass 7.9.1's states and links (tests/pass-7-9-1.spec.ts)
 npm run build       # production build; fails if the output still holds mock or fake sign-in code
 npm run key -- <path outside the repository>.pem   # generates the manifest key that fixes the extension ID

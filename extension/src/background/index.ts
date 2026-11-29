@@ -1,9 +1,11 @@
 import { isXPost } from '@shared/model/input';
 import { PENDING_KEY, type Message, type PagePost, type PendingCheck } from '../shared/messages';
+import { chromeRecognitionFailures } from '../shared/recognition-failures';
 import { showBand } from './icon';
 
 const MENU_ID = 'check';
 const X_PAGES = ['https://x.com/*', 'https://twitter.com/*'];
+const recognitionFailures = chromeRecognitionFailures();
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
 
@@ -28,6 +30,9 @@ export async function onMenuClick(info: chrome.contextMenus.OnClickData, tab?: c
   const post = (await readPointed(tabId)) ?? (link ? { url: link, page_text: null, handle: null, date: null } : null);
   await opened;
   await chrome.storage.session.set({ [PENDING_KEY]: { tabId, post: post ?? { url: '', page_text: null, handle: null, date: null }, at: Date.now() } satisfies PendingCheck });
+  // Appendix B.13: no status link where the user pointed, so the panel opens at the paste box. Counted for the next
+  // request to report (table 4.10); a count that can't be kept is lost, never an error in the menu.
+  if (!post) await recognitionFailures.add().catch(() => undefined);
 }
 
 chrome.contextMenus.onClicked.addListener((info, tab) => void onMenuClick(info, tab));

@@ -356,6 +356,30 @@ test('a vote refused with consent_required shows the notice, and after Agree the
   expect(sheetTitle(root)).toBeNull();
 });
 
+test('a vote refused with unauthorized asks to sign in, and after signing in again the vote is sent', async () => {
+  const { root, panel, calls, auth } = setup({}, new ApiError(401, 'unauthorized'), undefined, { agreed: '1', voteErrorOnce: true });
+  await auth.signInWithEmail('sample.reader@example.com', 'samplepassword');
+  await openResult(root, panel);
+  await click(root, 'Real');
+  expect(sheetTitle(root)).toBe('Sign in to vote');
+  expect(calls).toEqual([`vote ${f.ids.b} real mock-token-sample-email`]);
+  await click(root, 'Continue with Google');
+  expect(sheetTitle(root)).toBeNull();
+  expect(calls).toEqual([`vote ${f.ids.b} real mock-token-sample-email`, `vote ${f.ids.b} real mock-token-sample-google`]);
+});
+
+test('a vote refused with email_not_verified asks to verify, and after verifying the vote is sent', async () => {
+  const { root, panel, calls, auth } = setup({}, new ApiError(403, 'email_not_verified'), undefined, { voteErrorOnce: true });
+  await auth.signInWithEmail('sample.reader@example.com', 'samplepassword');
+  await openResult(root, panel);
+  await click(root, 'Fake');
+  expect(sheetTitle(root)).toBe('Verify your email');
+  expect(root.textContent).toContain('Your vote for Fake counts once your email is verified.');
+  await click(root, 'I’ve verified it');
+  expect(sheetTitle(root)).toBeNull();
+  expect(calls).toEqual([`vote ${f.ids.b} fake mock-token-sample-email`, `vote ${f.ids.b} fake mock-token-sample-email`]);
+});
+
 test('when recording the agreement fails, the vote is dropped and the result read again', async () => {
   const { root, panel, calls, auth } = setup({}, undefined, undefined, { me: notAgreed, consentError: new ApiError(503, 'service_unavailable') });
   await auth.signInWithEmail('sample.reader@example.com', 'samplepassword');

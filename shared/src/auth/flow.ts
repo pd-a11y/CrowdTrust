@@ -316,12 +316,13 @@ export class VoteFlow {
       this.o.panel.update({ ...result, score: voted.score, reasons: voted.reasons, crowd: voted.crowd }, null, this.me?.is_new_account ?? false);
     } catch (e) {
       const code = e instanceof ApiError ? e.code : null;
+      // Three refusals the user can put right: the vote is held again, and sent after signing in, verifying or agreeing.
+      if (code === 'unauthorized' || code === 'email_not_verified' || code === 'consent_required') this.vote = vote;
       if (code === 'unauthorized') return this.show({ kind: 'vote_sign_in', vote });
       if (code === 'email_not_verified') return this.show({ kind: 'verify', email: this.o.auth.current()?.email ?? '', vote, notYet: false });
       if (code === 'rate_limited') return this.o.panel.update(result, 'too_many_votes');
       if (code === 'consent_required') {
         this.me = null;
-        this.vote = vote;
         return this.show({ kind: 'privacy', next: 'vote' });
       }
       await this.refresh();

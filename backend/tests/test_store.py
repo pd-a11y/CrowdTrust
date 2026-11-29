@@ -20,6 +20,7 @@ from backend.adapters.store import (
     REASON_FIELDS,
     REGISTRATION,
     STORE_ONLY,
+    AuthorRecord,
     CacheEntry,
     CheckRecord,
     DayAnchor,
@@ -741,3 +742,118 @@ def test_the_index_file_holds_the_composite_indexes_the_queries_use():
         ("votes", (("uid", up), ("cast_at", down))),
     }
     assert len(indexes) == len(found)
+
+
+# ---- removing a post or an author (table 4.4, C.3, UC-12)
+
+
+def closing(entry):
+    """A stand-in for the chain recorder's close: a fixed hash, so the test can find it."""
+    entry.entry_hash = "c" * 64
+    entry.chain_status = "pending"
+    return entry
+
+
+def history_documents(store) -> dict[str, dict]:
+    """Every document of `history` by its key, as stored."""
+    if isinstance(store, MemoryStore):
+        return dict(store.history)
+    return {d.id: d.to_dict() for d in store._col("history").stream()}
+
+
+def erasable(store):
+    """x:1 with a closed first entry, an open votes entry of the same day and two votes, one of
+    them anonymised; x:2 beside it, which the erasure must not touch."""
+    store.put_post(post("x:1"))
+    store.put_post(post("x:2", post={**post().post, "post_id": "x:2"}))
+    day = {"day": "2026-10-11", "post_key": "b" * 64}
+    store.append_history(replace(entry("x:1", 1, "first_check"), **day, entry_hash="1" * 64))
+    store.append_history(replace(entry("x:1", 2, "votes", "open"), **day))
+    store.append_history(replace(entry("x:2", 1, "first_check"), **day, entry_hash="2" * 64))
+    store.put_vote(VoteRecord("x:1", "alice", "real", 500, "2026-10-11T12:00:00Z"))
+    store.put_vote(VoteRecord("x:1", None, "fake", 500, "2026-10-11T12:01:00Z", anonymised=True))
+    store.put_vote(VoteRecord("x:2", "alice", "real", 500, "2026-10-11T12:02:00Z"))
+
+
+def test_erasing_a_post_leaves_five_field_tombstones_under_random_keys(store):
+    """C.3: each entry becomes {day, post_key, seq, entry_hash, erased} under 32 random hex
+    characters, the open one closed first; the post, its k_post and its votes are gone; the
+    other post keeps everything."""
+    erasable(store)
+    leaves_before = [(e.post_key, e.seq) for e in store.history_closed_on("2026-10-11")]
+    assert store.erase_post("x:1", closing) == 2
+    assert store.get_post("x:1") is None and store.votes_of_post("x:1") == []
+    assert store.entries_of("x:1") == [] and store.get_entry("x:1", 1) is None
+    tombstones = {k: d for k, d in history_documents(store).items() if d.get("erased")}
+    assert len(tombstones) == 2
+    for key, document in tombstones.items():
+        assert len(key) == 32 and int(key, 16) >= 0 and "x:1" not in key
+        assert set(document) == {"day", "post_key", "seq", "entry_hash", "erased"}
+        assert document["erased"] is True and document["post_key"] == "b" * 64
+    assert sorted(d["entry_hash"] for d in tombstones.values()) == ["1" * 64, "c" * 64]
+    # The day's leaves: the same places, the open entry's now among them as it closed.
+    leaves = store.history_closed_on("2026-10-11")
+    assert [(e.post_key, e.seq) for e in leaves] == [("b" * 64, 1), ("b" * 64, 1), ("b" * 64, 2)]
+    assert leaves_before == [("b" * 64, 1), ("b" * 64, 1)]
+    assert [type(e).__name__ for e in leaves].count("ErasedEntry") == 2
+    assert store.get_post("x:2") is not None and len(store.votes_of_post("x:2")) == 1
+    assert [e.seq for e in store.entries_of("x:2")] == [1]
+
+
+def test_erasing_a_post_that_does_not_exist_writes_nothing(store):
+    erasable(store)
+    before = history_documents(store)
+    assert store.erase_post("x:9", closing) is None
+    assert history_documents(store) == before
+
+
+def test_an_erasure_that_does_not_fit_in_one_transaction_writes_nothing(store, monkeypatch):
+    """Firestore's limit on one transaction's writes: 2E + V + 1. Lowered here, so the test
+    needs no hundreds of entries."""
+    import backend.adapters.store as module
+
+    erasable(store)
+    assert module.erasure_writes(2, 2) == 7
+    monkeypatch.setattr(module, "TRANSACTION_WRITES", 6)
+    before = history_documents(store)
+    with pytest.raises(module.TooManyWrites) as refused:
+        store.erase_post("x:1", closing)
+    assert (refused.value.post_id, refused.value.writes) == ("x:1", 7)
+    assert history_documents(store) == before
+    assert store.get_post("x:1") is not None and len(store.votes_of_post("x:1")) == 2
+
+
+def test_no_entry_query_returns_a_tombstone_and_the_first_day_counts_them(store):
+    """C.3: entries_of, history_on_day, pending_entries, count_pending and get_entry read entries
+    only; first_history_day still finds the tombstones' day."""
+    erasable(store)
+    store.erase_post("x:1", closing)
+    store.erase_post("x:2", closing)
+    assert store.history_on_day("2026-10-11", "votes") == []
+    assert store.history_on_day("2026-10-11", "first_check") == []
+    assert store.pending_entries(10) == [] and store.count_pending() == 0
+    assert store.entries_of("x:2") == []
+    assert store.first_history_day() == "2026-10-11"
+    assert len(store.history_closed_on("2026-10-11")) == 3
+
+
+def test_an_authors_tombstone_keeps_the_handle_and_the_mark(store):
+    """Table 4.4: authors/{handle} becomes exactly {handle, removed}, in and outside a
+    transaction; it reads as a removed author with zero counts."""
+    store.put_author(AuthorRecord("a", 3, 1, 2, 1))
+    store.put_author_tombstone("a")
+    assert get_document(store, "authors", "a") == {"handle": "a", "removed": True}
+    assert store.get_author("a") == AuthorRecord("a", removed=True)
+    store.transaction(lambda tx: tx.put_author_tombstone("b"))
+    assert get_document(store, "authors", "b") == {"handle": "b", "removed": True}
+    assert store.get_author("b").removed is True
+
+
+def test_the_posts_of_an_author_by_their_handle(store):
+    store.put_post(post("x:3"))
+    store.put_post(post("x:1"))
+    store.put_post(post("x:2", post={**post().post, "post_id": "x:2", "author_handle": "b"}))
+    # A post with only its registration has no author yet.
+    store.put_post(PostRecord(post={"post_id": "x:4"}))
+    assert store.posts_of_author("a") == ["x:1", "x:3"]
+    assert store.posts_of_author("b") == ["x:2"] and store.posts_of_author("c") == []

@@ -137,6 +137,8 @@ def vote():
         ("stream", lambda s: s.history_closed_on("2026-10-12")),
         ("stream", lambda s: s.unrecorded_anchors()),
         ("count", lambda s: s.count_pending()),
+        ("stream", lambda s: s.posts_of_author("a")),
+        ("set", lambda s: s.put_author_tombstone("a")),
     ],
 )
 def test_each_call_outside_a_transaction_has_the_limit(kind, call):
@@ -169,6 +171,37 @@ def test_a_query_in_a_transaction_runs_in_it_and_has_the_limit():
     assert _Access(s, tx).votes_of_post("x:1") == []
     [(made, kwargs)] = s.db.calls
     assert made == "stream" and kwargs["transaction"] is tx and bounded(kwargs)
+
+
+class Found(Snapshot):
+    exists = True
+
+
+class FoundRef(Ref):
+    """A document that exists, so the erasure goes on to its queries."""
+
+    def get(self, **kwargs):
+        self.calls.append(("get", kwargs))
+        return Found()
+
+
+class FoundCollection(Collection):
+    def document(self, key):
+        return FoundRef(self.calls)
+
+
+def test_the_erasures_reads_run_in_its_transaction_and_have_the_limit():
+    """UC-12: erasing a post reads the post and queries its entries and its votes inside the one
+    transaction; each read has the store's limit, and its writes wait for the commit."""
+    s = store()
+    s.db.collection = lambda name: FoundCollection(s.db.calls)
+    tx = Transaction(s.db.calls)
+    assert _Access(s, tx).erase("x:1", lambda e: e) == 0
+    reads = [(made, kwargs) for made, kwargs in s.db.calls if not made.startswith("tx.")]
+    assert [made for made, _ in reads] == ["get", "stream", "stream"]
+    for _, kwargs in reads:
+        assert kwargs["transaction"] is tx and bounded(kwargs)
+    assert [made for made, _ in s.db.calls if made.startswith("tx.")] == ["tx.delete"]
 
 
 def test_without_a_limit_the_library_keeps_its_defaults():

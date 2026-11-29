@@ -313,7 +313,8 @@ def test_the_daily_task_closes_the_days_votes_anchors_the_log_and_records_the_ro
         key=lambda pair: (pair[0], pair[1]["seq"]),
     )
     assert audit_1["leaves"] == [
-        {"post_key": key, "seq": e["seq"], "entry_hash": e["entry_hash"]} for key, e in closed_1
+        {"post_key": key, "seq": e["seq"], "entry_hash": e["entry_hash"], "erased": False}
+        for key, e in closed_1
     ]
     assert (audit_1["leaves_before"], audit_1["entry_count"]) == (0, 3)
     leaves_1 = [leaf_hash(leaf["entry_hash"]) for leaf in audit_1["leaves"]]
@@ -324,7 +325,12 @@ def test_the_daily_task_closes_the_days_votes_anchors_the_log_and_records_the_ro
     # Day 2 extends the log by the second post's votes entry; day 1's entries did not change.
     assert (audit_2["leaves_before"], audit_2["entry_count"]) == (3, 4)
     assert audit_2["leaves"] == [
-        {"post_key": body_p["post_key"], "seq": 2, "entry_hash": entries_p[1]["entry_hash"]}
+        {
+            "post_key": body_p["post_key"],
+            "seq": 2,
+            "entry_hash": entries_p[1]["entry_hash"],
+            "erased": False,
+        }
     ]
     leaves_2 = leaves_1 + [leaf_hash(leaf["entry_hash"]) for leaf in audit_2["leaves"]]
     assert audit_2["merkle_root"] == merkle_root(leaves_2).hex()

@@ -23,7 +23,7 @@ from backend.service.errors import ServiceError
 from backend.service.settlement import fact_check_snapshot
 from backend.settings import Settings
 from backend.times import iso
-from tools import correct_fact_check
+from tools import admin, correct_fact_check
 
 from . import test_chain
 from .conftest import SPEC, agree, auth, make_store, schema_errors
@@ -505,7 +505,7 @@ def test_the_script_refuses_an_env_that_is_not_productions(tmp_path, monkeypatch
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "")
     env = tmp_path / "prod.env"
     env.write_text("# a comment\n\nCROWD_K=40\nCROWDTRUST_STORE=firestore\n", encoding="utf-8")
-    assert correct_fact_check.env_lines(env) == {"CROWD_K": "40", "CROWDTRUST_STORE": "firestore"}
+    assert admin.env_lines(env) == {"CROWD_K": "40", "CROWDTRUST_STORE": "firestore"}
     with pytest.raises(SystemExit) as stopped:
         correct_fact_check.main(["x:1", "--env", str(env)])
     assert stopped.value.code == 2  # GOOGLE_CLOUD_PROJECT is not set

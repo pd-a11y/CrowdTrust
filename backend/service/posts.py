@@ -115,14 +115,26 @@ class Posts(UseCase):
     def audit_day(self, day: str) -> dict:
         """GET /audit/{day}: the leaves the day added to the log, the closed entries whose day it
         is in (post_key, seq) order, and the day's anchor (step four of the outsider's check).
+
+        The leaf of a removed post's entry is its tombstone's hash, marked erased, without its
+        pseudonym: no route returns a removed post's post_key any more (UC-12), and the outsider
+        checks such a leaf by its place in the day's list alone (4.1.8, C.3).
         """
         anchor = self.store.get_anchor(day)
         if anchor is None:
             raise ServiceError("not_found", "No anchor for that day.")
-        leaves = [
-            {"post_key": e.post_key, "seq": e.seq, "entry_hash": e.entry_hash}
-            for e in self.store.history_closed_on(day)
-        ]
+        leaves = []
+        for entry in self.store.history_closed_on(day):
+            # A tombstone (ErasedEntry) has `erased`; an entry has no such field.
+            erased = getattr(entry, "erased", False)
+            leaves.append(
+                {
+                    "post_key": None if erased else entry.post_key,
+                    "seq": entry.seq,
+                    "entry_hash": entry.entry_hash,
+                    "erased": erased,
+                }
+            )
         return {
             "day": day,
             "leaves_before": anchor.leaves_before,

@@ -923,11 +923,22 @@ export interface components {
         /** @description 32 bytes as 64 lowercase hex characters. */
         Hex64: string;
         AuditLeaf: {
-            post_key: components["schemas"]["Hex64"];
+            /** @description The entry's pseudonym; null exactly when `erased` is true. */
+            post_key: components["schemas"]["Hex64"] | null;
             seq: number;
             entry_hash: components["schemas"]["Hex64"];
+            /**
+             * @description True for the leaf of a removed post's entry, which keeps only its place in the log (system
+             *     design 4.1.8): its hash stays, so every day's root still rebuilds, and its pseudonym is no
+             *     longer returned.
+             */
+            erased: boolean;
         };
-        /** @description What a day added to the Merkle log of closed history entries, and the day's anchor (FR-HS-7). */
+        /**
+         * @description What a day added to the Merkle log of closed history entries, and the day's anchor (FR-HS-7). An
+         *     erased leaf is checked by its place in the list only: it joins the log like any other leaf, and
+         *     no event is looked up for it (system design 4.1.8).
+         */
         AuditDay: {
             /** Format: date */
             day: string;

@@ -9,8 +9,12 @@ ScoreRecorded events by its pseudonym, compares their fields, and reports how lo
 the block recorded it (and how long a pending entry has waited); step 3 recomputes every closed
 entry's hash from the history and the event's vote counts; step 4 rebuilds the Merkle log day by day
 from GET /audit/{day}, back to the first anchor, and compares each day's root and count with its
-DayRecorded event. Entries recorded or waiting more than two hours after their time are listed as
-late, which fails no step. The exit status is 0 when every step passes and 1 otherwise.
+DayRecorded event. The leaves of a removed post's entries are marked erased: they are checked by
+their place in the log only, and step 4 prints how many there are on each day and in all, so a
+lawful erasure is not taken for tampering. A removed post's own history is 404, so its steps 1 to 3
+cannot run: the script then stops with "no history". Entries recorded or waiting more than two hours
+after their time are listed as late, which fails no step. The exit status is 0 when every step
+passes and 1 otherwise.
 """
 
 import argparse

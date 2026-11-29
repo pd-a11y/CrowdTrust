@@ -1,13 +1,15 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.5.0
+  version: 1.6.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: thirteen public paths for the Chrome extension and the web version, which both use this one
     API (FR-CL-4), a health check, and three internal routes that only Cloud Scheduler calls.
 
-    This file is the contract. Every API change starts here, then the code (NFR-MT-1).
+    This file is the contract. Every API change starts here, then the code (NFR-MT-1). Version 1.6
+    added `erased` to the leaves of `GET /audit/{day}`, for the entries of a removed post (system
+    design 4.1.8).
 
     Conventions
     - The backend computes bands, thresholds and reasons. Clients only display them.
@@ -1530,19 +1532,31 @@ components:
 
     AuditLeaf:
       type: object
-      required: [post_key, seq, entry_hash]
+      required: [post_key, seq, entry_hash, erased]
       properties:
         post_key:
-          $ref: '#/components/schemas/Hex64'
+          description: The entry's pseudonym; null exactly when `erased` is true.
+          oneOf:
+            - $ref: '#/components/schemas/Hex64'
+            - type: 'null'
         seq:
           type: integer
           minimum: 1
         entry_hash:
           $ref: '#/components/schemas/Hex64'
+        erased:
+          type: boolean
+          description: |
+            True for the leaf of a removed post's entry, which keeps only its place in the log (system
+            design 4.1.8): its hash stays, so every day's root still rebuilds, and its pseudonym is no
+            longer returned.
 
     AuditDay:
       type: object
-      description: What a day added to the Merkle log of closed history entries, and the day's anchor (FR-HS-7).
+      description: |
+        What a day added to the Merkle log of closed history entries, and the day's anchor (FR-HS-7). An
+        erased leaf is checked by its place in the list only: it joins the log like any other leaf, and
+        no event is looked up for it (system design 4.1.8).
       required: [day, leaves_before, entry_count, leaves, merkle_root, chain_status, recorded_at, tx_hash, explorer_url]
       properties:
         day:

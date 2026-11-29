@@ -19,6 +19,7 @@ from .store import (
     CheckRecord,
     DayAnchor,
     EntryExists,
+    ErasedEntry,
     FeedbackRecord,
     HistoryEntry,
     JobRegistration,
@@ -30,13 +31,18 @@ from .store import (
     Transaction,
     UserRecord,
     VoteRecord,
+    author_tombstone,
+    check_writes,
     count_hit,
     due_by,
+    erased_key,
     feedback_key,
+    history_from,
     history_key,
     job_key,
     record_from,
     report_key,
+    tombstone_of,
     user_from,
     vote_key,
 )
@@ -197,6 +203,39 @@ class MemoryStore:
         with self._lock:
             self.authors[author.handle] = asdict(author)
 
+    def put_author_tombstone(self, handle: str) -> None:
+        with self._lock:
+            self.authors[handle] = author_tombstone(handle)
+
+    def posts_of_author(self, handle: str) -> list[str]:
+        with self._lock:
+            return sorted(
+                post_id
+                for post_id, d in self.posts.items()
+                if d["post"].get("author_handle") == handle
+            )
+
+    def erase_post(self, post_id: str, close: Callable[[HistoryEntry], HistoryEntry]) -> int | None:
+        """Under the store's lock, every read first and every write after, as in Firestore."""
+        with self._lock:
+            if post_id not in self.posts:
+                return None
+            entry_keys = [k for k, e in self._live() if e["post_id"] == post_id]
+            vote_keys = [k for k, v in self.votes.items() if v["post_id"] == post_id]
+            check_writes(post_id, len(entry_keys), len(vote_keys))
+            tombstones = [
+                tombstone_of(self._read(HistoryEntry, self.history[key]), close)
+                for key in entry_keys
+            ]
+            for tombstone in tombstones:
+                self.history[erased_key()] = tombstone.document()
+            for key in entry_keys:
+                del self.history[key]
+            for key in vote_keys:
+                del self.votes[key]
+            del self.posts[post_id]
+            return len(entry_keys)
+
     # ---- feedback and reports (FR-CL-7, FR-CL-8)
 
     def get_feedback(self, post_id: str, participant_id: str) -> FeedbackRecord | None:
@@ -231,8 +270,13 @@ class MemoryStore:
 
     # ---- history
 
+    def _live(self) -> list[tuple[str, dict]]:
+        """The history documents that are entries, with their keys: every one but the tombstones
+        of erased posts, which no entry query returns (C.3)."""
+        return [(key, e) for key, e in self.history.items() if not e.get("erased")]
+
     def _entries(self, keep: Callable[[dict], bool]) -> list[HistoryEntry]:
-        return [self._read(HistoryEntry, e) for e in self.history.values() if keep(e)]
+        return [self._read(HistoryEntry, e) for _, e in self._live() if keep(e)]
 
     def append_history(self, entry: HistoryEntry) -> None:
         with self._lock:
@@ -263,18 +307,22 @@ class MemoryStore:
 
     def count_pending(self) -> int:
         with self._lock:
-            return sum(1 for e in self.history.values() if e["chain_status"] == "pending")
+            return sum(1 for _, e in self._live() if e["chain_status"] == "pending")
 
     def history_on_day(self, day: str, cause: str) -> list[HistoryEntry]:
         with self._lock:
             found = self._entries(lambda e: e["day"] == day and e["cause"] == cause)
             return sorted(found, key=lambda e: (e.post_id, e.seq))
 
-    def history_closed_on(self, day: str) -> list[HistoryEntry]:
-        """The leaves a day adds to the Merkle log: its closed entries, in (post_key, seq) order
-        (4.1.8, 4.2.4)."""
+    def history_closed_on(self, day: str) -> list[HistoryEntry | ErasedEntry]:
+        """The leaves a day adds to the Merkle log: its closed entries and the tombstones of erased
+        ones, in (post_key, seq) order (4.1.8, 4.2.4, C.3)."""
         with self._lock:
-            found = self._entries(lambda e: e["day"] == day and e.get("entry_hash") is not None)
+            found = [
+                history_from(copy.deepcopy(e))
+                for e in self.history.values()
+                if e["day"] == day and e.get("entry_hash") is not None
+            ]
             return sorted(found, key=lambda e: (e.post_key, e.seq))
 
     # ---- the chain: day anchors

@@ -26,6 +26,7 @@ from .identity import Identity
 from .jobs import Jobs
 from .leases import Leases
 from .posts import Posts
+from .removal import Removals
 from .settlement import Corrections
 from .vote import Votes
 
@@ -37,7 +38,7 @@ def _no_identity_provider(uid: str) -> None:
 class Service:
     """The facade of figure 4.4. Routes call these methods and nothing else of the service layer;
     each method hands the call to the use case that owns it (check.py, posts.py, vote.py,
-    account.py, jobs.py, settlement.py)."""
+    account.py, jobs.py, settlement.py, removal.py)."""
 
     def __init__(
         self,
@@ -72,6 +73,7 @@ class Service:
         self.jobs = Jobs(deps, self.posts, self.leases)
         self.explanations = Explanations(deps, self.posts)
         self.corrections = Corrections(deps, self.posts)
+        self.removals = Removals(deps)
 
     # ------------------------------------------------------------------ Check
     # register, run the pipeline, store the result, close
@@ -152,6 +154,21 @@ class Service:
 
     def preview_correction(self, post_id: str) -> dict:
         return self.corrections.preview(post_id)
+
+    # ------------------------------------------------------------------ Removal
+    # an administrator's operations, run through a script; no route reaches them (UC-12, C.2)
+
+    def erasure(self, post_id: str) -> dict | None:
+        return self.removals.erasure(post_id)
+
+    def erasures_of_author(self, handle: str) -> list[dict]:
+        return self.removals.erasures_of_author(handle)
+
+    def erase_post(self, post_id: str) -> dict:
+        return self.removals.erase_post(post_id)
+
+    def remove_author(self, handle: str) -> dict:
+        return self.removals.remove_author(handle)
 
     # ------------------------------------------------------------------ health
 

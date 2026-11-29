@@ -40,13 +40,18 @@ from .store import (
     ReportRecord,
     StoreUnavailable,
     VoteRecord,
+    author_tombstone,
+    check_writes,
     count_hit,
     due_by,
+    erased_key,
     feedback_key,
+    history_from,
     history_key,
     job_key,
     record_from,
     report_key,
+    tombstone_of,
     user_from,
     vote_key,
 )
@@ -154,23 +159,46 @@ class _Access:
     def delete_vote(self, post_id, uid):
         self._delete("votes", vote_key(post_id, uid))
 
-    def votes_of_post(self, post_id):
-        """A post's votes, earliest first (index post_id + cast_at). In a transaction the query
-        runs in it (`stream(transaction=...)`), so its documents join the transaction's reads and
-        a vote that lands before the commit makes the commit fail and run again."""
-        from google.cloud.firestore_v1.base_query import FieldFilter
-
-        query = (
-            self._store._col("votes")
-            .where(filter=FieldFilter("post_id", "==", post_id))
-            .order_by("cast_at")
-        )
+    def _documents(self, query) -> list:
+        """A query's documents, bounded by the store's limit. In a transaction the query runs in
+        it (`stream(transaction=...)`), so its documents join the transaction's reads and a write
+        to one of them before the commit makes the commit fail and run again."""
         bound = self._store._bound()
         if self._tx is not None:
-            documents = query.stream(transaction=self._tx, **bound)
-        else:
-            documents = query.stream(**bound)
+            return list(query.stream(transaction=self._tx, **bound))
+        return list(query.stream(**bound))
+
+    def _of_post(self, collection: str, post_id: str):
+        """The query on a collection's `post_id`, equality on one field."""
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        return self._store._col(collection).where(filter=FieldFilter("post_id", "==", post_id))
+
+    def votes_of_post(self, post_id):
+        """A post's votes, earliest first (index post_id + cast_at), in the transaction when there
+        is one (`_documents`)."""
+        documents = self._documents(self._of_post("votes", post_id).order_by("cast_at"))
         return [record_from(VoteRecord, _from_doc(d.to_dict())) for d in documents]
+
+    def erase(self, post_id, close):
+        """The reads and writes of FirestoreStore.erase_post, in this transaction: the post, its
+        entries and its votes are read first (the two queries in the transaction); then the
+        tombstones, under random keys, and the deletions, the votes by their references, so the
+        random key of an anonymised vote never leaves the store."""
+        if self._get("posts", post_id) is None:
+            return None
+        entries = self._documents(self._of_post("history", post_id))
+        votes = self._documents(self._of_post("votes", post_id))
+        check_writes(post_id, len(entries), len(votes))
+        tombstones = [
+            tombstone_of(record_from(HistoryEntry, _from_doc(d.to_dict())), close) for d in entries
+        ]
+        for tombstone in tombstones:
+            self._set("history", erased_key(), tombstone.document())
+        for document in entries + votes:
+            self._tx.delete(document.reference)
+        self._delete("posts", post_id)
+        return len(entries)
 
     def get_user(self, uid):
         return user_from(uid, self._get("users", uid))
@@ -187,6 +215,9 @@ class _Access:
 
     def put_author(self, author):
         self._set("authors", author.handle, asdict(author))
+
+    def put_author_tombstone(self, handle):
+        self._set("authors", handle, author_tombstone(handle))
 
     def append_history(self, entry):
         """A create: Firestore refuses it, and with it the whole transaction, if the key exists."""
@@ -375,6 +406,9 @@ class FirestoreStore:
     def put_author(self, author):
         return self._guard(self._plain.put_author, author)
 
+    def put_author_tombstone(self, handle):
+        return self._guard(self._plain.put_author_tombstone, handle)
+
     def append_history(self, entry):
         return self._guard(self._plain.append_history, entry)
 
@@ -496,10 +530,13 @@ class FirestoreStore:
         return sorted(self._records(HistoryEntry, query), key=lambda e: (e.post_id, e.seq))
 
     def history_closed_on(self, day):
-        """The day's closed entries, in (post_key, seq) order: the query is on `day` alone (a
-        single-field index), and the day's open entries, which have no hash, are left out."""
+        """The day's closed entries and the tombstones of erased ones, in (post_key, seq) order:
+        the query is on `day` alone (a single-field index), and the day's open entries, which have
+        no hash, are left out. The other entry queries need no such care: a tombstone has no
+        `post_id`, `cause` or `chain_status`, so their conditions never match one (C.3)."""
         query = self._col("history").where(filter=self._field("day", "==", day))
-        closed = [e for e in self._records(HistoryEntry, query) if e.entry_hash is not None]
+        found = [history_from(_from_doc(d.to_dict())) for d in self._stream(query)]
+        closed = [e for e in found if e.entry_hash is not None]
         return sorted(closed, key=lambda e: (e.post_key, e.seq))
 
     def unrecorded_anchors(self):
@@ -519,9 +556,21 @@ class FirestoreStore:
         return found[0] if found else None
 
     def first_history_day(self):
+        """The earliest `day` in `history`, tombstones included (they keep their day)."""
         query = self._col("history").order_by("day").limit(1)
         found = [d.to_dict()["day"] for d in self._stream(query)]
         return found[0] if found else None
+
+    # ---- removing a post or an author (table 4.4, C.3, UC-12)
+
+    def posts_of_author(self, handle):
+        """Equality on `post.author_handle` (a single-field index); the documents' ids, sorted."""
+        query = self._col("posts").where(filter=self._field("post.author_handle", "==", handle))
+        return sorted(d.id for d in self._stream(query))
+
+    def erase_post(self, post_id, close):
+        """One transaction (`_Access.erase`), run again after ABORTED like any other."""
+        return self.transaction(lambda tx: tx.erase(post_id, close))
 
     # ---- rate limits (4.1.7)
 

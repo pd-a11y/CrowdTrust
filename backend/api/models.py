@@ -1,4 +1,4 @@
-"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.5)."""
+"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.6)."""
 
 from typing import Literal, Self
 
@@ -198,9 +198,11 @@ class History(Model):
 
 
 class AuditLeaf(Model):
-    post_key: str
+    # None exactly when `erased`: a removed post's leaf keeps only its place (4.1.8, C.3).
+    post_key: str | None
     seq: int = Field(ge=1)
     entry_hash: str
+    erased: bool
 
 
 class AuditDay(Model):

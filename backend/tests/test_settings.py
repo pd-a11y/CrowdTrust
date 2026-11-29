@@ -26,6 +26,11 @@ PROD_KEYS = (
     "REPORTS_PER_MINUTE",
     "REPORTS_PER_DAY",
     "FEEDBACK_PER_MINUTE",
+    "REPORT_MIN_VOTES",
+    "REPORT_NEW_SHARE",
+    "REPORT_CONCENTRATION",
+    "REPORT_SURGE",
+    "REPORT_SAME_EMAIL",
 )
 
 
@@ -54,13 +59,25 @@ def test_the_rate_limits_are_settings_with_the_designs_defaults(clean):
     assert (s.checks_per_minute, s.checks_per_day) == (30, 1000)
     assert (s.votes_per_minute, s.votes_per_day) == (10, 100)
     assert (s.reports_per_minute, s.reports_per_day, s.feedback_per_minute) == (10, 100, 10)
-    for key, value in zip(PROD_KEYS[-7:], range(1, 8), strict=True):
+    for key, value in zip(PROD_KEYS[-12:-5], range(1, 8), strict=True):
         clean.setenv(key, str(value))
     s = Settings()
     limits = (s.checks_per_minute, s.checks_per_day, s.votes_per_minute, s.votes_per_day)
     assert limits + (s.reports_per_minute, s.reports_per_day, s.feedback_per_minute) == tuple(
         range(1, 8)
     )
+
+
+def test_the_daily_reports_thresholds_are_settings_with_provisional_defaults(clean):
+    """4.1.7, C.2: the design gives no numbers for the report of suspicious votes."""
+    s = Settings()
+    assert (s.report_min_votes, s.report_new_share, s.report_concentration) == (5, 0.8, 0.9)
+    assert (s.report_surge, s.report_same_email) == (3.0, 2)
+    for key, value in zip(PROD_KEYS[-5:], ("8", "0.7", "0.95", "4", "3"), strict=True):
+        clean.setenv(key, value)
+    s = Settings()
+    assert (s.report_min_votes, s.report_new_share, s.report_concentration) == (8, 0.7, 0.95)
+    assert (s.report_surge, s.report_same_email) == (4.0, 3)
 
 
 def test_the_environment_overrides_them(clean):

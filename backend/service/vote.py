@@ -32,7 +32,7 @@ class Votes(UseCase):
             # writes (4.1.4, C.1).
             user = self.accounts.account_of(tx, identity.uid)
             if user is not None and user.disabled_at:
-                # Disabled after its votes were voided (C.2): refused like a deleted account,
+                # Disabled by voiding a group of accounts (C.2): refused like a deleted account,
                 # before anything else is read, writing nothing.
                 raise ServiceError("unauthorized", "The account is disabled.")
             if user is None or not user.privacy_notice_version:

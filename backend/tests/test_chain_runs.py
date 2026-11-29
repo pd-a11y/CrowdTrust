@@ -828,7 +828,10 @@ def test_the_reads_and_writes_of_a_batch_run_and_a_daily_run():
     """Beside table 4.8. A batch run that sends n entries, confirmed within its wait, before any
     day is anchored: 2n + 12 reads and n + 5 writes. A daily run with one day to anchor, V vote
     entries to close and L leaves: 3V + L + 21 reads and V + 8 writes (each closing transaction
-    and the anchor's own read the registration first, C.7). Of those reads, table 4.10's figures
+    and the anchor's own read the registration first, C.7), and the day's report of suspicious
+    votes before it (4.1.7): the newest anchor, the day's vote entries, and for each of their
+    posts the post, its votes and each voter's account, here one vote by one account, so 1 + 4V
+    reads, which table 4.8 does not count. Of those reads, table 4.10's figures
     take the newest anchor and the one a week before it (the wallet's days left; a batch run
     before the first anchor reads only the first) and, at the end, a page of the pending entries
     and their count (the backlog)."""
@@ -852,4 +855,5 @@ def test_the_reads_and_writes_of_a_batch_run_and_a_daily_run():
     store.reset()
     assert run(client, "daily")["processed"] == 1
     v, leaves = 1, 2  # the vote entry, closed by the run, and the day's first score
-    assert (len(store.reads), len(store.writes)) == (3 * v + leaves + 21, v + 8)
+    report = 1 + 4 * v
+    assert (len(store.reads), len(store.writes)) == (3 * v + leaves + 21 + report, v + 8)

@@ -21,6 +21,7 @@ from ..settings import Settings
 from .account import Accounts
 from .base import Deps
 from .check import Checks
+from .daily_report import DailyReports, PostReport
 from .explanation import Explanations
 from .identity import Identity
 from .jobs import Jobs
@@ -28,6 +29,7 @@ from .leases import Leases
 from .posts import Posts
 from .removal import Removals
 from .settlement import Corrections
+from .voiding import Voiding
 from .vote import Votes
 
 
@@ -38,7 +40,7 @@ def _no_identity_provider(uid: str) -> None:
 class Service:
     """The facade of figure 4.4. Routes call these methods and nothing else of the service layer;
     each method hands the call to the use case that owns it (check.py, posts.py, vote.py,
-    account.py, jobs.py, settlement.py, removal.py)."""
+    account.py, jobs.py, daily_report.py, settlement.py, removal.py, voiding.py)."""
 
     def __init__(
         self,
@@ -70,10 +72,12 @@ class Service:
         self.leases = Leases(deps)
         self.checks = Checks(deps, self.posts)
         self.votes = Votes(deps, self.posts, self.accounts)
-        self.jobs = Jobs(deps, self.posts, self.leases)
+        self.daily_reports = DailyReports(deps)
+        self.jobs = Jobs(deps, self.posts, self.leases, self.daily_reports)
         self.explanations = Explanations(deps, self.posts)
         self.corrections = Corrections(deps, self.posts)
         self.removals = Removals(deps)
+        self.voiding = Voiding(deps, self.posts, self.accounts)
 
     # ------------------------------------------------------------------ Check
     # register, run the pipeline, store the result, close
@@ -113,6 +117,10 @@ class Service:
     def explanation(self, post_id: str) -> dict:
         return self.explanations.explanation(post_id)
 
+    def problem_reports(self, option: str | None = None, since: str | None = None) -> list[dict]:
+        """The stored reports for the person on call, read by a script; no route (UC-14)."""
+        return self.posts.problem_reports(option, since)
+
     # ------------------------------------------------------------------ Vote
     # one transaction: vote, new score, today's entry
 
@@ -145,6 +153,21 @@ class Service:
 
     def chain_daily(self, day: str | None = None) -> dict:
         return self.jobs.run("chain_daily", self.jobs.chain_daily, day=day)
+
+    # ------------------------------------------------------------------ Suspicious votes
+    # the daily report, read again by an administrator's script; no route (4.1.7, C.2)
+
+    def suspicious_votes(self, day: str) -> list[PostReport]:
+        return self.daily_reports.report(day)
+
+    # ------------------------------------------------------------------ Voiding
+    # an administrator's operation after checking the report (4.1.7, C.2): a script, no route
+
+    def void_accounts(self, uids: list[str]) -> dict:
+        return self.voiding.void(uids)
+
+    def preview_void(self, uids: list[str]) -> dict:
+        return self.voiding.preview(uids)
 
     # ------------------------------------------------------------------ Corrections
     # an administrator's operation (4.2.5, item six of the runbook): a script calls it, no route

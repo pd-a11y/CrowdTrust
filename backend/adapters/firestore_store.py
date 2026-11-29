@@ -561,6 +561,10 @@ class FirestoreStore:
         found = [d.to_dict()["day"] for d in self._stream(query)]
         return found[0] if found else None
 
+    def all_reports(self):
+        """Every document of `reports`: a query on the whole collection, which needs no index."""
+        return self._records(ReportRecord, self._col("reports"))
+
     # ---- removing a post or an author (table 4.4, C.3, UC-12)
 
     def posts_of_author(self, handle):

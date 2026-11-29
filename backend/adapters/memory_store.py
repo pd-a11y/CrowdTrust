@@ -258,6 +258,10 @@ class MemoryStore:
         with self._lock:
             self.reports[report_key(report.post_id, report.option, report.note)] = asdict(report)
 
+    def all_reports(self) -> list[ReportRecord]:
+        with self._lock:
+            return [self._read(ReportRecord, data) for data in self.reports.values()]
+
     # ---- the fact-check cache (figure 4.3, FR-FC-4)
 
     def get_cache(self, claim_hash: str) -> CacheEntry | None:

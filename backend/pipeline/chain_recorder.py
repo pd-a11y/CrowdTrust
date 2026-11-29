@@ -150,15 +150,27 @@ class ChainRecorder:
         previous = self.store.latest_anchor_before(next_day(target))
         if previous is not None:
             log = MerkleLog.from_hex(previous.entry_count, previous.subtree_hashes)
-            day = next_day(previous.day)
         else:
             log = MerkleLog()
-            day = self.store.first_history_day()
-        anchors = []
+        return [
+            self._anchor_day(run_id, day, log, balance_wei)
+            for day in self._days_after(previous, target)
+        ]
+
+    def days_to_anchor(self, target: str) -> list[str]:
+        """The days `anchor_days(…, target)` would anchor now, in date order, writing nothing: the
+        daily job reports each of them before it anchors them (4.1.7)."""
+        return self._days_after(self.store.latest_anchor_before(next_day(target)), target)
+
+    def _days_after(self, previous: DayAnchor | None, target: str) -> list[str]:
+        """The days from the one after `previous` (from the first day of the history when there
+        is no anchor) up to `target`."""
+        day = next_day(previous.day) if previous is not None else self.store.first_history_day()
+        days = []
         while day is not None and day <= target:
-            anchors.append(self._anchor_day(run_id, day, log, balance_wei))
+            days.append(day)
             day = next_day(day)
-        return anchors
+        return days
 
     def _anchor_day(
         self, run_id: str, day: str, log: MerkleLog, balance_wei: str | None = None

@@ -74,6 +74,16 @@ class Settings:
     # FR-VT-3: a new account's vote weighs at most this much; who is new is the crowd module's
     # rule (C.2: no vote of the account settled yet).
     new_account_cap: float = field(default_factory=lambda: _float("NEW_ACCOUNT_CAP", 0.2))
+    # 4.1.7, C.2: the daily report of suspicious votes lists a post when at least
+    # `report_min_votes` votes were cast on it that day and the share of them from new accounts,
+    # their concentration on one side and their surge over the post's earlier daily rate each
+    # reach their threshold; or when `report_same_email` of the day's voters share a normalised
+    # email. The design gives no numbers: these are provisional, to be set by the team.
+    report_min_votes: int = field(default_factory=lambda: _int("REPORT_MIN_VOTES", 5))
+    report_new_share: float = field(default_factory=lambda: _float("REPORT_NEW_SHARE", 0.8))
+    report_concentration: float = field(default_factory=lambda: _float("REPORT_CONCENTRATION", 0.9))
+    report_surge: float = field(default_factory=lambda: _float("REPORT_SURGE", 3.0))
+    report_same_email: int = field(default_factory=lambda: _int("REPORT_SAME_EMAIL", 2))
     recheck_days: int = field(default_factory=lambda: _int("RECHECK_DAYS", 30))
     # 3.6: the pseudo-count k of the crowd's weight g(n) = n / (n + k), set to 40 by the crowd
     # simulator (F12, crowd/README.md).

@@ -553,6 +553,19 @@ def test_a_report_is_keyed_by_post_and_digest_and_keeps_its_expiry(store):
     assert report_key("x:1", "broken_link", "404") == f"x:1__{digest}"
 
 
+def test_every_stored_report_is_read_back(store):
+    first = ReportRecord(
+        "x:1", "broken_link", "404", 2, "2026-10-12T04:00:00Z", "2026-11-11T04:00:00.000000Z"
+    )
+    second = ReportRecord(
+        "x:2", "other", "", 1, "2026-10-13T04:00:00.5Z", "2026-11-12T04:00:00.000000Z"
+    )
+    assert store.all_reports() == []
+    for report in (first, second):
+        store.put_report(report)
+    assert sorted(store.all_reports(), key=lambda r: r.post_id) == [first, second]
+
+
 def protocol_methods(protocol) -> dict[str, list[str]]:
     """The methods a Protocol declares, with their parameter names (without self)."""
     names = {}

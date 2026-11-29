@@ -10,16 +10,25 @@ import secrets
 import threading
 from collections.abc import Callable
 from dataclasses import asdict
+from datetime import datetime
 from typing import TypeVar
 
 from .store import (
     AuthorRecord,
+    CacheEntry,
+    DayAnchor,
+    EntryExists,
     FeedbackRecord,
+    HistoryEntry,
     PostRecord,
+    RateLimitEntry,
+    Refused,
     ReportRecord,
     Transaction,
     UserRecord,
     VoteRecord,
+    count_hit,
+    due_by,
     feedback_key,
     history_key,
     record_from,
@@ -39,19 +48,26 @@ class _MemoryTransaction:
     def __init__(self, store):
         self._store = store
         self._writes: list[Callable[[], None]] = []
+        self._created: list[str] = []
 
     def __getattr__(self, name):
         method = getattr(self._store, name)
-        if not name.startswith(("put_", "delete_")):
+        if not name.startswith(("put_", "delete_", "append_")):
             return method
 
         def later(*args):
             kept = copy.deepcopy(args)
+            if name == "append_history":
+                self._created.append(history_key(kept[0].post_id, kept[0].seq))
             self._writes.append(lambda: method(*kept))
 
         return later
 
     def commit(self):
+        # A create whose key is taken fails the whole transaction before anything is written.
+        taken = [key for key in self._created if key in self._store.history]
+        if taken or len(set(self._created)) < len(self._created):
+            raise EntryExists(", ".join(taken) or "the same entry twice")
         for write in self._writes:
             write()
 
@@ -72,9 +88,11 @@ class MemoryStore:
         self.chain_batches: dict[str, dict] = {}
         self.feedback: dict[str, dict] = {}
         self.reports: dict[str, dict] = {}
+        self.rate_limits: dict[str, dict] = {}
+        self.factcheck_cache: dict[str, dict] = {}
         self._lock = threading.RLock()
 
-    def run(self, fn: Callable[[Transaction], T]) -> T:
+    def transaction(self, fn: Callable[[Transaction], T]) -> T:
         with self._lock:
             transaction = _MemoryTransaction(self)
             result = fn(transaction)
@@ -95,25 +113,29 @@ class MemoryStore:
         with self._lock:
             self.posts[record.post["post_id"]] = asdict(record)
 
-    def all_posts(self) -> list[PostRecord]:
-        with self._lock:
-            return [self._read(PostRecord, d) for d in self.posts.values()]
-
     def posts_needing_votes(self, limit: int) -> list[PostRecord]:
         with self._lock:
             posts = [self._read(PostRecord, d) for d in self.posts.values() if d.get("needs_votes")]
             posts.sort(key=lambda r: ((r.crowd or {}).get("n_eff", 0), r.post["first_checked_at"]))
             return posts[:limit]
 
-    def posts_due_for_recheck(self, today: str, limit: int) -> list[PostRecord]:
+    def posts_due_for_recheck(self, day: str, limit: int) -> list[PostRecord]:
+        """The same two pages as FirestoreStore's: with votes first, then without (FR-FC-5)."""
         with self._lock:
-            posts = [
-                self._read(PostRecord, d)
-                for d in self.posts.values()
-                if d.get("recheck_active") and (d.get("recheck_due") or "") <= today
-            ]
-            posts.sort(key=lambda r: r.recheck_due or "")
-            return posts[:limit]
+            due: list[PostRecord] = []
+            for has_votes in (True, False):
+                if len(due) >= limit:
+                    break
+                page = sorted(
+                    (
+                        self._read(PostRecord, d)
+                        for d in self.posts.values()
+                        if d.get("recheck_active") and d.get("has_votes", False) == has_votes
+                    ),
+                    key=lambda r: r.recheck_due or "",
+                )
+                due += due_by(page[: limit - len(due)], day)
+            return due
 
     # ---- votes
 
@@ -131,14 +153,18 @@ class MemoryStore:
             self.votes[key] = asdict(vote)
 
     def votes_of_post(self, post_id: str) -> list[VoteRecord]:
+        """A post's votes, earliest first (index post_id + cast_at)."""
         with self._lock:
-            return [
+            votes = [
                 self._read(VoteRecord, d) for d in self.votes.values() if d["post_id"] == post_id
             ]
+            return sorted(votes, key=lambda v: v.cast_at)
 
-    def votes_of_user(self, uid: str) -> list[VoteRecord]:
+    def votes_of(self, uid: str) -> list[VoteRecord]:
+        """An account's votes, newest first (index uid + cast_at)."""
         with self._lock:
-            return [self._read(VoteRecord, d) for d in self.votes.values() if d["uid"] == uid]
+            votes = [self._read(VoteRecord, d) for d in self.votes.values() if d["uid"] == uid]
+            return sorted(votes, key=lambda v: v.cast_at, reverse=True)
 
     def anonymise_votes(self, uid: str) -> int:
         """FR-HS-5: the votes stay, under random keys and without the account; the totals on the
@@ -196,53 +222,64 @@ class MemoryStore:
         with self._lock:
             self.reports[report_key(report.post_id, report.option, report.note)] = asdict(report)
 
+    # ---- the fact-check cache (figure 4.3, FR-FC-4)
+
+    def get_cache(self, claim_hash: str) -> CacheEntry | None:
+        with self._lock:
+            return self._read(CacheEntry, self.factcheck_cache.get(claim_hash))
+
+    def put_cache(self, entry: CacheEntry) -> None:
+        with self._lock:
+            self.factcheck_cache[entry.claim_hash] = asdict(entry)
+
     # ---- history
 
-    def get_history_entry(self, post_id: str, seq: int) -> dict | None:
-        with self._lock:
-            entry = self.history.get(history_key(post_id, seq))
-            return copy.deepcopy(entry) if entry else None
+    def _entries(self, keep: Callable[[dict], bool]) -> list[HistoryEntry]:
+        return [self._read(HistoryEntry, e) for e in self.history.values() if keep(e)]
 
-    def put_history_entry(self, entry: dict) -> None:
+    def append_history(self, entry: HistoryEntry) -> None:
         with self._lock:
-            self.history[history_key(entry["post_id"], entry["seq"])] = copy.deepcopy(entry)
+            key = history_key(entry.post_id, entry.seq)
+            if key in self.history:
+                raise EntryExists(key)
+            self.history[key] = asdict(entry)
 
-    def history_of(self, post_id: str) -> list[dict]:
+    def get_entry(self, post_id: str, seq: int) -> HistoryEntry | None:
         with self._lock:
-            entries = [e for e in self.history.values() if e["post_id"] == post_id]
-            return sorted((copy.deepcopy(e) for e in entries), key=lambda e: e["seq"])
+            return self._read(HistoryEntry, self.history.get(history_key(post_id, seq)))
 
-    def pending_history(self, causes: tuple[str, ...]) -> list[dict]:
+    def put_entry(self, entry: HistoryEntry) -> None:
         with self._lock:
-            return [
-                copy.deepcopy(e)
-                for e in self.history.values()
-                if e["chain_status"] == "pending" and e["cause"] in causes
-            ]
+            self.history[history_key(entry.post_id, entry.seq)] = asdict(entry)
 
-    def history_on_day(self, day: str, cause: str) -> list[dict]:
+    def entries_of(self, post_id: str) -> list[HistoryEntry]:
         with self._lock:
-            found = [e for e in self.history.values() if e["day"] == day and e["cause"] == cause]
-            return sorted((copy.deepcopy(e) for e in found), key=lambda e: (e["post_id"], e["seq"]))
+            return sorted(self._entries(lambda e: e["post_id"] == post_id), key=lambda e: e.seq)
 
-    def history_closed_on(self, day: str) -> list[dict]:
+    def pending_history(self, causes: tuple[str, ...]) -> list[HistoryEntry]:
+        with self._lock:
+            return self._entries(lambda e: e["chain_status"] == "pending" and e["cause"] in causes)
+
+    def history_on_day(self, day: str, cause: str) -> list[HistoryEntry]:
+        with self._lock:
+            found = self._entries(lambda e: e["day"] == day and e["cause"] == cause)
+            return sorted(found, key=lambda e: (e.post_id, e.seq))
+
+    def history_closed_on(self, day: str) -> list[HistoryEntry]:
         """The leaves a day adds to the Merkle log, in its order: (post_key, seq) (4.2.4)."""
         with self._lock:
-            found = [e for e in self.history.values() if e.get("closed_day") == day]
-            return sorted(
-                (copy.deepcopy(e) for e in found), key=lambda e: (e["post_key"], e["seq"])
-            )
+            found = self._entries(lambda e: e.get("closed_day") == day)
+            return sorted(found, key=lambda e: (e.post_key, e.seq))
 
     # ---- the chain: day anchors and batches
 
-    def get_day_anchor(self, day: str) -> dict | None:
+    def get_anchor(self, day: str) -> DayAnchor | None:
         with self._lock:
-            anchor = self.day_anchors.get(day)
-            return copy.deepcopy(anchor) if anchor else None
+            return self._read(DayAnchor, self.day_anchors.get(day))
 
-    def put_day_anchor(self, anchor: dict) -> None:
+    def put_anchor(self, anchor: DayAnchor) -> None:
         with self._lock:
-            self.day_anchors[anchor["day"]] = copy.deepcopy(anchor)
+            self.day_anchors[anchor.day] = asdict(anchor)
 
     def get_chain_batch(self, batch_id: str) -> dict | None:
         with self._lock:
@@ -258,10 +295,10 @@ class MemoryStore:
             found = [b for b in self.chain_batches.values() if b["status"] in ("signed", "sent")]
             return sorted((copy.deepcopy(b) for b in found), key=lambda b: b["created_at"])
 
-    def latest_anchor_before(self, day: str) -> dict | None:
+    def latest_anchor_before(self, day: str) -> DayAnchor | None:
         with self._lock:
             days = [d for d in self.day_anchors if d < day]
-            return copy.deepcopy(self.day_anchors[max(days)]) if days else None
+            return self._read(DayAnchor, self.day_anchors[max(days)]) if days else None
 
     def first_history_day(self) -> str | None:
         with self._lock:
@@ -290,3 +327,14 @@ class MemoryStore:
     def delete_registration(self, key: str) -> None:
         with self._lock:
             self.registrations.pop(key, None)
+
+    # ---- rate limits (4.1.7)
+
+    def hit(self, key: str, per_minute: int, per_day: int | None, now: datetime) -> Refused | None:
+        """One read and, unless refused, one write, under the store's lock."""
+        with self._lock:
+            entry = self._read(RateLimitEntry, self.rate_limits.get(key))
+            counted, refused = count_hit(entry, key, per_minute, per_day, now)
+            if counted is not None:
+                self.rate_limits[key] = asdict(counted)
+            return refused

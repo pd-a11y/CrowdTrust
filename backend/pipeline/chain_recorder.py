@@ -10,11 +10,12 @@ entries; `record_day(day, hashes)` is `day_anchor` (the Merkle root of the day's
 
 import uuid
 from collections.abc import Callable
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 
 from ..adapters.chain import Chain, ChainError, NoChain, NonceUsed, Receipt, Record, Underpriced
 from ..adapters.keys import Keys
-from ..adapters.store import Store, Transaction
+from ..adapters.store import DayAnchor, HistoryEntry, Store, Transaction
 from ..metrics import Metrics
 from ..settings import Settings
 from ..times import iso
@@ -43,11 +44,13 @@ class ChainRecorder:
     def post_key(self, post_id: str, k_post: str) -> str:
         return post_key(self.hmac_key, post_id, k_post)
 
-    def close(self, entry: dict, key: str) -> dict:
-        """Closes an entry: its hash is computed, and from then on it never changes (I4)."""
-        entry["post_key"] = key
-        entry["entry_hash"] = entry_hash(audit_fields(entry, key))
-        entry["closed_day"] = entry["day"]
+    def close(self, entry: HistoryEntry, key: str) -> HistoryEntry:
+        """Closes an entry: its hash is computed, it waits for the chain (`pending`, C.1), and from
+        then on it never changes but for its chain status (I4)."""
+        entry.post_key = key
+        entry.entry_hash = entry_hash(audit_fields(asdict(entry), key))
+        entry.closed_day = entry.day
+        entry.chain_status = "pending"
         return entry
 
     # ------------------------------------------------------------------ the chain (UC-10, 4.2.2)
@@ -88,12 +91,8 @@ class ChainRecorder:
         """The closed entries of these causes without a batch, oldest first, in batches; a batch
         that fails ends the run and the rest wait for the next one (table 4.9).
         """
-        entries = [
-            e
-            for e in self.store.pending_history(causes)
-            if e.get("entry_hash") and not e.get("batch_id")
-        ]
-        entries.sort(key=lambda e: (e["at"], e["post_id"], e["seq"]))
+        entries = [e for e in self.store.pending_history(causes) if not e.batch_id]
+        entries.sort(key=lambda e: (e.at, e.post_id, e.seq))
         sent, tx_hashes = 0, []
         size = self.settings.chain_batch_size
         for start in range(0, len(entries), size):
@@ -106,38 +105,38 @@ class ChainRecorder:
             sent += len(chunk)
         return sent, len(entries) - sent, tx_hashes
 
-    def record_batch(self, entries: list[dict]) -> str:
+    def record_batch(self, entries: list[HistoryEntry]) -> str:
         records = [
             {
-                "post_key": e["post_key"],
-                "trust_index": e["after"],
-                "machine": e["machine"],
-                "real_votes": e["real_votes"],
-                "fake_votes": e["fake_votes"],
-                "cause": CAUSES[e["cause"]],
-                "at": unix_seconds(e["at"]),
-                "entry_hash": e["entry_hash"],
+                "post_key": e.post_key,
+                "trust_index": e.after,
+                "machine": e.machine,
+                "real_votes": e.real_votes,
+                "fake_votes": e.fake_votes,
+                "cause": CAUSES[e.cause],
+                "at": unix_seconds(e.at),
+                "entry_hash": e.entry_hash,
             }
             for e in entries
         ]
-        keys = [{"post_id": e["post_id"], "seq": e["seq"]} for e in entries]
+        keys = [{"post_id": e.post_id, "seq": e.seq} for e in entries]
         batch = self._sign({"kind": "batch", "records": records, "keys": keys})
         self._update_targets(batch, {"batch_id": batch["batch_id"], "tx_hash": batch["tx_hash"]})
         self._resend(batch)
         return batch["tx_hash"]
 
-    def day_anchor(self, day: str) -> dict:
+    def day_anchor(self, day: str) -> DayAnchor:
         """The day's anchor: the previous anchor's log plus the leaves of every day since, each
         day's leaves in (post_key, seq) order, once the open vote entries of those days are closed
         (4.2.4). An anchor already on the chain stands as it is.
         """
-        existing = self.store.get_day_anchor(day)
-        if existing is not None and existing.get("tx_hash"):
+        existing = self.store.get_anchor(day)
+        if existing is not None and existing.tx_hash:
             return existing
         previous = self.store.latest_anchor_before(day)
         if previous is not None:
-            log = MerkleLog.from_hex(previous["entry_count"], previous["subtree_hashes"])
-            first = datetime.fromisoformat(previous["day"]).date() + timedelta(days=1)
+            log = MerkleLog.from_hex(previous.entry_count, previous.subtree_hashes)
+            first = datetime.fromisoformat(previous.day).date() + timedelta(days=1)
         else:
             log = MerkleLog()
             first = datetime.fromisoformat(self.store.first_history_day() or day).date()
@@ -149,41 +148,38 @@ class ChainRecorder:
             self._close_votes_of(label)
             leaves = self.store.history_closed_on(label)
             for entry in leaves:
-                log.append(leaf_hash(entry["entry_hash"]))
+                log.append(leaf_hash(entry.entry_hash))
             if leaves:
                 days.append(label)
             current += timedelta(days=1)
-        anchor = {
-            "day": day,
-            "days": days,
-            "leaves_before": previous["entry_count"] if previous else 0,
-            "entry_count": log.count,
-            "merkle_root": log.root().hex(),
-            "subtree_hashes": log.to_hex(),
-            "computed_at": iso(self.now()),
-            "batch_id": None,
-            "tx_hash": None,
-            "recorded_at": None,
-        }
-        self.store.put_day_anchor(anchor)
+        anchor = DayAnchor(
+            day=day,
+            days=days,
+            leaves_before=previous.entry_count if previous else 0,
+            entry_count=log.count,
+            merkle_root=log.root().hex(),
+            subtree_hashes=log.to_hex(),
+            computed_at=iso(self.now()),
+        )
+        self.store.put_anchor(anchor)
         return anchor
 
-    def record_day(self, anchor: dict) -> str | None:
+    def record_day(self, anchor: DayAnchor) -> str | None:
         """The day's root on the chain (FR-HS-7). A chain that fails is counted and the
         anchor waits for the next run: None."""
         try:
             payload = {
                 "kind": "day",
-                "anchor_day": anchor["day"],
-                "day": int(anchor["day"].replace("-", "")),
-                "count": anchor["entry_count"],
-                "root": anchor["merkle_root"],
+                "anchor_day": anchor.day,
+                "day": int(anchor.day.replace("-", "")),
+                "count": anchor.entry_count,
+                "root": anchor.merkle_root,
             }
             batch = self._sign(payload)
             self._update_targets(
                 batch, {"batch_id": batch["batch_id"], "tx_hash": batch["tx_hash"]}
             )
-            anchor.update({"batch_id": batch["batch_id"], "tx_hash": batch["tx_hash"]})
+            anchor.batch_id, anchor.tx_hash = batch["batch_id"], batch["tx_hash"]
             self._resend(batch)
             return batch["tx_hash"]
         except ChainError as error:
@@ -196,21 +192,19 @@ class ChainRecorder:
         """
         closed = 0
         for entry in self.store.history_on_day(day, "votes"):
-            if entry.get("entry_hash") is not None:
+            if entry.entry_hash is not None:
                 continue
 
-            def close(tx: Transaction, post_id=entry["post_id"], seq=entry["seq"]):
-                current = tx.get_history_entry(post_id, seq)
-                if current is None or current.get("entry_hash") is not None:
+            def close(tx: Transaction, post_id=entry.post_id, seq=entry.seq):
+                current = tx.get_entry(post_id, seq)
+                if current is None or current.entry_hash is not None:
                     return False
                 record = tx.get_post(post_id)
-                key = current.get("post_key") or self.post_key(
-                    record.post["post_id"], record.k_post
-                )
-                tx.put_history_entry(self.close(current, key))
+                key = current.post_key or self.post_key(record.post["post_id"], record.k_post)
+                tx.put_entry(self.close(current, key))
                 return True
 
-            closed += int(self.store.run(close))
+            closed += int(self.store.transaction(close))
         return closed
 
     def _sign(
@@ -267,13 +261,15 @@ class ChainRecorder:
         """
         if batch["kind"] == "batch":
             for key in batch["payload"]["keys"]:
-                entry = self.store.get_history_entry(key["post_id"], key["seq"])
-                if entry is not None and entry.get("batch_id") in (None, batch["batch_id"]):
-                    self.store.put_history_entry({**entry, **changes})
+                entry = self.store.get_entry(key["post_id"], key["seq"])
+                if entry is not None and entry.batch_id in (None, batch["batch_id"]):
+                    self.store.put_entry(replace(entry, **changes))
         else:
-            anchor = self.store.get_day_anchor(batch["payload"]["anchor_day"])
-            if anchor is not None and anchor.get("batch_id") in (None, batch["batch_id"]):
-                self.store.put_day_anchor({**anchor, **changes})
+            anchor = self.store.get_anchor(batch["payload"]["anchor_day"])
+            if anchor is not None and anchor.batch_id in (None, batch["batch_id"]):
+                # An anchor has no chain_status: recorded_at says it is on the chain.
+                kept = {name: value for name, value in changes.items() if name != "chain_status"}
+                self.store.put_anchor(replace(anchor, **kept))
 
     def _mined(self, batch: dict) -> Receipt | None:
         """The receipt of the batch's transaction, or of a replaced one that was mined after all."""

@@ -107,6 +107,23 @@ def test_entries_close_as_they_are_written_and_chain_their_hashes():
     assert entry_hash(fields) == votes["entry_hash"]
 
 
+def test_an_open_vote_entry_is_stored_open_shown_pending_and_never_sent():
+    """Table 4.3, C.1: the day's vote entry is `open` in the store until it closes; the API shows
+    it as pending, and no chain batch takes it."""
+    client = make()
+    post_id = checked(client)
+    client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    service = client.app.state.service
+    stored = service.store.get_entry(post_id, 2)
+    assert (stored.cause, stored.chain_status, stored.entry_hash) == ("votes", "open", None)
+    assert service.store.get_entry(post_id, 1).chain_status == "pending"
+    _, [first, votes] = history(client, post_id)
+    assert votes["chain_status"] == "pending" and votes["entry_hash"] is None
+    assert run(client, "batch")["processed"] == 1
+    assert service.recorder.send_pending(("votes",)) == (0, 0, [])
+    assert service.store.get_entry(post_id, 2).batch_id is None
+
+
 def test_the_batch_job_sends_closed_entries_in_batches_and_marks_them_on_chain_once_mined():
     chain, clock = FakeChain(), Clock()
     client = make(chain, clock)

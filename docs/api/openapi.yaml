@@ -60,7 +60,10 @@ paths:
         it. Otherwise it answers 422 `post_unreadable`, and the web version asks the user to
         paste the text (FR-CL-5).
 
-        Limit: 30 checks per minute per IP address (FR-VT-4).
+        Limits: 30 checks per clock minute and D = 1,000 per Malaysian day per IP address, shared
+        with the word-level explanation (FR-VT-4). Over the minute's limit the answer is 429
+        `rate_limited`; over the day's limit D it is 503 `service_unavailable`; both carry
+        `retry_after`, the seconds until the window ends (system design 4.1.7, C.2).
       x-requirements: [FR-CL-3, FR-CL-5, FR-RG-1, FR-RG-2, FR-RG-3, FR-RG-4, FR-RG-5, FR-RG-6, FR-VT-4, NFR-PF-1, NFR-PF-2]
       security:
         - {}
@@ -223,7 +226,8 @@ paths:
         An account votes only once it has agreed to a version of the privacy notice (system design
         4.1.7); without that record the vote is 403 `consent_required` and nothing is written.
 
-        Limits: 10 votes per minute and 100 per day per account (FR-VT-4); a refused vote counts too.
+        Limits: 10 votes per clock minute and 100 per Malaysian day per account (FR-VT-4); a refused
+        vote counts too.
       x-requirements: [FR-VT-1, FR-VT-2, FR-VT-3, FR-VT-4, FR-VT-5, NFR-SC-1, NFR-PF-3]
       security:
         - firebaseIdToken: []
@@ -281,8 +285,8 @@ paths:
         the project ends. Every other answer gets 204 too, and nothing is written, so the client sees
         the same response either way.
 
-        Limits: 10 answers per minute per account. An answer without an ID token is not counted: it is
-        never written.
+        Limit: 10 answers per clock minute per account. An answer without an ID token is not counted:
+        it is never written.
       x-requirements: [FR-CL-7, NFR-PR-1]
       security:
         - {}
@@ -319,7 +323,7 @@ paths:
         the note, the count and the time of the first report, with no account or IP address, for 30
         days after the first report (system design, tables 4.3 and 4.4).
 
-        Limits: 10 reports per minute and 100 per day per IP address.
+        Limits: 10 reports per clock minute and 100 per Malaysian day per IP address.
       x-requirements: [FR-CL-8, UC-14, NFR-PR-1]
       security:
         - {}
@@ -361,7 +365,8 @@ paths:
 
         404 for a post with no result, or one that was never scored (the gate stopped it).
 
-        Limit: shared with checks, 30 a minute per IP address (FR-VT-4).
+        Limits: shared with checks, 30 a clock minute and D = 1,000 a Malaysian day per IP address
+        (FR-VT-4); over the day's limit D the answer is 503 `service_unavailable` with `retry_after`.
       x-requirements: [FR-VT-4]
       security:
         - {}

@@ -80,8 +80,9 @@ jobs:
       - name: Step 4, the database's rules, indexes and TTL policy, from the files in the repository
         run: |
           npx --yes "$FIREBASE_TOOLS" deploy --only firestore --project "$GCP_PROJECT_ID" --non-interactive --force
-          # Table 4.4: finished checks and reports are removed by a TTL policy on expires_at.
-          for group in checks reports; do
+          # Tables 4.3 and 4.4: finished checks, reports, the fact-check cache and the rate-limit counts
+          # are removed by a TTL policy on expires_at.
+          for group in checks reports factcheck_cache rate_limits; do
             state=$(gcloud firestore fields ttls list --collection-group "$group" --project "$GCP_PROJECT_ID" \
               --format 'value(ttlConfig.state)' 2>/dev/null || true)
             if [ "$state" != "ACTIVE" ] && [ "$state" != "CREATING" ]; then

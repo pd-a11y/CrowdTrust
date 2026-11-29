@@ -23,7 +23,7 @@ class Leases(UseCase):
         on_new: Callable[[Transaction, str], None] | None = None,
     ) -> tuple[str, str | None]:
         """Registers a run under `key` in a transaction of its own; see `lease`."""
-        return self.store.run(lambda tx: self.lease(tx, key, lease_s, on_new))
+        return self.store.transaction(lambda tx: self.lease(tx, key, lease_s, on_new))
 
     def lease(
         self,
@@ -72,4 +72,4 @@ class Leases(UseCase):
             if running is not None and running["run_id"] == run_id:
                 tx.delete_registration(key)
 
-        self.store.run(txn)
+        self.store.transaction(txn)

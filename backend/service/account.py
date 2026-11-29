@@ -38,7 +38,7 @@ class Accounts(UseCase):
             user.consented_at = now
             tx.put_user(user)
 
-        self.store.run(txn)
+        self.store.transaction(txn)
 
     def is_new(self, user: UserRecord) -> bool:
         created = datetime.fromisoformat(user.created_at)
@@ -67,7 +67,7 @@ class Accounts(UseCase):
             "email_verified": identity.email_verified,
             "display_name": user.display_name,
             "photo_url": user.photo_url,
-            "reputation": self.pipeline.crowd.reputation(user.right, user.wrong),
+            "reputation": self.pipeline.crowd.reputation(user.r, user.s),
             "is_new_account": self.is_new(user),
             "created_at": user.created_at,
             "privacy_notice_version": user.privacy_notice_version,

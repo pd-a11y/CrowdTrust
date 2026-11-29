@@ -9,7 +9,7 @@ from backend.service.scoring import Scoring
 
 VERIFIED = Identity("alice", "alice@example.com", True, True)
 UNVERIFIED = Identity("carol", "carol@example.com", False, False)
-OWN = VoteRecord("x:1", "alice", "real", 0.5, "2026-11-07T10:00:00Z")
+OWN = VoteRecord("x:1", "alice", "real", 500, "2026-11-07T10:00:00Z")
 APPLIES = {"applies": True, "mapped_score": 10}
 CROWD = {
     "weight_level": "low",

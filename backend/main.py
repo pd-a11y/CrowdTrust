@@ -9,6 +9,7 @@ from .adapters.chain import Chain, NoChain
 from .adapters.keys import Keys
 from .adapters.memory_store import MemoryStore
 from .adapters.store import Store
+from .api.rate_limiter import RateLimiter
 from .api.routes import create_api
 from .api.verifier import FirebaseVerifier, GoogleOidcVerifier, SchedulerVerifier, Verifier
 from .metrics import Metrics
@@ -59,6 +60,8 @@ def create_app(
     scheduler = scheduler or GoogleOidcVerifier(
         settings.scheduler_audience, settings.scheduler_service_account
     )
+    # The stubs need no store. The fact-check module, once it replaces its stub here, is given the
+    # store as its FactCheckCache (pipeline/interfaces.py, figure 4.3's factcheck_cache).
     pipeline = pipeline or Pipeline()
     # The pipeline keeps its time limits and counts its degradations with the service's own.
     pipeline.settings = settings
@@ -75,7 +78,9 @@ def create_app(
         metrics,
         delete_identity=verifier.delete_user,
     )
-    return create_api(service, verifier, scheduler, settings)
+    # The limits count in the store, on the service's clock (4.1.7).
+    limits = RateLimiter(store, service.now)
+    return create_api(service, verifier, scheduler, settings, limits)
 
 
 app = create_app()

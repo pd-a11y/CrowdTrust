@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
+from backend.pipeline.crowd_module import CrowdModule
 from backend.pipeline.pipeline import Pipeline
 from backend.settings import Settings
 
@@ -121,3 +122,58 @@ def test_needs_votes_lists_uncertain_posts_fewest_votes_first(client):
     posts = client.get("/needs-votes", headers=auth("tok-alice")).json()["posts"]
     assert [p["post_id"] for p in posts] == [b, a]
     assert client.get("/needs-votes").status_code == 401
+
+
+class TenthsCrowd(CrowdModule):
+    """An account's reputation is r tenths, so three accounts can weigh 0.1, 0.2 and 0.3."""
+
+    def reputation(self, r, s):
+        return r / 10 if r else super().reputation(r, s)
+
+
+def test_weights_are_whole_thousandths_and_add_up_alike_in_any_order(verifier):
+    """4.1.5: 0.1 + 0.2 + 0.3 and 0.3 + 0.2 + 0.1 differ as floats; as thousandths the stored
+    totals, and so the score, are the same in either order."""
+    assert 0.1 + 0.2 + 0.3 != 0.3 + 0.2 + 0.1
+    tokens = {"tok-alice": 1, "tok-bob": 2, "tok-participant": 3}
+
+    def cast(order):
+        app = create_app(
+            Settings(firebase_project_id="test", new_account_days=0),
+            verifier,
+            store=make_store(),
+            pipeline=Pipeline(reader=ReadingStub(), crowd=TenthsCrowd()),
+        )
+        client = agree(TestClient(app))
+        store = app.state.service.store
+        for token, r in tokens.items():
+            user = store.get_user(verifier.verify(token).uid)
+            user.r = r
+            store.put_user(user)
+        post_id = checked(client)
+        for token in order:
+            response = client.post(
+                f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth(token)
+            )
+            assert response.status_code == 200, response.text
+        record = store.get_post(post_id)
+        vote = store.get_vote(post_id, "alice")
+        return record, vote, client.get(f"/posts/{post_id}").json()["score"]
+
+    forward, alice, score = cast(list(tokens))
+    backward, _, score_back = cast(list(reversed(tokens)))
+    assert type(alice.weight) is int and alice.weight == 100
+    assert type(alice.reputation_at_cast) is int and alice.reputation_at_cast == 100
+    assert type(forward.real_weight) is int and forward.real_weight == backward.real_weight == 600
+    assert forward.fake_weight == backward.fake_weight == 0
+    assert score["trust_index"] == score_back["trust_index"]
+    assert forward.crowd == backward.crowd
+
+
+def test_the_score_writer_keeps_has_votes(client):
+    """Table 4.3, C.1: has_votes, for the recheck's order, is written with the score."""
+    store = client.app.state.service.store
+    post_id = checked(client)
+    assert store.get_post(post_id).has_votes is False
+    client.post(f"/posts/{post_id}/vote", json={"vote": "fake"}, headers=auth("tok-bob"))
+    assert store.get_post(post_id).has_votes is True

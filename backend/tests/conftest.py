@@ -1,6 +1,7 @@
 import os
 import pathlib
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 import yaml
@@ -47,6 +48,21 @@ def make_store():
 
     project = os.environ.get("GOOGLE_CLOUD_PROJECT", "demo-crowdtrust")
     return FirestoreStore(project=project, prefix=f"t{uuid.uuid4().hex[:10]}_")
+
+
+def still_clock():
+    """The service's clock, stopped at the moment the app is made. The rate limits count by the
+    clock minute (4.1.7): a test that counts requests against them must not see a new minute
+    start halfway through. Tests that need time to pass move a clock of their own."""
+    moment = datetime.now(UTC)
+    return lambda: moment
+
+
+def count_documents(store, collection: str) -> int:
+    """How many documents a collection holds, in either store (the service never needs to ask)."""
+    if isinstance(store, MemoryStore):
+        return len(getattr(store, collection))
+    return len(list(store._col(collection).stream()))
 
 
 class FakeVerifier:
@@ -104,6 +120,7 @@ def client(verifier):
         store=make_store(),
         pipeline=Pipeline(reader=ReadingStub()),
         scheduler=FakeScheduler(),
+        clock=still_clock(),
     )
     return agree(TestClient(app))
 

@@ -27,7 +27,15 @@ from backend.pipeline.pipeline import Pipeline
 from backend.service.identity import Identity
 from backend.settings import Settings
 
-from .conftest import FakeScheduler, FakeVerifier, agree, auth, make_store, schema_errors
+from .conftest import (
+    FakeScheduler,
+    FakeVerifier,
+    agree,
+    auth,
+    count_documents,
+    make_store,
+    schema_errors,
+)
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 FAST = Settings(
@@ -289,7 +297,7 @@ def test_twenty_concurrent_checks_of_one_post_run_the_pipeline_once():
         responses[0].json()["check_id"] and f"/checks/{responses[0].json()['check_id']}"
     )
     assert polled.json()["status"] == "done"
-    assert len(client.app.state.service.store.all_posts()) == 1
+    assert count_documents(client.app.state.service.store, "posts") == 1
 
 
 def test_a_check_whose_lease_expired_is_taken_over():
@@ -367,7 +375,7 @@ def test_replaying_a_request_leaves_the_store_as_it_was():
     assert again["from_cache"] is True and again["post_id"] == first["post_id"]
     assert pipeline.machine.calls == 1
     store = client.app.state.service.store
-    assert len(store.all_posts()) == 1
+    assert count_documents(store, "posts") == 1
     url = f"/posts/{first['post_id']}/vote"
     assert client.post(url, json={"vote": "real"}, headers=auth("tok-alice")).status_code == 200
     assert client.post(url, json={"vote": "real"}, headers=auth("tok-alice")).status_code == 409

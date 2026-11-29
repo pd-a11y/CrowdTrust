@@ -27,6 +27,7 @@ from .conftest import (
     auth,
     make_store,
     schema_errors,
+    still_clock,
 )
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
@@ -88,6 +89,7 @@ def make(machine, **settings):
         store=make_store(),
         pipeline=Pipeline(reader=ReadingStub(), machine=machine),
         scheduler=FakeScheduler(),
+        clock=still_clock(),
     )
     return TestClient(app, raise_server_exceptions=False)
 

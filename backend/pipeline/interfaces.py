@@ -12,6 +12,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol, get_args
 
+from ..adapters.store import CacheEntry
+
 # The factors of the machine's reasons that the contract's ReasonItem (API v1.5) can carry: the
 # source and the content (4.1.5); the crowd's item is the service's. The website, once its rating is
 # included (B.9), and the separate item that B.10 adds when the reference input cannot give exactly
@@ -155,6 +157,16 @@ class FactChecks(Protocol):
     """F4, factcheck/: the Google Fact Check Tools lookup. Budget: N seconds (external)."""
 
     def lookup(self, post: ReadPost) -> dict | None: ...
+
+
+class FactCheckCache(Protocol):
+    """The store's port for the fact-check module's cache, `factcheck_cache` (figure 4.3,
+    FR-FC-4): the module decides what it caches and for how long, the service only offers the
+    two methods. The composition root hands the store to the module where it constructs it; the
+    stub takes none."""
+
+    def get_cache(self, claim_hash: str) -> CacheEntry | None: ...
+    def put_cache(self, entry: CacheEntry) -> None: ...
 
 
 class MachineScorer(Protocol):

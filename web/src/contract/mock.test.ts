@@ -68,6 +68,14 @@ test('every request body matches the spec', () => {
   }
 });
 
+test('a feedback or report body with a field the spec does not have is a 400', async () => {
+  const post = (path: string, body: unknown) => fetch(`${base}/posts/${encodeURIComponent(f.ids.b)}/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  expect((await post('feedback', { helpful: true })).status).toBe(204);
+  expect((await post('feedback', { helpful: true, participant: 'P07' })).status).toBe(400);
+  expect((await post('reports', { option: 'other', note: 'A note.' })).status).toBe(204);
+  expect((await post('reports', { option: 'other', problem: 'other' })).status).toBe(400);
+});
+
 test('feedback on a post with no result is a 404', async () => {
   await expect(anon().helpful('x:1845000000000000099', true)).rejects.toMatchObject({ status: 404, code: 'not_found' });
 });

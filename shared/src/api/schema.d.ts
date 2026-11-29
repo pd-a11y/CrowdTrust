@@ -964,7 +964,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description A service the check depends on is down, or the service is in maintenance (`service_unavailable`). `retry_after` says how long to wait; the client shows busy and keeps the input. */
+        /** @description The service cannot answer now (`service_unavailable`): a service it depends on is down, the model is still loading, another explanation is being worked out on the instance, or the service is in maintenance. `retry_after` says how long to wait; the client shows busy and keeps the input. */
         ServiceUnavailable: {
             headers: {
                 "Retry-After": components["headers"]["RetryAfter"];
@@ -994,7 +994,7 @@ export interface components {
         };
     };
     parameters: {
-        /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+        /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
         ClientVersion: string;
         /** @description A Malaysian calendar day, `YYYY-MM-DD`. */
         Day: string;
@@ -1015,7 +1015,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path?: never;
@@ -1066,7 +1066,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path: {
@@ -1092,7 +1092,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path: {
@@ -1119,7 +1119,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path: {
@@ -1146,7 +1146,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path: {
@@ -1198,7 +1198,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path: {
@@ -1229,7 +1229,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path: {
@@ -1260,7 +1260,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path: {
@@ -1291,7 +1291,7 @@ export interface operations {
                 limit?: number;
             };
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path?: never;
@@ -1315,7 +1315,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path?: never;
@@ -1339,7 +1339,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path?: never;
@@ -1361,7 +1361,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path?: never;
@@ -1396,7 +1396,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path?: never;
@@ -1420,7 +1420,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path: {
@@ -1447,7 +1447,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path?: never;
@@ -1471,7 +1471,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path?: never;
@@ -1488,7 +1488,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path?: never;
@@ -1508,7 +1508,7 @@ export interface operations {
                 day?: string;
             };
             header?: {
-                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes its first 64 characters to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
                 "X-Client-Version"?: components["parameters"]["ClientVersion"];
             };
             path?: never;

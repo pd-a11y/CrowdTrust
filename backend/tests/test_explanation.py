@@ -19,7 +19,15 @@ from backend.pipeline.interfaces import (
 from backend.pipeline.pipeline import Pipeline
 from backend.settings import Settings
 
-from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store, schema_errors
+from .conftest import (
+    FakeScheduler,
+    FakeVerifier,
+    ReadingStub,
+    agree,
+    auth,
+    make_store,
+    schema_errors,
+)
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 WORDS = [
@@ -251,7 +259,7 @@ def test_after_a_time_limit_the_instance_explains_again_once_the_module_has_retu
 def test_a_vote_keeps_the_model_version_of_the_score_so_a_new_model_does_not_explain_it():
     # 4.1.4: a result keeps the model that computed its M; a vote blends again, it scores nothing.
     machine = Explainer()
-    client = make(machine, model_version="model-1")
+    client = agree(make(machine, model_version="model-1"))
     post_id, url = scored(client)
     service = client.app.state.service
     for use_case in (service.posts, service.explanations):

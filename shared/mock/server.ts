@@ -246,10 +246,13 @@ export const server = createServer(async (req, res) => {
       if (!stored(postId, signedIn)) return error(res, 404, 'not_found');
       const body = (await readJson(req)) as Record<string, unknown> | undefined;
       const note = body?.note;
+      // The contract's two bodies take these fields and no other.
+      const fields = route.endsWith('/feedback') ? ['helpful'] : ['option', 'note'];
+      const known = body !== undefined && Object.keys(body).every((key) => fields.includes(key));
       const valid = route.endsWith('/feedback')
         ? typeof body?.helpful === 'boolean'
         : ['different_claim', 'broken_link', 'other'].includes(String(body?.option)) && (note === undefined || (typeof note === 'string' && note.length <= 500));
-      return valid ? send(res, 204) : error(res, 400, 'invalid_request');
+      return known && valid ? send(res, 204) : error(res, 400, 'invalid_request');
     }
     case 'GET /me':
       return signedIn ? send(res, 200, { ...f.user(), privacy_notice_version: agreed }) : error(res, 401, 'unauthorized');

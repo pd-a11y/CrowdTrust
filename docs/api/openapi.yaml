@@ -1,23 +1,23 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.6.0
+  version: 1.7.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: thirteen public paths for the Chrome extension and the web version, which both use this one
     API (FR-CL-4), a health check, and three internal routes that only Cloud Scheduler calls.
 
-    This file is the contract. Every API change starts here, then the code (NFR-MT-1). Version 1.6
-    added `erased` to the leaves of `GET /audit/{day}`, for the entries of a removed post (system
-    design 4.1.8).
+    This file is the contract. Every API change starts here, then the code (NFR-MT-1). Version 1.7
+    added `crowd.voting_reopens_on` and the value `voting_paused` of `crowd.cannot_vote_reason`, for
+    the day of a correction (system design 4.2.5), and fixed the order of the reasons.
 
     Conventions
     - The backend computes bands, thresholds and reasons. Clients only display them.
     - A new check runs within its request and returns 200. A second request for the same post while
       the first is still running gets 202 and polls `GET /checks/{check_id}`.
     - Before a user votes on a post, `crowd` carries only `weight_level` (FR-VT-5). Vote counts,
-      shares, `n_eff` and the crowd's reason item come back after that user has voted or once voting
-      has closed.
+      shares, `n_eff` and the crowd's reason item come back after that user has voted or once a
+      verdict is published.
     - Degradation is expressed in the API, never hidden (system design 4.2.3): `fact_check.searched`,
       the `no_votes` value of `crowd.low_weight_reason` and the `unavailable` reason of
       `post_unreadable`. Clients choose what to show from these values. Reasons are computed with the
@@ -472,10 +472,11 @@ paths:
       description: |
         Deletes the account and its personal data (system design 4.1.7). The account's record is replaced by a
         tombstone that refuses a token issued before the deletion until it expires. A vote on a post whose
-        voting has closed is kept in anonymous form, with the post's totals unchanged, so past scores still
-        match the history (FR-HS-5). A vote on a post still open is taken out of the totals and the score is
-        computed again, logged in the day's votes entry, so the same person signing up again is not counted
-        twice. Then the account is deleted from Firebase Authentication.
+        voting has closed, or is paused for the day of a correction, is kept in anonymous form, with the
+        post's totals unchanged, so past scores still match the history (FR-HS-5). A vote on a post still
+        open is taken out of the totals and the score is computed again, logged in the day's votes entry, so
+        the same person signing up again is not counted twice. Then the account is deleted from Firebase
+        Authentication.
 
         503 means a step did not finish: send the request again. It starts over, and what was done stays
         done.
@@ -1061,7 +1062,7 @@ components:
           maxItems: 5
           description: |
             Up to five main reasons (FR-MS-5). The crowd item appears only after the user has voted or
-            once voting has closed (FR-VT-5). With every item present, the effects add up to
+            once a verdict is published (FR-VT-5). With every item present, the effects add up to
             `blended_index` minus `baseline`; the backend rounds them so they do.
           items:
             $ref: '#/components/schemas/ReasonItem'
@@ -1185,10 +1186,10 @@ components:
     Crowd:
       type: object
       description: |
-        Before the user votes, only `weight_level`, `low_weight_reason`, `user_vote`, `can_vote` and
-        `cannot_vote_reason` are filled; the rest are null (FR-VT-5). They are filled after the user
-        has voted or once voting has closed.
-      required: [weight_level, low_weight_reason, weight, real_share, n_eff, real_votes, fake_votes, user_vote, can_vote, cannot_vote_reason]
+        Before the user votes, the numbers (`weight`, `real_share`, `n_eff`, `real_votes` and
+        `fake_votes`) are null (FR-VT-5). They are filled after the user has voted or once a verdict
+        is published. While a correction pauses voting they stay as on any open post.
+      required: [weight_level, low_weight_reason, weight, real_share, n_eff, real_votes, fake_votes, user_vote, can_vote, cannot_vote_reason, voting_reopens_on]
       properties:
         weight_level:
           type: string
@@ -1226,10 +1227,19 @@ components:
           type: boolean
         cannot_vote_reason:
           type: [string, 'null']
-          enum: [signed_out, email_not_verified, rate_limited, already_voted, verdict_published, null]
+          enum: [signed_out, email_not_verified, rate_limited, already_voted, verdict_published, voting_paused, null]
           description: |
-            Why `can_vote` is false. `verdict_published`: the post takes no votes, because a verdict was
-            published, or until the Malaysian day after a correction.
+            Why `can_vote` is false. When several reasons hold, the first in this order is given:
+            `verdict_published` (a verdict is published and the post takes no more votes),
+            `voting_paused` (a correction took a fact-check off the post, and voting reopens on
+            `voting_reopens_on`), `signed_out`, `already_voted`, `email_not_verified`, `rate_limited`.
+            The first two are the post's state: every viewer gets them, signed in or not.
+        voting_reopens_on:
+          type: [string, 'null']
+          format: date
+          description: |
+            The Malaysian day on which voting reopens after a correction (system design 4.2.5). Null
+            unless `cannot_vote_reason` is `voting_paused`.
 
     History:
       type: object
@@ -1720,6 +1730,7 @@ components:
             user_vote: null
             can_vote: false
             cannot_vote_reason: verdict_published
+            voting_reopens_on: null
     CheckRunning:
       summary: Another request is already checking the same post
       value:

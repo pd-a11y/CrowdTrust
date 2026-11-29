@@ -11,7 +11,8 @@ const port = Number(process.env.MOCK_PORT ?? 4010);
  * `GET /__mock/scenario?name=` picks one; each plays a state of the UI package (shared/README.md, `mock/`).
  * - `normal`: the samples as drawn; `busy` (20), `rate_limited` (20b), `check_failed` (20c), `no_connection` (20d) and
  *   `unknown_answer` (20e) fail every check; `slow` keeps a check running (06b) until another scenario is picked.
- * - `after_fact_check` (13, 18), `not_searched` (12b) and `author_removed` (09e, 09f) change Sample B's result;
+ * - `after_fact_check` (13, 18), `after_correction` (the day that fact-check was taken off the post again; system
+ *   design 4.2.5, API v1.7), `not_searched` (12b) and `author_removed` (09e, 09f) change Sample B's result;
  *   `high_weight` (10c) and `rechecks_ended` (12c) change Sample D's.
  * - Which words mattered (16f to 16h; 22j to 22l): `words_unavailable` answers every post with no word details,
  *   `words_busy` with 503 and `words_rate_limited` with 429; checks and results are as in `normal`.
@@ -28,6 +29,7 @@ export const SCENARIOS = [
   'unknown_answer',
   'slow',
   'after_fact_check',
+  'after_correction',
   'not_searched',
   'author_removed',
   'high_weight',
@@ -62,6 +64,7 @@ export function textPostId(text: string): string {
 
 function sampleB(signedIn: boolean): Result {
   if (scenario === 'after_fact_check') return f.b14();
+  if (scenario === 'after_correction') return f.b14Corrected(signedIn);
   if (scenario === 'not_searched') return f.b13NotSearched(signedIn);
   if (scenario === 'author_removed') return f.b12Removed(signedIn);
   return f.b13(signedIn);
@@ -81,12 +84,20 @@ const byId = (signedIn: boolean): Record<string, () => Result> => ({
   [f.ids.pasted]: f.pasted13,
 });
 
+/** The post's own state, which every reader is told before anything of their own (API v1.7): a verdict is published, or a correction pauses voting for the day. */
+const takesNoVotes = (reason: string | null | undefined): boolean => reason === 'verdict_published' || reason === 'voting_paused';
+
 function withUser(result: Result, signedIn: boolean): Result {
   const vote = votes.get(result.post.post_id);
   if (!result.crowd || !signedIn) return result;
-  if (!vote) return { ...result, crowd: { ...result.crowd, can_vote: result.crowd.cannot_vote_reason !== 'verdict_published', cannot_vote_reason: result.crowd.cannot_vote_reason === 'signed_out' ? null : result.crowd.cannot_vote_reason } };
+  const reason = result.crowd.cannot_vote_reason;
+  if (!vote) return { ...result, crowd: { ...result.crowd, can_vote: !takesNoVotes(reason), cannot_vote_reason: reason === 'signed_out' ? null : reason } };
   const voted = f.b13Voted();
-  return { ...result, reasons: result.score?.basis === 'blended' ? voted.reasons : result.reasons, crowd: { ...voted.crowd, user_vote: vote, cannot_vote_reason: result.crowd.cannot_vote_reason === 'verdict_published' ? 'verdict_published' : 'already_voted' } };
+  return {
+    ...result,
+    reasons: result.score?.basis === 'blended' ? voted.reasons : result.reasons,
+    crowd: { ...voted.crowd, user_vote: vote, cannot_vote_reason: takesNoVotes(reason) ? reason : 'already_voted', voting_reopens_on: result.crowd.voting_reopens_on },
+  };
 }
 
 const UNAVAILABLE_ID = /\/status\/1845567890123456789$/;
@@ -130,7 +141,11 @@ function lookup(req: CheckRequest, signedIn: boolean): Result | Failure {
 const stored = (postId: string, signedIn: boolean): Result | null => byId(signedIn)[postId]?.() ?? checked.get(postId) ?? null;
 
 function historyFor(postId: string): History | null {
-  if (postId === f.ids.b) return scenario === 'after_fact_check' ? f.history.b14 : scenario === 'author_removed' ? f.history.b12Removed : f.history.b13;
+  if (postId === f.ids.b) {
+    if (scenario === 'after_fact_check') return f.history.b14;
+    if (scenario === 'after_correction') return f.history.b14Corrected;
+    return scenario === 'author_removed' ? f.history.b12Removed : f.history.b13;
+  }
   if (postId === f.ids.a) return f.history.a13;
   if (postId === f.ids.pasted) return f.history.pasted13;
   const result = checked.get(postId);
@@ -235,6 +250,8 @@ export const server = createServer(async (req, res) => {
     case 'POST /posts/{id}/vote': {
       if (!signedIn) return error(res, 401, 'unauthorized');
       if (agreed === null) return error(res, 403, 'consent_required');
+      // A published verdict closes voting and a correction pauses it for the day: 409 either way, before the vote is looked at.
+      if (takesNoVotes(stored(postId, signedIn)?.crowd?.cannot_vote_reason)) return error(res, 409, 'voting_closed');
       if (votes.has(postId)) return error(res, 409, 'already_voted');
       const { vote } = (await readJson(req)) as { vote: Vote };
       votes.set(postId, vote);

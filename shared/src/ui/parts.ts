@@ -422,15 +422,35 @@ export function voteGroup(onVote: ActOptions['onVote']) {
   );
 }
 
+/**
+ * Whether the vote buttons are offered: the reader may vote, or what stands in the way starts from the buttons, signing
+ * in (14) and verifying the email (14d). A reason this version doesn't know leaves them out, as any detail it doesn't
+ * know is left out (system design 4.1.3, table 4.5), so a reader is never offered a vote the server would refuse.
+ */
+const offersVote = (crowd: Crowd): boolean => crowd.can_vote || crowd.cannot_vote_reason === 'signed_out' || crowd.cannot_vote_reason === 'email_not_verified';
+
+/**
+ * The day of a correction (system design 4.2.5; API v1.7): a fact-check matched to the wrong post was taken off it, and
+ * the post takes no votes until the Malaysian day the server names. The design has no frame for it yet; the line is
+ * built as 12c's, with its no-break date.
+ */
+const pausedLine = (reopensOn: string | null) =>
+  status('pause_circle-fill', 'Fact-check removed.', reopensOn ? ['Voting reopens on ', h('span', { class: 'ct-nowrap' }, `${day(reopensOn).text}.`)] : 'Voting is paused for now.');
+
 export function act(result: Result, { notice, isNewAccount, onVote }: ActOptions) {
   const crowd = result.crowd!;
   const fc = result.fact_check;
   const closed = crowd.cannot_vote_reason === 'verdict_published';
+  const paused = crowd.cannot_vote_reason === 'voting_paused';
   const voted = crowd.user_vote && `You voted ${bandWord[crowd.user_vote]}.`;
   const lines: Child[] = [];
   if (closed) {
     if (voted) lines.push(status('check_circle-fill', voted));
     lines.push(status('lock-fill', 'Voting closed.', 'Votes no longer change this score.'));
+  } else if (paused) {
+    // A vote cast before the correction still counts in the corrected score, so its line is the open post's.
+    if (voted) lines.push(status('check_circle-fill', voted, isNewAccount ? 'New accounts carry less weight.' : ''));
+    lines.push(pausedLine(crowd.voting_reopens_on));
   } else {
     if (notice === 'sign_in_cancelled') lines.push(status('info-fill', 'Sign-in cancelled.', 'Your vote wasn’t sent.'));
     else if (fc && !fc.applies && fc.searched === false) lines.push(status('schedule-fill', 'Fact-checks not searched yet.', 'Trying again tomorrow.'));
@@ -439,7 +459,7 @@ export function act(result: Result, { notice, isNewAccount, onVote }: ActOptions
     else if (fc && !fc.applies && fc.recheck_until) lines.push(status('schedule-fill', 'No fact-check found.', ['Daily rechecks ended on ', h('span', { class: 'ct-nowrap' }, `${day(fc.recheck_until).text}.`)]));
     if (voted) lines.push(status('check_circle-fill', voted, isNewAccount ? 'New accounts carry less weight.' : ''));
     else if (notice === 'too_many_votes' || crowd.cannot_vote_reason === 'rate_limited') lines.push(status('pause_circle-fill', 'Too many votes.', 'Try again later.'));
-    else lines.push(voteGroup(onVote));
+    else if (offersVote(crowd)) lines.push(voteGroup(onVote));
   }
   return h('section', { class: 'ct-act', 'aria-label': 'Status and vote' }, ...lines);
 }

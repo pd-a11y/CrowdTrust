@@ -128,18 +128,21 @@ class Scoring:
         closed: bool,
         own: VoteRecord | None,
         viewer: Identity | None,
-        held: bool = False,
+        reopens_on: str | None = None,
     ) -> dict:
         """The crowd as `viewer` sees it, two facts kept apart: its numbers are hidden until the
         viewer has voted or a verdict is published (`closed`, FR-VT-5), and the viewer may vote
-        unless a verdict is published or a correction holds voting until the next Malaysian day
-        (`held`, 4.2.5). A held post shows its numbers as any open post does; the contract's
-        reason for a post that takes no votes is verdict_published."""
+        unless something stands in the way. The reason is the first that holds, in the contract's
+        order. The post's state comes first and is the same for every viewer, signed in or not:
+        a verdict is published, or a correction pauses voting until the Malaysian day `reopens_on`
+        (4.2.5). Then the viewer's own. A paused post shows its numbers as any open post does."""
         shown = own is not None or closed
-        if viewer is None:
-            reason = "signed_out"
-        elif closed or held:
+        if closed:
             reason = "verdict_published"
+        elif reopens_on is not None:
+            reason = "voting_paused"
+        elif viewer is None:
+            reason = "signed_out"
         elif own is not None:
             reason = "already_voted"
         elif not viewer.email_verified:
@@ -156,4 +159,7 @@ class Scoring:
             "user_vote": own.choice if own else None,
             "can_vote": reason is None,
             "cannot_vote_reason": reason,
+            # The day is given with the pause and with nothing else: a verdict published during
+            # the pause closes voting for good.
+            "voting_reopens_on": reopens_on if reason == "voting_paused" else None,
         }

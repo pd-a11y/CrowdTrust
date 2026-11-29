@@ -169,6 +169,27 @@ describe('scenarios', () => {
     expect(validate('Error', await raw.json())).toEqual([]);
   });
 
+  test('after_correction: Sample B is paused for every reader until the next day, and a vote is 409 (API v1.7)', async () => {
+    await play('after_correction');
+    const paused = { can_vote: false, cannot_vote_reason: 'voting_paused', voting_reopens_on: '2026-10-15' };
+    const { result } = await anon().check({ url: f.urls.b });
+    expect(result).toEqual(f.b14Corrected());
+    expect(validate('Result', result)).toEqual([]);
+    expect(result.crowd).toMatchObject(paused);
+    const mine = await signedIn().getPost(f.ids.b);
+    expect(validate('Result', mine)).toEqual([]);
+    expect(mine.crowd).toMatchObject(paused);
+    const history = await anon().getHistory(f.ids.b);
+    expect(validate('History', history)).toEqual([]);
+    expect(history.entries[0]).toMatchObject({ cause: 'correction', before: 10, after: 51, chain_status: 'pending' });
+    await expect(signedIn().vote(f.ids.b, 'real')).rejects.toMatchObject({ status: 409, code: 'voting_closed' });
+  });
+
+  test('a vote on a post whose verdict is published is 409 voting_closed', async () => {
+    expect((await anon().getPost(f.ids.a)).crowd).toMatchObject({ can_vote: false, cannot_vote_reason: 'verdict_published', voting_reopens_on: null });
+    await expect(signedIn().vote(f.ids.a, 'fake')).rejects.toMatchObject({ status: 409, code: 'voting_closed' });
+  });
+
   test('author_removed plays 09e and 09f on Sample B', async () => {
     await play('author_removed');
     const { result } = await anon().check({ url: f.urls.b });

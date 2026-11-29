@@ -4,7 +4,9 @@ anything is deployed. The Container Analysis API is a stand-in here."""
 
 import importlib.util
 import io
+import json
 import pathlib
+import re
 import urllib.parse
 
 import yaml
@@ -44,6 +46,75 @@ def test_dependabot_watches_each_package_that_exists():
         ("npm", "/extension"),
         ("github-actions", "/"),
     }
+
+
+def test_dependabot_groups_the_minor_and_patch_updates_of_each_place():
+    """One pull request a week for the small updates of one place, not one per package; a major
+    update is in no group and comes on its own."""
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    for update in config["updates"]:
+        assert update["groups"] == {
+            "minor-and-patch": {"patterns": ["*"], "update-types": ["minor", "patch"]}
+        }, update["directory"]
+
+
+FRONT_ENDS = ("web", "extension")
+
+
+def package(folder: str, name: str = "package.json") -> dict:
+    return json.loads((ROOT / folder / name).read_text(encoding="utf-8"))
+
+
+def test_dependabot_does_not_offer_the_two_updates_that_cannot_be_taken_alone():
+    """A major TypeScript needs the linter and the type generator to accept it, and the Node
+    types follow the Node version CI runs: neither comes as a pull request of its own."""
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    major = ["version-update:semver-major"]
+    for update in config["updates"]:
+        ignored = {
+            rule["dependency-name"]: rule["update-types"] for rule in update.get("ignore", [])
+        }
+        if update["package-ecosystem"] == "npm":
+            assert ignored == {"typescript": major, "@types/node": major}, update["directory"]
+        else:
+            assert ignored == {}, update["directory"]
+
+
+def test_the_node_types_are_those_of_the_node_version_ci_runs():
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    versions = set(re.findall(r'node-version: "(\d+)"', workflow))
+    assert len(versions) == 1
+    (node,) = versions
+    for folder in FRONT_ENDS:
+        types = package(folder)["devDependencies"]["@types/node"]
+        assert types.split(".")[0] == node, folder
+
+
+def test_the_three_playwright_packages_are_one_version_in_each_front_end():
+    """The test runner, its library and its core are released together and only work together.
+    The core is pinned by an override (the accessibility checker would bring its own): the
+    override names the runner's version, so an update of the runner takes the core with it."""
+    for folder in FRONT_ENDS:
+        assert package(folder)["overrides"]["playwright-core"] == "$@playwright/test", folder
+        installed = package(folder, "package-lock.json")["packages"]
+        versions = {
+            name: installed[f"node_modules/{name}"]["version"]
+            for name in ("@playwright/test", "playwright", "playwright-core")
+        }
+        assert len(set(versions.values())) == 1, (folder, versions)
+        assert (
+            versions["@playwright/test"] == package(folder)["devDependencies"]["@playwright/test"]
+        )
+
+
+def test_each_front_end_lock_file_holds_the_versions_its_package_asks_for():
+    """A lock file that disagrees with package.json makes `npm ci` fail: nothing can be installed,
+    so nothing can be checked or built."""
+    for folder in FRONT_ENDS:
+        asked = package(folder)
+        root = package(folder, "package-lock.json")["packages"][""]
+        for group in ("dependencies", "devDependencies"):
+            assert root.get(group, {}) == asked.get(group, {}), (folder, group)
 
 
 def ci_job(name: str) -> str:

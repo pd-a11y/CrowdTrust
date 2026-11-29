@@ -176,7 +176,8 @@ const PROGRESS = { stage: 'scoring', typical_seconds: 10 } as const;
 
 export const server = createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', req.headers.origin ?? '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  // The clients' version and their recognition failures (system design 4.1.3, table 4.10), allowed as the real service does.
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Client-Version, X-Client-Recognition-Failures');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') return send(res, 204);
 

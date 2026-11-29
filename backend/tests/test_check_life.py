@@ -295,7 +295,9 @@ class CountingStore(MemoryStore):
     def __getattribute__(self, name):
         attribute = super().__getattribute__(name)
         reads = name.startswith("get_") or name == "votes_of_post"
-        if (reads or name.startswith(("put_", "append_", "delete_"))) and callable(attribute):
+        counts = reads or name.startswith(("put_", "append_", "delete_"))
+        # The rate limits apart: `hit`, and the recheck's deletion of expired records.
+        if counts and "rate_limits" not in name and callable(attribute):
             kind = "reads" if reads else "writes"
 
             def counted(*args, **kwargs):

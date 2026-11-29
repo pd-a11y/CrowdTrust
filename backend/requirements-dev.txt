@@ -1,7 +1,7 @@
 # Backend tests: the HTTP test client and the checks against docs/api/openapi.yaml.
-httpx2==2.16.0
+httpx2==2.16.2
 jsonschema==4.26.0
-PyYAML==6.0.3
+PyYAML==6.0.4
 # Property-based tests of the audit trail (system design 4.3.6).
 hypothesis==6.170.17
 # The contract on an in-process chain, and its compiler for the slow source check.

@@ -4,11 +4,32 @@ import type { Check, CheckRequest, ConsentRequest, Explanation, FeedbackRequest,
 /** Current Firebase ID token, or null when signed out. */
 export type TokenSource = () => Promise<string | null>;
 
+/** System design 4.1.3: every request names the client's version, so the logs can be told apart by client version. */
+export const CLIENT_VERSION_HEADER = 'X-Client-Version';
+
+/** Table 4.10 and appendix B.13: how often the client failed to recognise a post, reported with its next request. */
+export const RECOGNITION_FAILURES_HEADER = 'X-Client-Recognition-Failures';
+
+/** The contract takes a whole number from 1 to 99; the rest waits for the next request. */
+const MAX_REPORTED = 99;
+
+/** Where the client keeps its recognition failures until a request has reported them (the extension's storage). */
+export interface RecognitionFailures {
+  /** How many failures are waiting to be reported. */
+  waiting(): Promise<number>;
+  /** The server answered a request that reported this many, so they are no longer waiting. */
+  reported(count: number): Promise<void>;
+}
+
 export interface ApiOptions {
   baseUrl: string;
   token: TokenSource;
   fetch?: typeof fetch;
   pollMs?: number;
+  /** Sent in X-Client-Version with every request, such as `extension-0.1.0` or `web-1a2b3c4`; without it, no header. */
+  clientVersion?: string;
+  /** Without it, no request reports recognition failures (the website has no recognition, only the paste box). */
+  recognitionFailures?: RecognitionFailures;
 }
 
 export interface CheckOptions {
@@ -20,15 +41,48 @@ type Auth = 'none' | 'optional' | 'required';
 
 const enc = (id: PostId) => encodeURIComponent(id);
 
-export function createApi({ baseUrl, token, fetch: f = globalThis.fetch.bind(globalThis), pollMs = 1000 }: ApiOptions) {
+export function createApi({ baseUrl, token, fetch: f = globalThis.fetch.bind(globalThis), pollMs = 1000, clientVersion, recognitionFailures }: ApiOptions) {
+  // True while a request that reports failures is on its way, so two requests sent together never report the same ones.
+  let reporting = false;
+
+  /** How many failures this request reports: 0 when there is no source, none waiting, or another report on its way. */
+  async function failuresToReport(): Promise<number> {
+    if (!recognitionFailures || reporting) return 0;
+    reporting = true; // Before the first await, so a request sent in the same moment sees it.
+    let waiting = 0;
+    try {
+      waiting = await recognitionFailures.waiting();
+    } catch {
+      // Storage that can't be read never stops a request: it goes without the header.
+    }
+    const count = Number.isInteger(waiting) && waiting > 0 ? Math.min(waiting, MAX_REPORTED) : 0;
+    if (count === 0) reporting = false;
+    return count;
+  }
+
+  /** After a report: an answer of any status means the server logged it; no answer means it is sent again next time. */
+  async function settleReport(count: number, answered: boolean): Promise<void> {
+    if (count === 0) return;
+    try {
+      if (answered) await recognitionFailures?.reported(count);
+    } catch {
+      // Storage that can't be written never changes the request's result; the count is reported again.
+    } finally {
+      reporting = false;
+    }
+  }
+
   async function request(method: string, path: string, auth: Auth, body?: unknown, signal?: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (clientVersion) headers[CLIENT_VERSION_HEADER] = clientVersion;
     if (auth !== 'none') {
       const t = await token();
       if (t) headers.Authorization = `Bearer ${t}`;
       else if (auth === 'required') throw new ApiError(401, 'unauthorized');
     }
+    const failures = await failuresToReport();
+    if (failures > 0) headers[RECOGNITION_FAILURES_HEADER] = String(failures);
     let res: Response;
     try {
       res = await f(new URL(path.slice(1), baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`), {
@@ -38,8 +92,10 @@ export function createApi({ baseUrl, token, fetch: f = globalThis.fetch.bind(glo
         signal,
       });
     } catch {
+      await settleReport(failures, false);
       throw new ApiError(0, signal?.aborted ? 'aborted' : 'network');
     }
+    await settleReport(failures, true);
     if (!res.ok && res.status !== 202) throw await errorFrom(res);
     return res;
   }

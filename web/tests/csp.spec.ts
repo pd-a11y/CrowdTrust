@@ -3,10 +3,17 @@
 // the site's pages (vite.config.ts). That build talks to the mock and uses the fake sign-in: the policy here therefore
 // allows the mock's origin, http://localhost:4010, in connect-src where the deployed policy allows the API's, and its
 // sign-in domain is localhost. Google's own sign-in can only be tried on a preview channel (docs/setup/deployment.md).
-// Any violation the page reports, or any console message about the policy, fails the test it happens in.
+// Any violation the page reports, or any console message about the policy, fails the test it happens in. Each page
+// must also arrive with the policy: without the header, a walk with no violation would show nothing.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { expect, test as base, type Page } from '@playwright/test';
 import { texts } from '../../shared/mock/fixtures';
+import { fillPolicy, policyOf } from '../../shared/vite/hosting-policy.mjs';
 import { ready } from './helpers';
+
+/** firebase.json's policy as the preview server must send it: the mock's origin for the API's, localhost for the sign-in domain. */
+const POLICY = fillPolicy(policyOf(readFileSync(resolve(import.meta.dirname, '../../firebase.json'), 'utf8')), 'http://localhost:4010', 'localhost');
 
 const test = base.extend<{ violations: string[] }>({
   violations: [
@@ -42,7 +49,9 @@ const PAGES = ['/', '/result.html?post=x%3A1845000000000000000', '/how-it-works.
 for (const path of PAGES) {
   test(`${path} loads its scripts, styles and fonts under the policy`, async ({ page }) => {
     await signIn(page);
-    await page.goto(path);
+    const answer = await page.goto(path);
+    expect(answer?.headers()['content-security-policy']).toBe(POLICY);
+    expect(answer?.headers()['x-frame-options']).toBe('DENY');
     await ready(page);
     expect(page.url().endsWith(path)).toBe(true);
     await expect(page.locator('body')).toHaveCSS('font-family', /Fira Sans/);

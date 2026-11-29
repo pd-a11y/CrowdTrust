@@ -29,6 +29,13 @@ describe('a built page under the policy', () => {
     expect(problems[0]).toMatch(/'sha256-[A-Za-z0-9+/]+=*'$/);
   });
 
+  test('the hash is of the script’s exact text, as a browser takes it: a space around it makes another script', () => {
+    expect(scriptHash('alert(1)')).toBe("'sha256-bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI='");
+    expect(scriptHash(' alert(1) ')).toBe("'sha256-PbncaE8Y5xNlxvhAoWjU+8lt4Dz3+/OZMt+ToTPg/Rs='");
+    const padded = `\n${headScript}\n`;
+    expect(pageProblems(page(`<script>${padded}</script>`), policy)).toEqual([`an inline script not in script-src; add ${scriptHash(padded)}`]);
+  });
+
   test('a script or a stylesheet from another site fails', () => {
     expect(pageProblems(page('<script src="https://cdn.example.com/x.js"></script>'), policy)).toEqual(['a script from another site: https://cdn.example.com/x.js']);
     expect(pageProblems(page('<link rel="stylesheet" href="//cdn.example.com/x.css">'), policy)).toEqual(['a link to another site: //cdn.example.com/x.css']);

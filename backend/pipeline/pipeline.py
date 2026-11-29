@@ -2,9 +2,12 @@
 check, each under its time limit (4.2.3); a step that misses it degrades as table 4.9 says.
 
 `read` is step 1 (oEmbed, else the page text, else Unreadable); `run` is the gate, then the
-fact-check lookup and the machine score side by side (4.2.4); `lookup` is a recheck's search.
+fact-check lookup and the machine score side by side (4.2.4); `lookup` is a recheck's search;
+`explain` is the word-level explanation of a post's text (B.6, B.11, B.12).
 """
 
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -25,6 +28,7 @@ from .interfaces import (
     Reader,
     ReadPost,
     Unreadable,
+    WordExplanation,
     text_hash,
 )
 from .stubs import StubFactChecks, StubGate, StubMachine, StubReader
@@ -51,6 +55,19 @@ class ScoreUnavailable(Exception):
     """The machine score did not arrive: a check cannot end without one."""
 
 
+class ExplanationBusy(Exception):
+    """Another explanation is being worked out on this instance (B.12: one at a time)."""
+
+
+class ExplanationFailed(Exception):
+    """The explanation failed, ran over the time limit, or broke the interface (B.6)."""
+
+
+# B.11: at most 10 words, at most 5 in each direction.
+MAX_WORDS = 10
+MAX_WORDS_A_SIDE = 5
+
+
 @dataclass
 class Pipeline:
     reader: Reader = field(default_factory=StubReader)
@@ -61,6 +78,8 @@ class Pipeline:
     settings: Settings = field(default_factory=Settings)
     metrics: Metrics = field(default_factory=Metrics)
     budgets: Budgets = field(default_factory=Budgets)
+    # B.12: one explanation at a time on an instance.
+    _explaining: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def read(self, request: CheckRequest) -> ReadPost:
         """Step 1 of table 4.9: oEmbed under N seconds; a miss is `unavailable`, which says nothing
@@ -146,6 +165,72 @@ class Pipeline:
                 "external_failure", dependency="fact_check_tools", kind=failure_kind(error)
             )
             raise
+
+    def explain(self, text: str) -> WordExplanation | None:
+        """The words of `text` that moved its content score most (B.6), under the end-to-end limit
+        T of a public route (Settings.public_timeout_s, B.11). None when the module offers no word
+        details (NotImplementedError).
+
+        One explanation at a time on an instance (B.12): a second caller gets ExplanationBusy at
+        once. `before_batch`, which the module calls before each batch, raises once T has passed,
+        and the wait itself is capped at T as a backstop. A failure, the time limit, or a result
+        that breaks the interface (another text's hash, another model version, more than 10 words
+        or 5 a side, a weight outside 0 to 1) is ExplanationFailed. Each failure is counted.
+        """
+        if not self._explaining.acquire(blocking=False):
+            self.metrics.event("explanation_failed", kind="busy")
+            raise ExplanationBusy()
+        limit = self.settings.public_timeout_s
+        deadline = time.monotonic() + limit
+
+        def before_batch() -> None:
+            if time.monotonic() > deadline:
+                raise StepTimeout("explanation", limit)
+
+        def work() -> WordExplanation:
+            # The lock is held until the module returns, even after the wait gave up on it.
+            try:
+                return self.machine.explain_words(text, before_batch)
+            finally:
+                self._explaining.release()
+
+        try:
+            future = self.budgets.submit(work)
+        except BaseException:
+            self._explaining.release()
+            raise
+        try:
+            explanation = self.budgets.wait("explanation", future, limit)
+        except StepFailed as error:
+            if isinstance(error.cause, NotImplementedError):
+                return None
+            kind = "timeout" if isinstance(error.cause, StepTimeout) else "error"
+            self.metrics.event("explanation_failed", kind=kind)
+            raise ExplanationFailed() from error
+        except StepTimeout as error:
+            self.metrics.event("explanation_failed", kind="timeout")
+            raise ExplanationFailed() from error
+        try:
+            self._valid_explanation(explanation, text)
+        except ValueError as error:
+            self.metrics.event("explanation_failed", kind="invalid")
+            raise ExplanationFailed() from error
+        return explanation
+
+    def _valid_explanation(self, explanation: WordExplanation, text: str) -> None:
+        if explanation.text_sha256 != text_hash(text):
+            raise ValueError("the explanation's text_sha256 is not the post text's")
+        if explanation.model_version != self.settings.model_version:
+            raise ValueError("the explanation's model_version is not the running model's")
+        words = explanation.words
+        sides = [w.direction for w in words]
+        if (
+            len(words) > MAX_WORDS
+            or not set(sides) <= {"real", "fake"}
+            or max(sides.count("real"), sides.count("fake"), 0) > MAX_WORDS_A_SIDE
+            or any(not w.word or not 0 <= w.weight <= 1 for w in words)
+        ):
+            raise ValueError("the explanation's words break B.11's limits")
 
     def _gate(self, text: str) -> tuple[GateResult, bool]:
         """The relevance gate under its budget; a miss counts as pass, and the result is marked

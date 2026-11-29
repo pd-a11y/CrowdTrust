@@ -20,11 +20,13 @@ STATUS = {
     "invalid_request": 400,
     "unauthorized": 401,
     "email_not_verified": 403,
+    "consent_required": 403,
     "not_found": 404,
     "already_voted": 409,
     "voting_closed": 409,
     "already_running": 409,
     "post_unreadable": 422,
+    "check_failed": 422,
     "rate_limited": 429,
     "service_unavailable": 503,
 }
@@ -46,11 +48,16 @@ def install(app: FastAPI, metrics: Metrics, settings: Settings) -> None:
     async def invalid(_: Request, error: RequestValidationError):
         return error_response(ServiceError("invalid_request", "The request is malformed."))
 
+    # Every non-2xx answer is the Error schema (4.1.3): a path that does not exist is not_found;
+    # anything else Starlette refuses, such as a method the path does not have (405), is a request
+    # outside the contract, which table B-2 answers 400 invalid_request.
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, error: HTTPException):
         if error.status_code == 404:
             return error_response(ServiceError("not_found", "No such path."))
-        return JSONResponse({"detail": error.detail}, status_code=error.status_code)
+        return error_response(
+            ServiceError("invalid_request", "The request is not part of the API.")
+        )
 
     # Table 4.9: the store is the one dependency that never degrades; it answers 503 and the client
     # retries.

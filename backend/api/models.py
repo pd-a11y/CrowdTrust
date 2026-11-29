@@ -1,4 +1,4 @@
-"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.4)."""
+"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.5)."""
 
 from typing import Literal, Self
 
@@ -32,22 +32,24 @@ class VoteRequest(Model):
     vote: Vote
 
 
-class HelpfulRequest(Model):
+class FeedbackRequest(Model):
     helpful: StrictBool
 
 
 class ReportRequest(Model):
-    problem: Literal["fact_check", "link", "other"]
-    details: str = Field(default="", max_length=1000)
+    option: Literal["different_claim", "broken_link", "other"]
+    note: str = Field(default="", max_length=500)
 
 
 class Error(Model):
     code: Literal[
         "invalid_request",
         "post_unreadable",
+        "check_failed",
         "not_found",
         "unauthorized",
         "email_not_verified",
+        "consent_required",
         "already_voted",
         "voting_closed",
         "rate_limited",
@@ -81,8 +83,10 @@ class Score(Model):
     band: Band
     basis: Literal["fact_check", "blended"]
     blended_index: int = Score100
+    blended_band: Band
     updated_at: str
     model_version: str
+    params_version: str
 
 
 class ReasonItem(Model):
@@ -116,11 +120,9 @@ class FactCheck(Model):
     applies: bool
     stance: Literal["supports", "refutes", "unclear"] | None
     claim_text: str | None
-    claimant: str | None
     rating_text: str | None
     mapped_score: Literal[10, 25, 50, 75, 90] | None
-    publisher_name: str | None
-    publisher_site: str | None
+    publisher: str | None
     review_url: str | None
     review_date: str | None
     next_recheck_at: str | None
@@ -155,7 +157,6 @@ class Result(Model):
     machine: Machine | None
     fact_check: FactCheck | None
     crowd: Crowd | None
-    reasons_status: Literal["ready", "pending", "unavailable"] = "ready"
 
 
 class Progress(Model):
@@ -180,7 +181,7 @@ class HistoryEntry(Model):
     day: str
     before: int | None = Field(ge=0, le=100)
     after: int = Score100
-    cause: Literal["first_check", "fact_check", "votes"]
+    cause: Literal["first_check", "fact_check", "votes", "correction"]
     machine: int = Score100
     prev_hash: str
     entry_hash: str | None
@@ -230,7 +231,12 @@ class User(Model):
     photo_url: str | None
     reputation: float = Field(ge=0, le=1)
     is_new_account: bool
-    created_at: str
+    created_at: str | None
+    privacy_notice_version: str | None
+
+
+class ConsentRequest(Model):
+    version: str = Field(min_length=1, max_length=32)
 
 
 class VoteRecord(Model):
@@ -267,6 +273,19 @@ class RunSummary(Model):
     failed: int = Field(ge=0)
     tx_hashes: list[str] | None = None
     merkle_root: str | None = None
+
+
+class ExplanationWord(Model):
+    word: str = Field(min_length=1)
+    direction: Literal["real", "fake"]
+    weight: float = Field(ge=0, le=1)
+
+
+class Explanation(Model):
+    status: Literal["ready", "unavailable"]
+    words: list[ExplanationWord] = Field(max_length=10)
+    model_version: str
+    text_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class Health(Model):

@@ -96,3 +96,38 @@ test('voting on the website signs in first (FR-VT-1, FR-CL-4)', async ({ page })
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();
 });
+
+test('an account that has not agreed to the privacy notice sees it before its vote, and the vote counts after Agree (14b)', async ({ page }) => {
+  // The mock's no_consent scenario, played by page.route for this page alone, so no other test's account changes.
+  let agreed = false;
+  const fulfil = (status: number, body: unknown) => ({ status, headers: { 'Access-Control-Allow-Origin': '*' }, contentType: 'application/json', body: JSON.stringify(body) });
+  await page.route('**/me', async (route) => {
+    if (route.request().method() !== 'GET' || agreed) return route.continue();
+    const me = await (await route.fetch()).json();
+    return route.fulfill(fulfil(200, { ...me, privacy_notice_version: null }));
+  });
+  await page.route('**/me/consent', (route) => {
+    if (route.request().method() === 'POST') agreed = true;
+    return route.continue();
+  });
+  await page.route('**/vote', (route) =>
+    route.request().method() !== 'POST' || agreed ? route.continue() : route.fulfill(fulfil(403, { code: 'consent_required', message: 'Agree first.', reason: null, retry_after: null })),
+  );
+  await home(page);
+  await page.evaluate(() =>
+    sessionStorage.setItem('ct:fake-user', JSON.stringify({ uid: 'sample-email', email: 'sample.reader@example.com', emailVerified: true, provider: 'password' })),
+  );
+  await home(page);
+  await page.getByRole('textbox', { name: 'Paste a link to a post, or the text itself' }).fill(`${texts.buses} The council agreed.`);
+  await page.getByRole('button', { name: 'Check' }).click();
+  await expect(page.locator('#verdict-title')).toHaveText('Trust Index 54 out of 100: Uncertain');
+  const sent: string[] = [];
+  page.on('request', (r) => r.method() === 'POST' && /\/(vote|me\/consent)$/.test(r.url()) && sent.push(new URL(r.url()).pathname.split('/').at(-1)!));
+  await page.getByRole('button', { name: 'Real' }).click();
+  await expect(page.getByRole('dialog', { name: 'Before you sign up' })).toBeVisible();
+  expect(sent).toEqual([]);
+  await page.getByRole('button', { name: 'Agree and continue' }).click();
+  await expect(page.locator('.ct-act')).toContainText('You voted Real.');
+  expect(sent).toEqual(['consent', 'vote']);
+  expect(await page.evaluate(() => localStorage.getItem('ct:privacy-agreed'))).toBe('1');
+});

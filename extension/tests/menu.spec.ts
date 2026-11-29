@@ -16,9 +16,9 @@ test('over a result the Menu starts with Check another post and ends with Report
   await expect(report.getByRole('radio', { name: 'The fact-check is about a different claim' })).toHaveCount(0);
   await report.getByRole('radio', { name: 'Something else' }).check();
   await panel.locator('#report-details').fill('The date looks wrong.');
-  const sent = panel.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/report'));
+  const sent = panel.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/reports'));
   await report.getByRole('button', { name: 'Send report' }).click();
-  expect((await sent).postDataJSON()).toEqual({ problem: 'other', details: 'The date looks wrong.' });
+  expect((await sent).postDataJSON()).toEqual({ option: 'other', note: 'The date looks wrong.' });
   await expect(panel.getByRole('dialog', { name: 'Report sent' })).toBeVisible();
   await panel.getByRole('button', { name: 'Done' }).click();
   await expect(panel.getByRole('dialog')).toHaveCount(0);
@@ -36,7 +36,7 @@ test('Check another post in the Menu opens the paste box', async ({ worker, xTab
 });
 
 test('Clear data on this device forgets the last scores seen and leaves you signed in (19d)', async ({ worker, xTab, openPanel }) => {
-  await worker.evaluate(() => chrome.storage.local.set({ 'seen:x:1': 51, 'seen:index': ['x:1'], privacyAgreed: true }));
+  await worker.evaluate(() => chrome.storage.local.set({ 'seen:x:1': 51, 'seen:index': ['x:1'], privacyAgreed: '1' }));
   const tabId = await tabIdOf(worker, xTab.url());
   const panel = await openPanel(`?tab=${tabId}`);
   await expect(panel.locator('#verdict-title')).toBeVisible();
@@ -52,5 +52,5 @@ test('Clear data on this device forgets the last scores seen and leaves you sign
   await expect(panel.locator('.ct-account__email')).toHaveText('sample.reader@example.com');
   const left = await worker.evaluate(() => chrome.storage.local.get(null));
   expect(Object.keys(left).filter((k) => k.startsWith('seen:'))).toEqual([]);
-  expect(left.privacyAgreed).toBe(true);
+  expect(left.privacyAgreed).toBe('1');
 });

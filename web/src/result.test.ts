@@ -4,6 +4,7 @@ import * as f from '../../shared/mock/fixtures.ts';
 import type { Api } from '@shared/api/client';
 import { ApiError } from '@shared/api/errors';
 import type { Result } from '@shared/api/types';
+import { NOTE_MAX } from '@shared/feedback';
 import { applyFixes, lines, screen } from '@shared/test/parity';
 import { on, sheetOn } from '@shared/test/states';
 import { renderSheet, type Sheet } from '@shared/ui/sheets';
@@ -107,6 +108,12 @@ describe('22c and 22d: Report a problem', () => {
 
   test('22 offers two choices, drawn as 22c draws them', () => {
     expect(dialog({ kind: 'report', factCheck: false, error: null })).toEqual(drawn('22c-report-a-problem', 'dialog.ct-sheet'));
+  });
+
+  test('the note stops at the length the API takes', () => {
+    const sheet: Sheet = { kind: 'report', factCheck: false, error: null };
+    const box = renderSheet(sheet, sheetOn, { howItWorks: links.howItWorks, privacy: links.privacy, privacyOpens: 'same_tab' }, dialogTitleId(sheet)).querySelector('textarea');
+    expect(box?.maxLength).toBe(NOTE_MAX);
   });
 
   test('Send report gives 22d', () => {

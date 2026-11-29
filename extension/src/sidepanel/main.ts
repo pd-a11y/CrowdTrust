@@ -30,8 +30,12 @@ const web = (path: string) => new URL(path, config.webBaseUrl).href;
 const links = { howItWorks: web('how-it-works.html'), weighting: web('how-it-works.html#evidence'), privacy: web('privacy.html') };
 
 const consent = {
-  get: async () => (await chrome.storage.local.get('privacyAgreed')).privacyAgreed === true,
-  set: () => chrome.storage.local.set({ privacyAgreed: true }),
+  // The version of the notice the user agreed to; a value from before (`true`) is not a version, so the notice shows again.
+  get: async () => {
+    const { privacyAgreed } = await chrome.storage.local.get('privacyAgreed');
+    return typeof privacyAgreed === 'string' ? privacyAgreed : null;
+  },
+  set: (version: string) => chrome.storage.local.set({ privacyAgreed: version }),
 };
 
 /** Was this explanation helpful? and Report a problem go to the API; the reader's own answer stays on this device (shared/src/feedback.ts). */

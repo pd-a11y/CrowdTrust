@@ -69,6 +69,7 @@ class Scoring:
     def compose(fact_check: dict | None, blend: dict) -> dict:
         """The score of a post: the blended index, rounded half up once and kept within 0 to 100
         (B.9), unless a fact-check applies, whose mapped score is then the Trust Index (FR-FC-3).
+        Each of the two has its band (B.1).
         """
         blended = max(0, min(100, half_up(blend["trust_index"])))
         fc = fact_check or {}
@@ -79,6 +80,7 @@ class Scoring:
             "band": band(trust),
             "basis": "fact_check" if applies else "blended",
             "blended_index": blended,
+            "blended_band": band(blended),
         }
 
     @staticmethod

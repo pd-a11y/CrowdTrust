@@ -12,7 +12,7 @@ During user testing, alerts (table 4.10) go to the Extension and Backend Lead, s
 
 ## 2. Maintenance mode
 
-For work that must stop writes (a database restore, a contract change). Every public route answers 503 with `Retry-After: 300`, the panel shows "busy", the internal routes and `/healthz` go on.
+For work that must stop writes (a database restore, a contract change). Every public route answers 503 with `Retry-After: 300`, the panel shows "busy", the internal routes and `/health` go on.
 
 ```bash
 gcloud run services update crowdtrust-api --region asia-southeast1 --update-env-vars MAINTENANCE_MODE=true

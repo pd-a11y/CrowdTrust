@@ -8,13 +8,37 @@ The scheduler attaches a Google-signed OIDC token whose audience is this service
 scheduler's service account is accepted; anything else is 401.
 """
 
+import logging
+import re
 from typing import Protocol
 
+from .. import logs
 from ..service.identity import Identity
+
+log = logging.getLogger(logs.LOGGER)
+
+# A participant number becomes part of a document's key (feedback/{post_id}__{participant}).
+PARTICIPANT = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 
 class InvalidToken(Exception):
     pass
+
+
+def participant_of(claims: dict) -> str | None:
+    """The user-test participant number, from the custom claim `participant` that the test
+    accounts carry (4.1.7): letters, digits, - and _, 32 at most, as a string or a whole number.
+    Anything else is no participant, and a claim that is set but cannot be used is logged, so a
+    mistake in a test account shows."""
+    value = claims.get("participant")
+    if value is None:
+        return None
+    usable = isinstance(value, str | int) and not isinstance(value, bool)
+    text = str(value).strip() if usable else ""
+    if PARTICIPANT.fullmatch(text):
+        return text
+    log.warning("participant claim ignored: letters, digits, - and _ only, 32 at most")
+    return None
 
 
 class Verifier(Protocol):
@@ -51,6 +75,7 @@ class FirebaseVerifier:
             google=claims.get("firebase", {}).get("sign_in_provider") == "google.com",
             name=claims.get("name"),
             picture=claims.get("picture"),
+            participant=participant_of(claims),
         )
 
     def delete_user(self, uid: str) -> None:

@@ -198,7 +198,6 @@ class Checks(UseCase):
         }
         record.m_unrounded = float(machine.m)
         record.items = items
-        record.reasons_status = "ready"
         record.text_sha256 = machine.text_sha256
 
         until = (
@@ -212,11 +211,9 @@ class Checks(UseCase):
             "applies": False,
             "stance": None,
             "claim_text": None,
-            "claimant": None,
             "rating_text": None,
             "mapped_score": None,
-            "publisher_name": None,
-            "publisher_site": None,
+            "publisher": None,
             "review_url": None,
             "review_date": None,
             "next_recheck_at": iso(now + timedelta(days=1)),

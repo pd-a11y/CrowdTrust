@@ -281,7 +281,7 @@ test('the band word follows the score without its fact-check, and is left out wh
   await settle();
   expect(text(root, '.ct-without')).toBe('Without the fact-check, it would be 21 (Fake).');
   const score = { ...f.a13().score! };
-  delete score.blended_band;
+  delete (score as Partial<typeof score>).blended_band;
   const { panel: p2, root: r2 } = setup(async () => ({ ...f.a13(), score }));
   p2.checkText(f.urls.a);
   await settle();

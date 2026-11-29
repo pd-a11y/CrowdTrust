@@ -9,8 +9,10 @@ export function screen(path: string): Document {
   return new DOMParser().parseFromString(readFileSync(file, 'utf8'), 'text/html');
 }
 
-/** Markup the app changes on purpose: landmarks, native dialogs and demo-only attributes. */
+/** Markup the app changes on purpose: landmarks, native dialogs, demo-only attributes, and the report note's length limit. */
 export function applyFixes(doc: Document): Document {
+  // The API takes a note of 500 characters at most; the screens' box has no limit yet.
+  doc.querySelectorAll('#report-details').forEach((el) => el.setAttribute('maxlength', '500'));
   doc.querySelectorAll('.ct-appbar ~ header.ct-post').forEach((el) => rename(el, 'section'));
   doc.querySelectorAll('aside.ct-factcheck--related').forEach((el) => rename(el, 'div').setAttribute('role', 'group'));
   doc.querySelectorAll('main main.ct-result').forEach((el) => rename(el, 'div'));

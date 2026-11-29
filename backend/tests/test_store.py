@@ -4,11 +4,19 @@ CROWDTRUST_TEST_STORE=firestore on the emulator, on FirestoreStore."""
 import hashlib
 import os
 import uuid
+from dataclasses import asdict
 
 import pytest
 
 from backend.adapters.memory_store import MemoryStore
-from backend.adapters.store import PostRecord, UserRecord, VoteRecord
+from backend.adapters.store import (
+    FeedbackRecord,
+    PostRecord,
+    ReportRecord,
+    UserRecord,
+    VoteRecord,
+    report_key,
+)
 
 STORES = ["memory"]
 if os.environ.get("CROWDTRUST_TEST_STORE") == "firestore":
@@ -78,9 +86,14 @@ def test_a_post_round_trips_with_its_nested_parts(store):
     store.put_post(record)
     assert store.get_post("x:1") == record
     assert store.get_post("x:2") is None
-    record.helpful["helpful"] += 1
+    record.word_explanation = {
+        "words": [{"word": "council", "direction": "real", "weight": 1.0}],
+        "model_version": "stub-0",
+        "text_sha256": hashlib.sha256(b"Buses are free.").hexdigest(),
+        "computed_at": "2026-10-12T12:00:00Z",
+    }
     store.put_post(record)
-    assert store.get_post("x:1").helpful == {"helpful": 1, "not_helpful": 0}
+    assert store.get_post("x:1").word_explanation == record.word_explanation
 
 
 def test_the_hash_of_the_text_scored_and_m_unrounded_are_kept_with_the_post(store):
@@ -233,3 +246,61 @@ def test_the_days_queries_and_the_chain_documents(store):
     )
     assert store.get_chain_batch("b_1") == batch
     assert [b["batch_id"] for b in store.unfinished_chain_batches()] == ["b_0", "b_1"]
+
+
+def put_document(store, collection, key, data):
+    """A document as an older or a newer version of the service may have written it."""
+    if isinstance(store, MemoryStore):
+        getattr(store, collection)[key] = data
+    else:
+        store._col(collection).document(key).set(data)
+
+
+def test_a_document_with_unknown_or_missing_fields_still_reads(store):
+    """4.1.4: the database is not migrated; reading drops the fields a record does not know and
+    defaults the ones a document lacks."""
+    document = asdict(post())
+    del document["word_explanation"], document["history_seq"]
+    document["reasons_status"] = "ready"
+    document["helpful"] = {"helpful": 1, "not_helpful": 0}
+    put_document(store, "posts", "x:1", document)
+    record = store.get_post("x:1")
+    assert record.word_explanation is None and record.history_seq == 0
+    assert record.post == post().post and not hasattr(record, "reasons_status")
+    alice = UserRecord("alice", "a@example.com", None, None, "2026-10-13T12:00:00Z")
+    document = {**asdict(alice), "disabled_at": "2026-10-14T12:00:00Z"}
+    del document["right"], document["wrong"]
+    put_document(store, "users", "alice", document)
+    assert store.get_user("alice") == alice
+
+
+def test_one_feedback_answer_per_post_and_participant_replaced_by_the_next(store):
+    store.put_feedback(FeedbackRecord("x:1", "P07", True, "2026-10-12T12:00:00Z"))
+    store.put_feedback(FeedbackRecord("x:1", "P07", False, "2026-10-12T12:05:00Z"))
+    store.put_feedback(FeedbackRecord("x:1", "P08", True, "2026-10-12T12:06:00Z"))
+    assert store.get_feedback("x:1", "P07") == FeedbackRecord(
+        "x:1", "P07", False, "2026-10-12T12:05:00Z"
+    )
+    assert store.get_feedback("x:1", "P08").helpful is True
+    assert store.get_feedback("x:2", "P07") is None
+
+
+def test_a_report_is_keyed_by_post_and_digest_and_keeps_its_expiry(store):
+    report = ReportRecord(
+        "x:1", "broken_link", "404", 1, "2026-10-12T12:00:00Z", "2026-11-11T12:00:00.000000Z"
+    )
+
+    def again(tx):
+        kept = tx.get_report("x:1", "broken_link", "404")
+        kept.count += 1
+        tx.put_report(kept)
+
+    store.run(lambda tx: tx.put_report(report))
+    store.run(again)
+    assert store.get_report("x:1", "broken_link", "404") == ReportRecord(
+        "x:1", "broken_link", "404", 2, "2026-10-12T12:00:00Z", "2026-11-11T12:00:00.000000Z"
+    )
+    assert store.get_report("x:1", "broken_link", "") is None
+    assert store.get_report("x:1", "other", "404") is None
+    digest = hashlib.sha256(b"broken_link\n404").hexdigest()
+    assert report_key("x:1", "broken_link", "404") == f"x:1__{digest}"

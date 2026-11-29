@@ -62,8 +62,9 @@ export function handedOver(postId: PostId): Result | null {
 export const links = { howItWorks: 'how-it-works.html', weighting: 'how-it-works.html#evidence', privacy: 'privacy.html' };
 
 const consent = {
-  get: async () => localStorage.getItem('ct:privacy-agreed') === 'true',
-  set: async () => localStorage.setItem('ct:privacy-agreed', 'true'),
+  // The version of the notice the user agreed to; a value from before (`true`) is not a version, so the notice shows again.
+  get: async () => localStorage.getItem('ct:privacy-agreed'),
+  set: async (version: string) => localStorage.setItem('ct:privacy-agreed', version),
 };
 
 function lockup() {

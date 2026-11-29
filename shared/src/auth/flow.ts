@@ -5,7 +5,7 @@ import type { Result, User, Vote, VoteList } from '../api/types';
 import type { Feedback, ProblemReport } from '../feedback';
 import type { Notice } from '../ui/parts';
 import { openSheet, renderSheet, type Sheet, type SheetHandlers, type SheetLinks } from '../ui/sheets';
-import { AuthError, type AuthPort, type AuthUser, type ConsentStore } from './port';
+import { AuthError, type AuthPort, type AuthUser, type ConsentStore, NOTICE_VERSION } from './port';
 
 /** What the flow needs from the side panel or a website page. */
 export interface FlowView {
@@ -117,10 +117,11 @@ export class VoteFlow {
     },
     agree: () =>
       void this.busy(async () => {
-        await this.o.consent.set();
+        await this.o.consent.set(NOTICE_VERSION);
         const next = this.sheet?.kind === 'privacy' ? this.sheet.next : 'email';
         this.sheets.pop();
-        if (next === 'google') await this.google();
+        if (next === 'vote') await this.agreedBeforeVote();
+        else if (next === 'google') await this.google();
         else this.show({ kind: 'sign_up', email: '', error: null });
       }),
     signIn: () => {
@@ -238,8 +239,9 @@ export class VoteFlow {
     }
   }
 
+  /** The notice comes first unless this browser remembers that the user agreed to this version of it (14b). */
   private async consented(next: 'google' | 'email'): Promise<void> {
-    if (!(await this.o.consent.get())) return this.show({ kind: 'privacy', next });
+    if ((await this.o.consent.get()) !== NOTICE_VERSION) return this.show({ kind: 'privacy', next });
     if (next === 'google') await this.google();
     else this.show({ kind: 'sign_up', email: '', error: null });
   }
@@ -288,6 +290,10 @@ export class VoteFlow {
   }
 
   private async signedIn(user: AuthUser): Promise<void> {
+    // System design 4.1.7: the notice came before sign-up, when the server didn't know the user, so the agreement this
+    // browser remembers is recorded now. A failure is left for the vote, which brings the notice back.
+    if ((await this.o.consent.get()) === NOTICE_VERSION) await this.o.api.recordConsent(NOTICE_VERSION).catch(() => undefined);
+    this.me = null;
     if (!user.emailVerified) return this.show({ kind: 'verify', email: user.email, vote: this.vote, notYet: false });
     this.finish();
     if (this.vote && this.target) await this.send();
@@ -299,6 +305,10 @@ export class VoteFlow {
     const result = this.target;
     const vote = this.vote;
     if (!result || !vote) return;
+    // An account that hasn't agreed to this version of the notice sees it first (14b), the vote held; when GET /me
+    // fails, the vote goes and the server decides.
+    this.me ??= await this.o.api.getMe().catch(() => null);
+    if (this.me && this.me.privacy_notice_version !== NOTICE_VERSION) return this.show({ kind: 'privacy', next: 'vote' });
     this.vote = null;
     try {
       const voted = await this.o.api.vote(result.post.post_id, vote);
@@ -309,8 +319,28 @@ export class VoteFlow {
       if (code === 'unauthorized') return this.show({ kind: 'vote_sign_in', vote });
       if (code === 'email_not_verified') return this.show({ kind: 'verify', email: this.o.auth.current()?.email ?? '', vote, notYet: false });
       if (code === 'rate_limited') return this.o.panel.update(result, 'too_many_votes');
+      if (code === 'consent_required') {
+        this.me = null;
+        this.vote = vote;
+        return this.show({ kind: 'privacy', next: 'vote' });
+      }
       await this.refresh();
     }
+  }
+
+  /** Agree on the notice shown before a vote: the agreement is recorded, then the held vote is sent. */
+  private async agreedBeforeVote(): Promise<void> {
+    try {
+      await this.o.api.recordConsent(NOTICE_VERSION);
+    } catch {
+      // As a vote that failed: the vote is dropped and the result read again.
+      this.finish();
+      this.vote = null;
+      return this.refresh();
+    }
+    this.me = null;
+    this.finish();
+    await this.send();
   }
 
   /** Reads the open post again, with or without the token. */

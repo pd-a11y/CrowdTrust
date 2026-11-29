@@ -11,6 +11,8 @@ A store that cannot answer raises StoreUnavailable: table 4.9's one dependency t
 degrades, which the API turns into 503 with a Retry-After for the client.
 """
 
+import dataclasses
+import hashlib
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -52,12 +54,10 @@ class PostRecord:
     real_votes: int = 0
     fake_votes: int = 0
     history_seq: int = 0
-    # Always ready: the reasons come with the score (4.1.5). Kept because the contract (v1.4)
-    # still carries the field.
-    reasons_status: str = "ready"
-    # FR-CL-7, FR-CL-8: counts and reports, with no account or IP (NFR-PR-1).
-    helpful: dict[str, int] = field(default_factory=lambda: {"helpful": 0, "not_helpful": 0})
-    reports: list[dict] = field(default_factory=list)
+    # B.6, C.1: the word-level explanation {words, model_version, text_sha256, computed_at},
+    # written once, the first time someone asks for it; not part of the result, the history or the
+    # audit trail.
+    word_explanation: dict | None = None
     # Derived fields for the two queries, kept by the same transaction that writes a score or a
     # vote.
     voting_open: bool = False
@@ -85,7 +85,9 @@ class VoteRecord:
 
 @dataclass
 class UserRecord:
-    """users/{uid}; `right` and `wrong` are the Beta reputation's r and s (F7)."""
+    """users/{uid}; `right` and `wrong` are the Beta reputation's r and s (F7). The record is made
+    when the account agrees to the privacy notice, and keeps the version it agreed to and when the
+    server received the agreement (4.1.7, table 4.3)."""
 
     uid: str
     email: str
@@ -94,6 +96,8 @@ class UserRecord:
     created_at: str
     right: int = 0
     wrong: int = 0
+    privacy_notice_version: str | None = None
+    consented_at: str | None = None
 
 
 @dataclass
@@ -108,6 +112,40 @@ class AuthorRecord:
     removed: bool = False
 
 
+@dataclass
+class FeedbackRecord:
+    """feedback/{post_id}__{participant_id}: one answer to "Was this explanation helpful?" per post
+    and user-test participant, replaced when the participant answers again; no uid (table 4.3,
+    C.1)."""
+
+    post_id: str
+    participant_id: str
+    helpful: bool
+    updated_at: str
+
+
+@dataclass
+class ReportRecord:
+    """reports/{post_id}__{digest}: one report of a problem, the digest being the SHA-256 of its
+    option and note; the same report again only raises `count`. `expires_at` (TTL) is 30 days after
+    the first one and does not move; no uid and no IP (tables 4.3 and 4.4, C.1)."""
+
+    post_id: str
+    option: str
+    note: str
+    count: int
+    created_at: str
+    expires_at: str
+
+
+def record_from[R](cls: type[R], data: dict) -> R:
+    """A record from a stored document, which may come from an older or a newer version of the
+    service: keys the record does not know are dropped, and fields the document lacks take their
+    defaults (4.1.4: the database is not migrated, and reading code defaults missing fields)."""
+    known = {f.name for f in dataclasses.fields(cls)}
+    return cls(**{key: value for key, value in data.items() if key in known})
+
+
 def new_post_key() -> str:
     return secrets.token_hex(32)
 
@@ -118,6 +156,17 @@ def vote_key(post_id: str, uid: str) -> str:
 
 def history_key(post_id: str, seq: int) -> str:
     return f"{post_id}__{seq}"
+
+
+def feedback_key(post_id: str, participant_id: str) -> str:
+    return f"{post_id}__{participant_id}"
+
+
+def report_key(post_id: str, option: str, note: str) -> str:
+    """`post_id__digest`, the digest being the hex SHA-256 of the option and the note (C.1), one
+    line apart: an option holds no line break, so two different reports never share a digest."""
+    digest = hashlib.sha256(f"{option}\n{note}".encode()).hexdigest()
+    return f"{post_id}__{digest}"
 
 
 class Transaction(Protocol):
@@ -143,6 +192,10 @@ class Transaction(Protocol):
     def put_day_anchor(self, anchor: dict) -> None: ...
     def get_chain_batch(self, batch_id: str) -> dict | None: ...
     def put_chain_batch(self, batch: dict) -> None: ...
+    def get_feedback(self, post_id: str, participant_id: str) -> FeedbackRecord | None: ...
+    def put_feedback(self, feedback: FeedbackRecord) -> None: ...
+    def get_report(self, post_id: str, option: str, note: str) -> ReportRecord | None: ...
+    def put_report(self, report: ReportRecord) -> None: ...
 
 
 class Store(Transaction, Protocol):

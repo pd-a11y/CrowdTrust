@@ -1,14 +1,23 @@
 import * as f from '../../mock/fixtures.ts';
 import type { Api } from '../api/client';
 import { ApiError } from '../api/errors';
-import type { Vote } from '../api/types';
+import type { User, Vote } from '../api/types';
 import { Panel } from '../panel/controller';
 import { renderSheet, type SheetHandlers, type SheetLinks } from '../ui/sheets';
 import { fakeAuth, type FakeOptions } from './fake';
 import { VoteFlow } from './flow';
 
-function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLinks = { howItWorks: '/h', privacy: '/privacy' }) {
+/** `agreed`: the notice version this browser remembers; `me`: what GET /me answers; `voteErrorOnce`: the first vote only fails. */
+interface Extra {
+  agreed?: string | null;
+  me?: () => Promise<User>;
+  voteErrorOnce?: boolean;
+  consentError?: ApiError;
+}
+
+function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLinks = { howItWorks: '/h', privacy: '/privacy' }, extra: Extra = {}) {
   const calls: string[] = [];
+  const consents: string[] = [];
   const auth = fakeAuth(options);
   const api = {
     check: async () => ({ result: f.b13(), fromCache: false }),
@@ -19,14 +28,20 @@ function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLink
     },
     vote: async (id: string, vote: Vote) => {
       calls.push(`vote ${id} ${vote} ${await auth.token()}`);
-      if (voteError) throw voteError;
+      if (voteError && !(extra.voteErrorOnce && failed++ > 0)) throw voteError;
       return f.b13Voted();
     },
-    getMe: async () => f.user(),
+    // Once the agreement is recorded, GET /me says so, as the server does.
+    getMe: async () => (consents.length || !extra.me ? f.user() : extra.me()),
+    recordConsent: async (version: string) => {
+      if (extra.consentError) throw extra.consentError;
+      consents.push(version);
+    },
     deleteMe: async () => void calls.push('deleteMe'),
     listMyVotes: async () => f.myVotes(),
   } as unknown as Api;
-  let agreed = false;
+  let agreed: string | null = extra.agreed ?? null;
+  let failed = 0;
   const root = document.createElement('div');
   document.body.replaceChildren(root);
   const ref: { flow?: VoteFlow } = {};
@@ -37,8 +52,8 @@ function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLink
     onMenu: () => ref.flow!.menu(),
     account: { myVotes: () => void ref.flow!.account.myVotes(), signOut: () => void ref.flow!.account.signOut(), delete: () => ref.flow!.account.delete() },
   });
-  ref.flow = new VoteFlow({ panel, api, auth, consent: { get: async () => agreed, set: async () => void (agreed = true) }, links });
-  return { root, panel, calls, auth };
+  ref.flow = new VoteFlow({ panel, api, auth, consent: { get: async () => agreed, set: async (version: string) => void (agreed = version) }, links });
+  return { root, panel, calls, auth, consents };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -247,4 +262,106 @@ test('Your votes rows open the post (19c)', async () => {
   root.querySelectorAll<HTMLAnchorElement>('.ct-needs__link')[2]!.click();
   await settle();
   expect(root.querySelector('#verdict-title')?.textContent).toBe('Trust Index 51 out of 100: Uncertain');
+});
+
+// The record of consent (system design 4.1.7): the notice comes before sign-up, so the agreement this browser remembers
+// is recorded right after sign-in, and a vote from an account without it shows the notice (14b) first.
+
+const signInFromMenu = async (root: Element) => {
+  root.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!.click();
+  await settle();
+  await click(root, 'Sign in');
+  await click(root, 'Use email');
+  root.querySelector<HTMLInputElement>('#email')!.value = 'sample.reader@example.com';
+  root.querySelector<HTMLInputElement>('#password')!.value = 'samplepassword';
+  root.querySelector('dialog form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await settle();
+  await settle();
+};
+
+const notAgreed = async (): Promise<User> => ({ ...f.user(), privacy_notice_version: null });
+
+test('right after sign-in, the agreement this browser remembers is recorded', async () => {
+  const { root, panel, calls, consents } = setup({}, undefined, undefined, { agreed: '1' });
+  await openResult(root, panel);
+  await click(root, 'Real');
+  await click(root, 'Continue with Google');
+  expect(sheetTitle(root)).toBeNull();
+  expect(consents).toEqual(['1']);
+  expect(calls).toEqual([`vote ${f.ids.b} real mock-token-sample-google`]);
+});
+
+test('a sign-in with no agreement remembered records none', async () => {
+  const { root, panel, consents } = setup();
+  await openResult(root, panel);
+  await signInFromMenu(root);
+  expect(consents).toEqual([]);
+});
+
+test('a sign-in with an agreement to another version remembered records none', async () => {
+  const { root, panel, consents } = setup({}, undefined, undefined, { agreed: 'true' });
+  await openResult(root, panel);
+  await signInFromMenu(root);
+  expect(consents).toEqual([]);
+});
+
+test('an agreement to another version is not sent, and the notice shows again before signing up', async () => {
+  const { root, panel, consents } = setup({}, undefined, undefined, { agreed: 'true' });
+  await openResult(root, panel);
+  await click(root, 'Real');
+  await click(root, 'Continue with Google');
+  expect(sheetTitle(root)).toBe('Before you sign up');
+  expect(consents).toEqual([]);
+});
+
+test.each([
+  ['has not agreed', notAgreed],
+  ['agreed to another version', async (): Promise<User> => ({ ...f.user(), privacy_notice_version: '0' })],
+])('an account that %s sees the notice before its vote, and Agree records it and sends the vote (14b)', async (_, me) => {
+  const { root, panel, calls, consents, auth } = setup({}, undefined, undefined, { me });
+  await auth.signInWithEmail('sample.reader@example.com', 'samplepassword');
+  await openResult(root, panel);
+  await click(root, 'Real');
+  expect(sheetTitle(root)).toBe('Before you sign up');
+  expect(calls).toEqual([]);
+  await click(root, 'Agree and continue');
+  expect(consents).toEqual(['1']);
+  expect(calls).toEqual([`vote ${f.ids.b} real mock-token-sample-email`]);
+  expect(sheetTitle(root)).toBeNull();
+});
+
+test('Not now on the notice before a vote drops the vote', async () => {
+  const { root, panel, calls, consents, auth } = setup({}, undefined, undefined, { me: notAgreed });
+  await auth.signInWithEmail('sample.reader@example.com', 'samplepassword');
+  await openResult(root, panel);
+  await click(root, 'Real');
+  await click(root, 'Not now');
+  expect(sheetTitle(root)).toBeNull();
+  expect(calls).toEqual([]);
+  expect(consents).toEqual([]);
+});
+
+test('a vote refused with consent_required shows the notice, and after Agree the vote is sent again', async () => {
+  const refused = new ApiError(403, 'consent_required');
+  const failing = async (): Promise<User> => Promise.reject(new ApiError(0, 'network'));
+  const { root, panel, calls, consents, auth } = setup({}, refused, undefined, { me: failing, voteErrorOnce: true });
+  await auth.signInWithEmail('sample.reader@example.com', 'samplepassword');
+  await openResult(root, panel);
+  await click(root, 'Real');
+  expect(calls).toEqual([`vote ${f.ids.b} real mock-token-sample-email`]);
+  expect(sheetTitle(root)).toBe('Before you sign up');
+  await click(root, 'Agree and continue');
+  expect(consents).toEqual(['1']);
+  expect(calls).toEqual([`vote ${f.ids.b} real mock-token-sample-email`, `vote ${f.ids.b} real mock-token-sample-email`]);
+  expect(sheetTitle(root)).toBeNull();
+});
+
+test('when recording the agreement fails, the vote is dropped and the result read again', async () => {
+  const { root, panel, calls, auth } = setup({}, undefined, undefined, { me: notAgreed, consentError: new ApiError(503, 'service_unavailable') });
+  await auth.signInWithEmail('sample.reader@example.com', 'samplepassword');
+  await openResult(root, panel);
+  await click(root, 'Real');
+  await click(root, 'Agree and continue');
+  expect(sheetTitle(root)).toBeNull();
+  expect(calls).toEqual(['getPost mock-token-sample-email']);
 });

@@ -23,7 +23,7 @@ from backend.pipeline.pipeline import Pipeline
 from backend.pipeline.verify import check_days, check_history, passed
 from backend.settings import Settings
 
-from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store
+from .conftest import FakeScheduler, FakeVerifier, ReadingStub, agree, auth, make_store
 from .test_robustness import FOUND_FALSE, FakeFactChecks
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
@@ -57,7 +57,7 @@ def make(chain=None, clock=None, store=None, facts=None, **overrides):
         clock=clock or Clock(),
         chain=chain or FakeChain(),
     )
-    return TestClient(app)
+    return agree(TestClient(app))
 
 
 def run(client, job, **query):

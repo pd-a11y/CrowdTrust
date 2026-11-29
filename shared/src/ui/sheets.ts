@@ -1,7 +1,7 @@
 // Sheets as native dialogs (package README, Accessibility): 14–14h, 19b, 25–25e; on the website 26b, 27, 27b and Report a problem.
 import type { Vote } from '../api/types';
 import type { AuthErrorCode } from '../auth/port';
-import type { Problem, ProblemReport } from '../feedback';
+import { NOTE_MAX, type Problem, type ProblemReport } from '../feedback';
 import { h, type Child } from './h';
 import { icon } from './icons';
 import { backButton, iconButton } from './parts';
@@ -11,7 +11,7 @@ export type Sheet =
   | { kind: 'choose'; from: 'menu' | 'page' }
   /** Over a result the Menu starts with Check another post and ends with Report a problem (FR-CL-8). */
   | { kind: 'menu'; email: string | null; overResult: boolean }
-  | { kind: 'privacy'; next: 'google' | 'email' }
+  | { kind: 'privacy'; next: 'google' | 'email' | 'vote' }
   | { kind: 'sign_up'; email: string; error: AuthErrorCode | null }
   | { kind: 'sign_in'; email: string; error: AuthErrorCode | null }
   | { kind: 'reset'; email: string; error: AuthErrorCode | null }
@@ -67,11 +67,11 @@ const ERRORS: Record<AuthErrorCode, string> = {
   link_expired: 'This link no longer works.',
 };
 
-/** The choices of Report a problem, in order; `id` is what the markup carries, `problem` what is kept. */
-const PROBLEMS: { id: string; problem: Problem; text: string }[] = [
-  { id: 'factcheck', problem: 'fact_check', text: 'The fact-check is about a different claim' },
-  { id: 'link', problem: 'link', text: 'A link doesn’t work' },
-  { id: 'other', problem: 'other', text: 'Something else' },
+/** The choices of Report a problem, in order; `id` is what the markup carries, `option` what the API keeps (v1.5). */
+const PROBLEMS: { id: string; option: Problem; text: string }[] = [
+  { id: 'factcheck', option: 'different_claim', text: 'The fact-check is about a different claim' },
+  { id: 'link', option: 'broken_link', text: 'A link doesn’t work' },
+  { id: 'other', option: 'other', text: 'Something else' },
 ];
 
 const prevent = (fn: () => void) => (e: Event) => {
@@ -245,7 +245,7 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
         secondary('Cancel', on.close),
       );
     case 'report': {
-      const choices = PROBLEMS.filter((p) => sheet.factCheck || p.problem !== 'fact_check');
+      const choices = PROBLEMS.filter((p) => sheet.factCheck || p.option !== 'different_claim');
       const form = h(
         'form',
         { class: 'ct-report' },
@@ -263,7 +263,7 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
             ),
           ),
         ),
-        h('div', { class: 'ct-field' }, h('label', { class: 'ct-field__label', for: 'report-details' }, 'Details (optional)'), h('textarea', { class: 'ct-field__input ct-field__input--area', id: 'report-details', name: 'details' })),
+        h('div', { class: 'ct-field' }, h('label', { class: 'ct-field__label', for: 'report-details' }, 'Details (optional)'), h('textarea', { class: 'ct-field__input ct-field__input--area', id: 'report-details', name: 'details', maxlength: String(NOTE_MAX) })),
         alertLine(sheet.error && 'Couldn’t send the report. Try again.'),
         h('p', { class: 'ct-sheet__meta' }, 'Reports go to the CrowdTrust team. They don’t change the score.'),
         submit('Send report'),
@@ -272,8 +272,8 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
         e.preventDefault();
         const chosen = form.querySelector<HTMLInputElement>('input[name="problem"]:checked')?.value;
         on.sendReport({
-          problem: PROBLEMS.find((p) => p.id === chosen)?.problem ?? 'other',
-          details: (form.querySelector<HTMLTextAreaElement>('[name="details"]')?.value ?? '').trim(),
+          option: PROBLEMS.find((p) => p.id === chosen)?.option ?? 'other',
+          note: (form.querySelector<HTMLTextAreaElement>('[name="details"]')?.value ?? '').trim(),
         });
       });
       return dialog('Report a problem', 'close', form);

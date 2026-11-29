@@ -1,4 +1,4 @@
-import { expect, tabIdOf, test } from './fixtures';
+import { expect, scenario, tabIdOf, test } from './fixtures';
 
 test('voting signs in first, then sends the vote with the ID token (FR-VT-1, 16)', async ({ worker, xTab, openPanel }) => {
   const tabId = await tabIdOf(worker, xTab.url());
@@ -31,9 +31,33 @@ test('Escape closes the sheet and returns focus to the vote button', async ({ wo
 
 test('a closed Google window shows Sign-in cancelled (14e2)', async ({ worker, xTab, openPanel }) => {
   const tabId = await tabIdOf(worker, xTab.url());
-  await worker.evaluate(() => chrome.storage.local.set({ privacyAgreed: true }));
+  await worker.evaluate(() => chrome.storage.local.set({ privacyAgreed: '1' }));
   const panel = await openPanel(`?tab=${tabId}&google=cancelled`);
   await panel.getByRole('button', { name: 'Real' }).click();
   await panel.getByRole('button', { name: 'Continue with Google' }).click();
   await expect(panel.locator('.ct-act')).toContainText('Sign-in cancelled. Your vote wasn’t sent.');
+});
+
+test('an account that has not agreed to the privacy notice sees it before its vote, and the vote counts after Agree (14b)', async ({ worker, xTab, openPanel }) => {
+  await scenario('no_consent');
+  const tabId = await tabIdOf(worker, xTab.url());
+  const panel = await openPanel(`?tab=${tabId}`);
+  const sent: string[] = [];
+  panel.on('request', (r) => {
+    if (r.method() === 'POST' && /\/(vote|me\/consent)$/.test(r.url())) sent.push(new URL(r.url()).pathname.split('/').at(-1)!);
+  });
+  await panel.getByRole('button', { name: 'Menu' }).click();
+  await panel.getByRole('dialog', { name: 'Menu' }).getByRole('link', { name: 'Sign in' }).click();
+  await panel.getByRole('button', { name: 'Use email' }).click();
+  await panel.locator('#email').fill('sample.reader@example.com');
+  await panel.locator('#password').fill('samplepassword');
+  await panel.getByRole('button', { name: 'Sign in' }).click();
+  await expect(panel.getByRole('dialog')).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Real' }).click();
+  await expect(panel.getByRole('dialog', { name: 'Before you sign up' })).toBeVisible();
+  expect(sent).toEqual([]);
+  await panel.getByRole('button', { name: 'Agree and continue' }).click();
+  await expect(panel.locator('.ct-act')).toContainText('You voted Real.');
+  expect(sent).toEqual(['consent', 'vote']);
+  expect((await worker.evaluate(() => chrome.storage.local.get('privacyAgreed'))).privacyAgreed).toBe('1');
 });

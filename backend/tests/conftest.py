@@ -26,6 +26,8 @@ USERS = {
     "tok-alice": Identity("alice", "alice@example.com", True, True, "Alice", None),
     "tok-bob": Identity("bob", "bob@example.com", True, False),
     "tok-unverified": Identity("carol", "carol@example.com", False, False),
+    # A user-test account: its token carries the participant number (4.1.7).
+    "tok-participant": Identity("dave", "dave@example.com", True, False, participant="P07"),
 }
 
 
@@ -103,8 +105,18 @@ def client(verifier):
         pipeline=Pipeline(reader=ReadingStub()),
         scheduler=FakeScheduler(),
     )
-    return TestClient(app)
+    return agree(TestClient(app))
 
 
 def auth(token):
     return {"Authorization": f"Bearer {token}"}
+
+
+def agree(client, tokens=tuple(USERS)):
+    """The signed-in callers of a test have agreed to the privacy notice, as a client records it
+    right after sign-in (POST /me/consent, 4.1.7); returns the client."""
+    version = client.app.state.service.settings.privacy_notice_version
+    for token in tokens:
+        response = client.post("/me/consent", json={"version": version}, headers=auth(token))
+        assert response.status_code == 204, response.text
+    return client

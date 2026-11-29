@@ -39,6 +39,7 @@ def test_a_fact_check_that_applies_sets_the_trust_index():
         "band": "fake",
         "basis": "fact_check",
         "blended_index": 68,
+        "blended_band": "uncertain",
     }
 
 
@@ -54,6 +55,7 @@ def test_without_a_fact_check_that_applies_the_blended_index_counts(fact_check):
         "band": "uncertain",
         "basis": "blended",
         "blended_index": 51,
+        "blended_band": "uncertain",
     }
 
 

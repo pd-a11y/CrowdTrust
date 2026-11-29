@@ -52,7 +52,7 @@ test('22b passes axe, fits at 360 px, and Check this post checks the post on the
 
 test('a thumb under the explanation goes to the API and stays pressed on the next visit (FR-CL-7)', async ({ page }) => {
   await pasteBuses(page);
-  const rated = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/helpful'));
+  const rated = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/feedback'));
   await page.getByRole('button', { name: 'Helpful', exact: true }).click();
   expect((await rated).postDataJSON()).toEqual({ helpful: true });
   await expect(page.getByRole('button', { name: 'Helpful', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -75,9 +75,9 @@ test('Report a problem opens the sheet, and the report goes to the API (FR-CL-8)
   await expect(dialog.getByRole('radio', { name: 'A link doesn’t work' })).toBeChecked();
   await dialog.getByRole('radio', { name: 'Something else' }).check();
   await dialog.locator('#report-details').fill('The date is wrong.');
-  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/report'));
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/reports'));
   await dialog.getByRole('button', { name: 'Send report' }).click();
-  expect((await sent).postDataJSON()).toEqual({ problem: 'other', details: 'The date is wrong.' });
+  expect((await sent).postDataJSON()).toEqual({ option: 'other', note: 'The date is wrong.' });
   await expect(page.getByRole('dialog', { name: 'Report sent' })).toBeVisible();
   await page.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);

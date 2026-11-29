@@ -15,6 +15,9 @@ const port = Number(process.env.MOCK_PORT ?? 4010);
  *   `high_weight` (10c) and `rechecks_ended` (12c) change Sample D's.
  * - Which words mattered (16f to 16h; 22j to 22l): `words_unavailable` answers every post with no word details,
  *   `words_busy` with 503 and `words_rate_limited` with 429; checks and results are as in `normal`.
+ * - The account has agreed to the privacy notice in every scenario but `no_consent` (14b before a vote): there
+ *   `GET /me` answers `privacy_notice_version: null` and a vote is 403 `consent_required` until `POST /me/consent`
+ *   arrives; picking a scenario resets it.
  */
 export const SCENARIOS = [
   'normal',
@@ -32,6 +35,7 @@ export const SCENARIOS = [
   'words_unavailable',
   'words_busy',
   'words_rate_limited',
+  'no_consent',
 ] as const;
 type Scenario = (typeof SCENARIOS)[number];
 
@@ -43,6 +47,9 @@ const checked = new Map<string, Result>();
 const running = new Map<string, Result>();
 /** Posts whose word details were worked out since the scenario was picked: later asks read what was saved (B.6). */
 const explained = new Set<string>();
+/** The version of the privacy notice the mock's account agreed to (system design 4.1.7); null in `no_consent` until it agrees. */
+const NOTICE_VERSION = '1';
+let agreed: string | null = NOTICE_VERSION;
 let checks = 0;
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -171,6 +178,7 @@ export const server = createServer(async (req, res) => {
       scenario = (SCENARIOS as readonly string[]).includes(name) ? (name as Scenario) : 'normal';
       votes.clear();
       explained.clear();
+      agreed = scenario === 'no_consent' ? null : NOTICE_VERSION;
       return send(res, 200, { scenario });
     }
     case 'POST /checks': {
@@ -212,8 +220,8 @@ export const server = createServer(async (req, res) => {
       return h ? send(res, 200, h) : error(res, 404, 'not_found');
     }
     case 'GET /posts/{id}/explanation': {
-      // Which words mattered, ahead of contract v1.4 (system design B.6): no sign-in. The words of the text that
-      // was scored, with that score's model version and the text's SHA-256; a text outside the samples has none.
+      // Which words mattered (system design B.6): no sign-in. The words of the text that was scored, with that
+      // score's model version and the text's SHA-256; a text outside the samples has none.
       if (scenario === 'words_busy') return error(res, 503, 'service_unavailable', { retry_after: 2 });
       if (scenario === 'words_rate_limited') return error(res, 429, 'rate_limited', { retry_after: 60 });
       const result = [stored(postId, signedIn), checked.get(postId)].find((r) => r?.score);
@@ -226,21 +234,36 @@ export const server = createServer(async (req, res) => {
     }
     case 'POST /posts/{id}/vote': {
       if (!signedIn) return error(res, 401, 'unauthorized');
+      if (agreed === null) return error(res, 403, 'consent_required');
       if (votes.has(postId)) return error(res, 409, 'already_voted');
       const { vote } = (await readJson(req)) as { vote: Vote };
       votes.set(postId, vote);
       const voted = f.b13Voted();
       return send(res, 200, { ...voted, post_id: postId, vote, crowd: { ...voted.crowd, user_vote: vote } });
     }
-    case 'POST /posts/{id}/helpful':
-    case 'POST /posts/{id}/report': {
+    case 'POST /posts/{id}/feedback':
+    case 'POST /posts/{id}/reports': {
       if (!stored(postId, signedIn)) return error(res, 404, 'not_found');
       const body = (await readJson(req)) as Record<string, unknown> | undefined;
-      const valid = route.endsWith('/helpful') ? typeof body?.helpful === 'boolean' : ['fact_check', 'link', 'other'].includes(String(body?.problem));
-      return valid ? send(res, 204) : error(res, 400, 'invalid_request');
+      const note = body?.note;
+      // The contract's two bodies take these fields and no other.
+      const fields = route.endsWith('/feedback') ? ['helpful'] : ['option', 'note'];
+      const known = body !== undefined && Object.keys(body).every((key) => fields.includes(key));
+      const valid = route.endsWith('/feedback')
+        ? typeof body?.helpful === 'boolean'
+        : ['different_claim', 'broken_link', 'other'].includes(String(body?.option)) && (note === undefined || (typeof note === 'string' && note.length <= 500));
+      return known && valid ? send(res, 204) : error(res, 400, 'invalid_request');
     }
     case 'GET /me':
-      return signedIn ? send(res, 200, f.user()) : error(res, 401, 'unauthorized');
+      return signedIn ? send(res, 200, { ...f.user(), privacy_notice_version: agreed }) : error(res, 401, 'unauthorized');
+    case 'POST /me/consent': {
+      if (!signedIn) return error(res, 401, 'unauthorized');
+      const body = (await readJson(req)) as Record<string, unknown> | undefined;
+      const valid = body !== undefined && Object.keys(body).length === 1 && body.version === NOTICE_VERSION;
+      if (!valid) return error(res, 400, 'invalid_request');
+      agreed = NOTICE_VERSION;
+      return send(res, 204);
+    }
     case 'DELETE /me':
       return signedIn ? send(res, 204) : error(res, 401, 'unauthorized');
     case 'GET /me/votes':

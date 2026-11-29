@@ -20,8 +20,7 @@ const results = {
   pasted13: f.pasted13(),
 };
 
-// The fixtures run ahead of contract v1.4 (shared/src/api/types.ts): they carry `blended_band`, which Score allows as an
-// extra field, and still send the `reasons_status` that v1.4 requires, which the client no longer reads.
+// Contract v1.5: every score carries `blended_band` and `params_version`, and a result has no `reasons_status`.
 test.each(Object.entries(results))('result %s matches Result', (_, value) => {
   expect(validate('Result', value)).toEqual([]);
 });
@@ -62,7 +61,7 @@ test('reasons add up to blended_index', () => {
   }
 });
 
-// Which words mattered (B.6, ahead of the contract): at most 10 words, at most five a group on the screen, each as written
+// Which words mattered (B.6): at most 10 words, at most five a group on the screen, each as written
 // in its post, the largest weight first and at 1, since a weight is relative to the largest (UI package README).
 test.each([
   ['a', f.a13()],

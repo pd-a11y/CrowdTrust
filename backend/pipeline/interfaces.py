@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol, get_args
 
-# The factors of the machine's reasons that the contract's ReasonItem (API v1.4) can carry: the
+# The factors of the machine's reasons that the contract's ReasonItem (API v1.5) can carry: the
 # source and the content (4.1.5); the crowd's item is the service's. The website, once its rating is
 # included (B.9), and the separate item that B.10 adds when the reference input cannot give exactly
 # 50 come with the contract change that names their factors.
@@ -191,8 +191,8 @@ class MachineScorer(Protocol):
         `GET /posts/{post_id}/explanation` (B.6).
 
         Word details are an optional feature beyond the requirements (4.1.5, B.11): a module that
-        offers none raises NotImplementedError. Once the route exists, the service answers that
-        with status `unavailable` and writes nothing; any other exception is a failure, which the
+        offers none raises NotImplementedError, which the service answers with status
+        `unavailable`, writing nothing; any other exception is a failure, which the
         route answers with 503 and retry_after (B.6).
 
         The same rules as `score`: plain data in and out, no database or network access, and an

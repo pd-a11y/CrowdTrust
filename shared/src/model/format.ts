@@ -35,7 +35,7 @@ export const bandLine: Record<Band, string> = {
  * The score without its fact-check takes its band word (Pass 7.8: one set of words): "21 (Fake)." in "Without the
  * fact-check, it would be 21 (Fake)." A missing or unknown `blended_band` is left out: "21." (README, 20d and 20e).
  */
-export const withoutFactCheck = (score: Pick<Score, 'blended_index' | 'blended_band'>): string =>
+export const withoutFactCheck = (score: Pick<Score, 'blended_index'> & Partial<Pick<Score, 'blended_band'>>): string =>
   isBand(score.blended_band) ? `${score.blended_index} (${bandWord[score.blended_band]}).` : `${score.blended_index}.`;
 
 /** The muted note under the band's definition while no one has voted (FR-MS-3), rounded to the nearest 10. */

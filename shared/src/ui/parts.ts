@@ -259,7 +259,7 @@ export function verdict(result: Result, change: Change | null, heading: 'h1' | '
       ),
     ),
     applied
-      ? h('p', { class: 'ct-verdict__line' }, 'Rated ', quote(fc.rating_text ?? ''), ` by ${fc.publisher_name}.`)
+      ? h('p', { class: 'ct-verdict__line' }, 'Rated ', quote(fc.rating_text ?? ''), ` by ${fc.publisher}.`)
       : h('p', { class: 'ct-verdict__line' }, bandLine[score.band]),
     !applied && result.crowd?.low_weight_reason === 'no_votes' && h('p', { class: 'ct-verdict__calib' }, calibrationNote(score.trust_index)),
     applied && fc.review_url && h('p', { class: 'ct-verdict__link' }, link('Read the fact-check', fc.review_url)),
@@ -335,7 +335,7 @@ export function relatedFactCheck(fc: FactCheck) {
   return h(
     'div',
     { class: 'ct-factcheck ct-factcheck--related', role: 'group', 'aria-label': 'Related fact-check' },
-    h('p', { class: 'ct-factcheck__meta' }, h('span', null, 'Related fact-check'), h('span', null, fc.publisher_name), fc.review_date && time(fc.review_date)),
+    h('p', { class: 'ct-factcheck__meta' }, h('span', null, 'Related fact-check'), h('span', null, fc.publisher), fc.review_date && time(fc.review_date)),
     h(
       'p',
       { class: 'ct-factcheck__claim' },
@@ -380,7 +380,7 @@ export function why(result: Result, nav: Nav, helpful: HelpfulOptions | null = n
   return h(
     'section',
     { class: 'ct-group ct-why', 'aria-label': 'Why' },
-    h('div', { class: 'ct-factcheck' }, h('p', { class: 'ct-factcheck__meta' }, h('span', null, fc.publisher_name), fc.review_date && time(fc.review_date)), h('p', { class: 'ct-factcheck__claim' }, fc.claim_text)),
+    h('div', { class: 'ct-factcheck' }, h('p', { class: 'ct-factcheck__meta' }, h('span', null, fc.publisher), fc.review_date && time(fc.review_date)), h('p', { class: 'ct-factcheck__claim' }, fc.claim_text)),
     h('p', { class: 'ct-without' }, 'Without the fact-check, it would be ', h('span', { class: 'ct-nowrap' }, withoutFactCheck(result.score!))),
     navLinks(nav),
     helpful && helpfulGroup(helpful),
@@ -499,7 +499,7 @@ export function ledger(result: Result, history: History | null, words: WordsStat
   else rows.push(ledgerRow('Voters', weightLevel(crowd), 'Shown after you vote.', '', true));
   if (score.basis === 'fact_check' && fc.applies) {
     rows.push(ledgerRow('Without the fact-check', score.blended_index, null, 'sub'));
-    rows.push(ledgerRow('Fact-check', score.trust_index, ['Rated ', quote(fc.rating_text ?? ''), ` by ${fc.publisher_name}${fc.review_date ? ` on ${day(fc.review_date).text}` : ''}.`]));
+    rows.push(ledgerRow('Fact-check', score.trust_index, ['Rated ', quote(fc.rating_text ?? ''), ` by ${fc.publisher}${fc.review_date ? ` on ${day(fc.review_date).text}` : ''}.`]));
   } else if (fc.searched === false) {
     rows.push(ledgerRow('Fact-check', 'not searched yet', fc.next_recheck_at ? `Searched again on ${day(fc.next_recheck_at).text}.` : null, '', true));
   } else {

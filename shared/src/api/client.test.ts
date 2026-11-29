@@ -92,7 +92,7 @@ test('Cancel aborts the poll', async () => {
   await expect(pending).rejects.toMatchObject({ code: 'aborted' });
 });
 
-test('the word details need no sign-in, and their errors keep retry_after (B.6, ahead of the contract)', async () => {
+test('the word details need no sign-in, and their errors keep retry_after (B.6)', async () => {
   const answer = { status: 'ready', words: [{ word: 'council', direction: 'real', weight: 1 }], model_version: '4i4o-2026-10', text_sha256: 'a'.repeat(64) };
   const { f, calls } = fakeFetch([
     json(200, answer),

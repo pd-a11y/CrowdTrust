@@ -1,14 +1,17 @@
 // Was this explanation helpful? (FR-CL-7) and Report a problem (FR-CL-8): where the answers go.
-// `apiFeedback` sends them to the API (v1.3, `POST /posts/{id}/helpful` and `/report`), which keeps no account or IP
+// `apiFeedback` sends them to the API (v1.5, `POST /posts/{id}/feedback` and `/reports`), which keeps no account or IP
 // (NFR-PR-1); the reader's own helpful answer is also kept on the device, so the thumb stays pressed on the next visit
 // and a second choice replaces the first. `localFeedback` is the device-only implementation, for a host without the API.
 
 import type { Api } from './api/client';
 import type { ReportRequest } from './api/types';
 
-export type Problem = ReportRequest['problem'];
+export type Problem = ReportRequest['option'];
 
 export type ProblemReport = ReportRequest;
+
+/** The longest note the API takes with a report (`ReportRequest.note`); the sheet's box stops there. */
+export const NOTE_MAX = 500;
 
 export interface Feedback {
   /** The answer kept for a post, or null. */

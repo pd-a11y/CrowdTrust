@@ -1,5 +1,5 @@
 import { ApiError, errorFrom } from './errors';
-import type { Check, CheckRequest, Explanation, HelpfulRequest, History, NeedsVotesList, PostId, Progress, ReportRequest, Result, User, Vote, VoteList, VoteResult } from './types';
+import type { Check, CheckRequest, ConsentRequest, Explanation, FeedbackRequest, History, NeedsVotesList, PostId, Progress, ReportRequest, Result, User, Vote, VoteList, VoteResult } from './types';
 
 /** Current Firebase ID token, or null when signed out. */
 export type TokenSource = () => Promise<string | null>;
@@ -73,16 +73,18 @@ export function createApi({ baseUrl, token, fetch: f = globalThis.fetch.bind(glo
     getPost: async (id: PostId) => json<Result>(await request('GET', `/posts/${enc(id)}`, 'optional')),
     getHistory: async (id: PostId) => json<History>(await request('GET', `/posts/${enc(id)}/history`, 'none')),
     /**
-     * Which words mattered, ahead of the contract (system design B.6): no sign-in; worked out and saved on the
-     * first request. Errors: 404 not_found, 429 rate_limited and 503 service_unavailable, both with retry_after.
+     * Which words mattered (system design B.6): no sign-in; worked out and saved on the first request. Errors: 404
+     * not_found, 429 rate_limited and 503 service_unavailable, both with retry_after.
      */
     explanation: async (id: PostId, { signal }: { signal?: AbortSignal } = {}) => json<Explanation>(await request('GET', `/posts/${enc(id)}/explanation`, 'none', undefined, signal)),
     vote: async (id: PostId, vote: Vote) => json<VoteResult>(await request('POST', `/posts/${enc(id)}/vote`, 'required', { vote })),
-    /** FR-CL-7: Was this explanation helpful? Counted per post; it never changes a score. */
-    helpful: async (id: PostId, helpful: boolean) => void (await request('POST', `/posts/${enc(id)}/helpful`, 'optional', { helpful } satisfies HelpfulRequest)),
+    /** FR-CL-7: Was this explanation helpful? Kept only for user-test participants, by participant number; it never changes a score. */
+    helpful: async (id: PostId, helpful: boolean) => void (await request('POST', `/posts/${enc(id)}/feedback`, 'optional', { helpful } satisfies FeedbackRequest)),
     /** FR-CL-8: Report a problem, kept for the team. */
-    report: async (id: PostId, report: ReportRequest) => void (await request('POST', `/posts/${enc(id)}/report`, 'optional', report)),
+    report: async (id: PostId, report: ReportRequest) => void (await request('POST', `/posts/${enc(id)}/reports`, 'optional', report)),
     getMe: async () => json<User>(await request('GET', '/me', 'required')),
+    /** System design 4.1.7: the version of the privacy notice the user agreed to, recorded with the server's time. */
+    recordConsent: async (version: string) => void (await request('POST', '/me/consent', 'required', { version } satisfies ConsentRequest)),
     deleteMe: async () => void (await request('DELETE', '/me', 'required')),
     listMyVotes: async () => json<VoteList>(await request('GET', '/me/votes', 'required')),
     listNeedsVotes: async () => json<NeedsVotesList>(await request('GET', '/needs-votes', 'required')),

@@ -49,6 +49,18 @@ class Settings:
     # 4.1.9: set at build time from ml/MODEL_MANIFEST.json, so every score names the weights
     # behind it; stub-0 is the skeleton's scorer.
     model_version: str = field(default_factory=lambda: _text("MODEL_VERSION", "stub-0"))
+    # B.1: the set of scoring parameters in force (the pseudo-count k, the new-account cap, the
+    # rating tables), stamped on every score beside model_version; changed by hand whenever one of
+    # them changes.
+    params_version: str = field(default_factory=lambda: _text("PARAMS_VERSION", "params-0"))
+    # 4.1.6, C-8: the study switch. Only while it is on are the answers to "Was this explanation
+    # helpful?" stored, and only for a participant (FR-CL-7); it is turned on after ethics approval.
+    study: bool = field(default_factory=lambda: _flag("STUDY"))
+    # 4.1.7: the version of the privacy notice the clients show (14b). An account agrees to it
+    # through POST /me/consent; change it, and the clients' NOTICE_VERSION, when the notice changes.
+    privacy_notice_version: str = field(
+        default_factory=lambda: _text("PRIVACY_NOTICE_VERSION", "1")
+    )
     # 4.2.5: the level of the service's own log lines (libraries log from WARNING).
     log_level: str = field(default_factory=lambda: _text("LOG_LEVEL", "INFO").upper())
     # FR-VT-3: a new account's vote weighs at most this much, for this many days.
@@ -64,6 +76,9 @@ class Settings:
     # the gate has its own.
     external_timeout_s: float = field(default_factory=lambda: _float("EXTERNAL_TIMEOUT_S", 2.0))
     gate_timeout_s: float = 0.3
+    # 4.2.1: the end-to-end limit T of a public route. Only the word-level explanation keeps to it
+    # for now (B.6, B.11).
+    public_timeout_s: float = 15.0
 
     # 4.2.2: a running check's lease; after it the registration counts as expired and is taken over.
     check_lease_s: float = field(default_factory=lambda: _float("CHECK_LEASE_S", 60.0))
@@ -75,7 +90,7 @@ class Settings:
     # 4.2.3, table 4.9: what a 503 asks the client to wait, in seconds.
     store_retry_after_s: int = 1
     service_retry_after_s: int = 5
-    # 4.2.5: maintenance mode answers every public route with 503; internal routes and /healthz go
+    # 4.2.5: maintenance mode answers every public route with 503; internal routes and /health go
     # on.
     maintenance_mode: bool = field(default_factory=lambda: _flag("MAINTENANCE_MODE"))
     maintenance_retry_after_s: int = 300

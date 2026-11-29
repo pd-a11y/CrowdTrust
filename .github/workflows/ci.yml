@@ -59,7 +59,7 @@ jobs:
         run: |
           python -m pip install "pip-audit==${PIP_AUDIT_VERSION}"
           pip-audit -r backend/requirements.txt
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Each front-end package, from its lock file (fails on a high or critical one)
@@ -93,7 +93,7 @@ jobs:
         run: ruff format --check .
       - name: Fast tests (tests marked slow need TensorFlow, network or large data)
         run: pytest -m "not slow"
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - uses: actions/setup-java@v6
@@ -116,7 +116,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Lint, test and build each front-end package
@@ -164,7 +164,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Lint, test and build on Windows (paths, line endings)
@@ -226,7 +226,7 @@ jobs:
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         if: steps.config.outputs.configured == 'true'
         with:
           node-version: "22"

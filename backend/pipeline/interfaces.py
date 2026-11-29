@@ -240,6 +240,16 @@ class Crowd(Protocol):
         """crowd.reputation.reputation: the Beta reputation (r + 1) / (r + s + 2)."""
         ...
 
+    def is_new(self, r: int, s: int) -> bool:
+        """FR-VT-3, C.2: an account is new while no fact-check has settled one of its votes
+        (r = s = 0), however long ago it registered."""
+        ...
+
+    def vote_weight(self, r: int, s: int, cap: float) -> float:
+        """FR-VT-3: the weight of a vote from an account with these counts: its reputation, at
+        most `cap` while the account is new."""
+        ...
+
     def verdict(self, mapped_score: int | None) -> str | None:
         """crowd.reputation.verdict_from_score: a fact-check's mapped score as real, fake or
         None."""

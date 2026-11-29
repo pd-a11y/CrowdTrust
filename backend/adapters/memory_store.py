@@ -24,6 +24,7 @@ from .store import (
     RateLimitEntry,
     Refused,
     ReportRecord,
+    Tombstone,
     Transaction,
     UserRecord,
     VoteRecord,
@@ -33,6 +34,7 @@ from .store import (
     history_key,
     record_from,
     report_key,
+    user_from,
     vote_key,
 )
 
@@ -166,31 +168,23 @@ class MemoryStore:
             votes = [self._read(VoteRecord, d) for d in self.votes.values() if d["uid"] == uid]
             return sorted(votes, key=lambda v: v.cast_at, reverse=True)
 
-    def anonymise_votes(self, uid: str) -> int:
-        """FR-HS-5: the votes stay, under random keys and without the account; the totals on the
-        posts do not move.
-        """
+    def delete_vote(self, post_id: str, uid: str) -> None:
         with self._lock:
-            own = [(k, d) for k, d in self.votes.items() if d["uid"] == uid]
-            for key, vote in own:
-                del self.votes[key]
-                anonymous = self._read(VoteRecord, {**vote, "uid": None, "anonymised": True})
-                self.put_vote(anonymous)
-            return len(own)
+            self.votes.pop(vote_key(post_id, uid), None)
 
     # ---- users and authors
 
-    def get_user(self, uid: str) -> UserRecord | None:
+    def get_user(self, uid: str) -> UserRecord | Tombstone | None:
         with self._lock:
-            return self._read(UserRecord, self.users.get(uid))
+            return user_from(uid, copy.deepcopy(self.users.get(uid)))
 
     def put_user(self, user: UserRecord) -> None:
         with self._lock:
             self.users[user.uid] = asdict(user)
 
-    def delete_user(self, uid: str) -> None:
+    def put_tombstone(self, tombstone: Tombstone) -> None:
         with self._lock:
-            self.users.pop(uid, None)
+            self.users[tombstone.uid] = tombstone.document()
 
     def get_author(self, handle: str) -> AuthorRecord | None:
         with self._lock:

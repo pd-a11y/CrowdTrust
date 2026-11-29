@@ -119,7 +119,8 @@ export interface paths {
          * Vote Real or Fake on a post
          * @description Needs a Firebase ID token from a verified account; the server checks it on every vote
          *     (FR-VT-1, NFR-SC-1). One vote per account per post (FR-VT-2). Voting closes when a fact-check
-         *     verdict is published. A new account's vote weight is capped (FR-VT-3). The vote, the new
+         *     verdict is published. A new account's vote weight is capped until a fact-check has settled one
+         *     of its votes (FR-VT-3). The vote, the new
          *     score and the day's history entry are saved in one transaction.
          *
          *     The response is the first point where this user sees the crowd's numbers and the crowd's
@@ -262,7 +263,15 @@ export interface paths {
         post?: never;
         /**
          * Delete the signed-in user's account
-         * @description Deletes the account and its personal data. Its votes are kept only in anonymous form, so past scores still match the history (FR-HS-5).
+         * @description Deletes the account and its personal data (system design 4.1.7). The account's record is replaced by a
+         *     tombstone that refuses a token issued before the deletion until it expires. A vote on a post whose
+         *     voting has closed is kept in anonymous form, with the post's totals unchanged, so past scores still
+         *     match the history (FR-HS-5). A vote on a post still open is taken out of the totals and the score is
+         *     computed again, logged in the day's votes entry, so the same person signing up again is not counted
+         *     twice. Then the account is deleted from Firebase Authentication.
+         *
+         *     503 means a step did not finish: send the request again. It starts over, and what was done stays
+         *     done.
          */
         delete: operations["deleteMe"];
         options?: never;
@@ -793,7 +802,7 @@ export interface components {
             photo_url: string | null;
             /** @description The user's voter reputation. A new account starts at 0.5 (FR-CR-6). */
             reputation: number;
-            /** @description True while the new-account vote weight cap applies (FR-VT-3). */
+            /** @description True while no vote of the account has been settled by a fact-check, however long ago it registered; until then its vote weight is capped (FR-VT-3). */
             is_new_account: boolean;
             /**
              * Format: date-time
@@ -943,6 +952,24 @@ export interface components {
         };
         /** @description The ID token is missing or not valid (`unauthorized`). */
         Unauthorized: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description The ID token is missing or not valid, or its account was deleted (`unauthorized`): a token issued before the deletion is refused until it expires (system design 4.1.7). */
+        UnauthorizedAccount: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description The ID token is missing or not valid, or its account was deleted or disabled (`unauthorized`): a token issued before the deletion or the disabling is refused until it expires (system design 4.1.7). */
+        UnauthorizedVoter: {
             headers: {
                 [name: string]: unknown;
             };
@@ -1176,7 +1203,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
+            401: components["responses"]["UnauthorizedVoter"];
             /** @description The account's email is not verified (`email_not_verified`), or the account has not agreed to the privacy notice (`consent_required`): the client shows the notice and, once the user agrees, records it with `POST /me/consent` and sends the vote again. */
             403: {
                 headers: {
@@ -1337,7 +1364,7 @@ export interface operations {
                     "application/json": components["schemas"]["User"];
                 };
             };
-            401: components["responses"]["Unauthorized"];
+            401: components["responses"]["UnauthorizedAccount"];
         };
     };
     deleteMe: {
@@ -1360,6 +1387,7 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     recordConsent: {
@@ -1394,7 +1422,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            401: components["responses"]["Unauthorized"];
+            401: components["responses"]["UnauthorizedAccount"];
         };
     };
     listMyVotes: {

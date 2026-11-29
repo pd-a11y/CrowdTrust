@@ -63,9 +63,9 @@ class Settings:
     )
     # 4.2.5: the level of the service's own log lines (libraries log from WARNING).
     log_level: str = field(default_factory=lambda: _text("LOG_LEVEL", "INFO").upper())
-    # FR-VT-3: a new account's vote weighs at most this much, for this many days.
+    # FR-VT-3: a new account's vote weighs at most this much; who is new is the crowd module's
+    # rule (C.2: no vote of the account settled yet).
     new_account_cap: float = field(default_factory=lambda: _float("NEW_ACCOUNT_CAP", 0.2))
-    new_account_days: int = field(default_factory=lambda: _int("NEW_ACCOUNT_DAYS", 7))
     recheck_days: int = field(default_factory=lambda: _int("RECHECK_DAYS", 30))
     # 3.6: the pseudo-count k of the crowd's weight g(n) = n / (n + k), set to 40 by the crowd
     # simulator (F12, crowd/README.md).

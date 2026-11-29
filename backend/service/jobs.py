@@ -5,7 +5,7 @@ from collections.abc import Callable
 from datetime import timedelta
 
 from ..adapters.store import AuthorRecord as StoredAuthor
-from ..adapters.store import PostRecord, Transaction
+from ..adapters.store import PostRecord, Transaction, UserRecord
 from ..pipeline.budget import StepFailed, StepTimeout
 from ..pipeline.interfaces import ReadPost
 from ..times import day_of, iso
@@ -127,7 +127,8 @@ class Jobs(UseCase):
 
                 def bump(tx: Transaction, uid=uid, field=field):
                     user = tx.get_user(uid)
-                    if user is not None:
+                    # A deleted account's tombstone has no reputation to change.
+                    if isinstance(user, UserRecord):
                         setattr(user, field, getattr(user, field) + 1)
                         tx.put_user(user)
 

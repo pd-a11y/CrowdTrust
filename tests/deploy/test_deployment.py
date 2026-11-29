@@ -137,7 +137,7 @@ def test_the_cd_workflow_runs_the_seven_steps_from_the_configuration():
         "fetch_models.py",
         'docker build --build-arg "GIT_SHA=$GITHUB_SHA"',
         "deploy --only firestore",
-        "for group in checks reports factcheck_cache rate_limits",
+        "for group in checks reports factcheck_cache rate_limits users",
         'fields ttls update expires_at --collection-group "$group"',
         "python infra/config.py runtime-yaml",
         "--startup-probe",

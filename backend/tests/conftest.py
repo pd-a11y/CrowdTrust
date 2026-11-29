@@ -137,3 +137,16 @@ def agree(client, tokens=tuple(USERS)):
         response = client.post("/me/consent", json={"version": version}, headers=auth(token))
         assert response.status_code == 204, response.text
     return client
+
+
+def settled(client, tokens=tuple(USERS)):
+    """The callers' accounts have had two votes settled, one right and one wrong (r = s = 1): their
+    reputation is 0.5, as a new account's, but they are no longer new (C.2), so a vote weighs 0.5,
+    not the new-account cap (FR-VT-3). Call after `agree`, which makes the records; returns the
+    client."""
+    store = client.app.state.service.store
+    for token in tokens:
+        user = store.get_user(USERS[token].uid)
+        user.r, user.s = 1, 1
+        store.put_user(user)
+    return client

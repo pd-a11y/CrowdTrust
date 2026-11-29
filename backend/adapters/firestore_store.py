@@ -11,7 +11,8 @@ Admin credentials, reaches the database.
 Collections (prefixed in tests, so each test has its own): posts, votes, users, authors, history,
 checks (which also holds the registrations of running checks and jobs, `running__<key>`, with a
 TTL on `expires_at`), day_anchors, chain_batches, feedback, and, with a TTL on `expires_at`,
-reports, factcheck_cache and rate_limits. A history entry is created with `create`, which fails if
+reports, factcheck_cache, rate_limits and users (where only a deleted account's tombstone has
+the field). A history entry is created with `create`, which fails if
 its key exists (append-only, 4.1.4). A document is read through `record_from`, so one written by
 an older or a newer version of the service still reads (4.1.4).
 """
@@ -36,7 +37,6 @@ from .store import (
     RateLimitEntry,
     ReportRecord,
     StoreUnavailable,
-    UserRecord,
     VoteRecord,
     count_hit,
     due_by,
@@ -44,6 +44,7 @@ from .store import (
     history_key,
     record_from,
     report_key,
+    user_from,
     vote_key,
 )
 
@@ -139,15 +140,17 @@ class _Access:
             key = f"{vote.post_id}__deleted_{secrets.token_hex(8)}"
         self._set("votes", key, asdict(vote))
 
+    def delete_vote(self, post_id, uid):
+        self._delete("votes", vote_key(post_id, uid))
+
     def get_user(self, uid):
-        data = self._get("users", uid)
-        return record_from(UserRecord, data) if data else None
+        return user_from(uid, self._get("users", uid))
 
     def put_user(self, user):
         self._set("users", user.uid, asdict(user))
 
-    def delete_user(self, uid):
-        self._delete("users", uid)
+    def put_tombstone(self, tombstone):
+        self._set("users", tombstone.uid, tombstone.document())
 
     def get_author(self, handle):
         data = self._get("authors", handle)
@@ -291,14 +294,17 @@ class FirestoreStore:
     def put_vote(self, vote):
         return self._guard(self._plain.put_vote, vote)
 
+    def delete_vote(self, post_id, uid):
+        return self._guard(self._plain.delete_vote, post_id, uid)
+
     def get_user(self, uid):
         return self._guard(self._plain.get_user, uid)
 
     def put_user(self, user):
         return self._guard(self._plain.put_user, user)
 
-    def delete_user(self, uid):
-        return self._guard(self._plain.delete_user, uid)
+    def put_tombstone(self, tombstone):
+        return self._guard(self._plain.put_tombstone, tombstone)
 
     def get_author(self, handle):
         return self._guard(self._plain.get_author, handle)
@@ -386,21 +392,6 @@ class FirestoreStore:
         """An account's votes, newest first (index uid + cast_at)."""
         query = self._col("votes").where(filter=self._field("uid", "==", uid))
         return self._records(VoteRecord, query.order_by("cast_at", direction="DESCENDING"))
-
-    def anonymise_votes(self, uid):
-        """FR-HS-5: each vote is rewritten under a random key without the account, in its own
-        transaction.
-        """
-        docs = self._stream(self._col("votes").where(filter=self._field("uid", "==", uid)))
-        for doc in docs:
-            vote = record_from(VoteRecord, _from_doc(doc.to_dict()))
-
-            def rewrite(tx, doc_id=doc.id, vote=vote):
-                tx.put_vote(VoteRecord(**{**asdict(vote), "uid": None, "anonymised": True}))
-                tx._delete("votes", doc_id)
-
-            self.transaction(rewrite)
-        return len(docs)
 
     def posts_needing_votes(self, limit):
         query = (

@@ -31,6 +31,7 @@ from .conftest import (
     auth,
     make_store,
     schema_errors,
+    settled,
 )
 from .test_robustness import FOUND_FALSE, FakeFactChecks
 
@@ -71,7 +72,7 @@ class Scorer:
 
 def make(machine, facts=None):
     app = create_app(
-        Settings(firebase_project_id="test", new_account_days=0),
+        Settings(firebase_project_id="test"),
         FakeVerifier(),
         store=make_store(),
         pipeline=Pipeline(
@@ -79,7 +80,8 @@ def make(machine, facts=None):
         ),
         scheduler=FakeScheduler(),
     )
-    return agree(TestClient(app))
+    # Votes weigh 0.5, not the new-account cap, as the expected blends assume.
+    return settled(agree(TestClient(app)))
 
 
 def effects(result):

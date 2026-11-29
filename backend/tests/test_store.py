@@ -27,6 +27,7 @@ from backend.adapters.store import (
     Refused,
     ReportRecord,
     Store,
+    Tombstone,
     Transaction,
     UserRecord,
     VoteRecord,
@@ -128,16 +129,25 @@ def test_one_vote_per_account_per_post_is_the_key(store):
     assert [v.post_id for v in store.votes_of("bob")] == ["x:1"]
 
 
-def test_anonymised_votes_keep_the_totals_but_not_the_account(store):
-    store.put_vote(VoteRecord("x:1", "alice", "real", 500, "2026-10-13T12:00:00Z"))
+def test_a_vote_rewritten_without_the_account_and_deleted_by_its_key(store):
+    """FR-HS-5: a vote without a uid gets a random key; delete_vote removes the account's own
+    vote by its key, in or outside a transaction, and deleting one that is gone does nothing."""
+    alice = VoteRecord("x:1", "alice", "real", 500, "2026-10-13T12:00:00Z")
+    store.put_vote(alice)
     store.put_vote(VoteRecord("x:2", "alice", "fake", 500, "2026-10-13T12:00:00Z"))
-    assert store.anonymise_votes("alice") == 2
+
+    def rewrite(tx):
+        vote = tx.get_vote("x:1", "alice")
+        tx.put_vote(replace(vote, uid=None, anonymised=True))
+        tx.delete_vote("x:1", "alice")
+
+    store.transaction(rewrite)
+    store.delete_vote("x:2", "alice")
+    store.delete_vote("x:2", "alice")
     assert store.votes_of("alice") == []
-    assert store.get_vote("x:1", "alice") is None
+    assert store.get_vote("x:1", "alice") is None and store.votes_of_post("x:2") == []
     left = store.votes_of_post("x:1")
-    assert (
-        len(left) == 1 and left[0].uid is None and left[0].anonymised and left[0].choice == "real"
-    )
+    assert left == [replace(alice, uid=None, anonymised=True)]
 
 
 def test_history_comes_back_in_sequence_and_pending_entries_by_cause(store):
@@ -198,8 +208,6 @@ def test_the_two_queries_use_the_derived_fields(store):
 def test_users_authors_checks_and_registrations_round_trip(store):
     store.put_user(UserRecord("alice", "a@example.com", None, None, "2026-10-13T12:00:00Z", 2, 1))
     assert store.get_user("alice").r == 2
-    store.delete_user("alice")
-    assert store.get_user("alice") is None
     check = {
         "check_id": "chk_1",
         "post_id": "x:1",
@@ -216,6 +224,24 @@ def test_users_authors_checks_and_registrations_round_trip(store):
     assert store.get_registration("check:x:1")["expires_at"] == "2026-10-13T12:01:00.500000Z"
     store.delete_registration("check:x:1")
     assert store.get_registration("check:x:1") is None
+
+
+def test_a_tombstone_replaces_the_record_with_two_fields(store):
+    """4.1.7, C.2: the tombstone takes the record's place at users/{uid}; the stored document
+    holds only deleted_at and expires_at (a Timestamp in Firestore, for the TTL), and get_user
+    returns it as a Tombstone, in and outside a transaction."""
+    store.put_user(
+        UserRecord("alice", "a@example.com", "Alice", None, "2026-10-13T12:00:00Z", 2, 1)
+    )
+    tombstone = Tombstone("alice", "2026-10-14T12:00:00Z", "2026-10-15T12:00:00.000000Z")
+    store.put_tombstone(tombstone)
+    assert store.get_user("alice") == tombstone
+    assert set(get_document(store, "users", "alice")) == {"deleted_at", "expires_at"}
+    assert store.transaction(lambda tx: tx.get_user("alice")) == tombstone
+    # Written in a transaction, over no record at all.
+    bob = Tombstone("bob", "2026-10-14T12:00:00Z", "2026-10-15T12:00:00.000000Z")
+    store.transaction(lambda tx: tx.put_tombstone(bob))
+    assert store.get_user("bob") == bob and store.get_user("carol") is None
 
 
 def test_a_transaction_that_fails_writes_nothing(store):
@@ -309,8 +335,9 @@ def test_a_document_with_unknown_or_missing_fields_still_reads(store):
     assert record.word_explanation is None and record.history_seq == 0
     assert record.post == post().post and not hasattr(record, "reasons_status")
     alice = UserRecord("alice", "a@example.com", None, None, "2026-10-13T12:00:00Z")
-    document = {**asdict(alice), "disabled_at": "2026-10-14T12:00:00Z"}
-    del document["r"], document["s"]
+    # A field the record does not know (disabled_at is one of its own since table 4.3's voiding).
+    document = {**asdict(alice), "nickname": "al"}
+    del document["r"], document["s"], document["disabled_at"]
     put_document(store, "users", "alice", document)
     assert store.get_user("alice") == alice
 

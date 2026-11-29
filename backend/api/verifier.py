@@ -79,8 +79,13 @@ class FirebaseVerifier:
         )
 
     def delete_user(self, uid: str) -> None:
+        """Deletes the account at Firebase Authentication. One that no longer exists counts as
+        deleted, so a retry of DELETE /me after a lost answer ends in 204 (4.1.7)."""
         auth, app = self._firebase()
-        auth.delete_user(uid, app=app)
+        try:
+            auth.delete_user(uid, app=app)
+        except auth.UserNotFoundError:
+            return
 
 
 class SchedulerVerifier(Protocol):

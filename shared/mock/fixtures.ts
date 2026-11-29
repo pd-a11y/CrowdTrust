@@ -219,6 +219,18 @@ export const b14 = (): Result => ({
   crowd: { ...bVoted, cannot_vote_reason: 'verdict_published' },
 });
 
+/**
+ * Sample B later on 14 Oct: the fact-check was about a different claim, so the team took it off the post (system design
+ * 4.2.5). The score is the blended one again, the daily rechecks go on, and voting is paused until the next Malaysian
+ * day, for every reader (API v1.7). The design has no frame for this state yet.
+ */
+export const b14Corrected = (signedIn = false): Result => ({
+  ...b13(signedIn),
+  score: score(51, 'uncertain', 51, '2026-10-14'),
+  fact_check: noFactCheck('2026-11-11', '2026-10-14T12:00:00Z', '2026-10-15T12:00:00Z'),
+  crowd: { ...hidden('low', 'few_votes', signedIn), can_vote: false, cannot_vote_reason: 'voting_paused', voting_reopens_on: '2026-10-15' },
+});
+
 /** Sample A, after the 13 Oct recheck (07, 07d, 25d, 25e). */
 export const a13 = (): Result => ({
   post: posts.a,
@@ -380,6 +392,17 @@ export const history = {
     post_id: ids.b,
     post_key: 'b'.repeat(64),
     entries: [entry(3, '2026-10-14', 51, 10, 48, 'fact_check', false), entry(2, '2026-10-13', 48, 51, 48, 'votes', true), entry(1, '2026-10-12', null, 48, 48, 'first_check', true)],
+  },
+  /** After the correction: its entry is the newest and waits for the next batch; the verdict's entry is on the chain. */
+  b14Corrected: {
+    post_id: ids.b,
+    post_key: 'b'.repeat(64),
+    entries: [
+      entry(4, '2026-10-14', 10, 51, 48, 'correction', false),
+      entry(3, '2026-10-14', 51, 10, 48, 'fact_check', true),
+      entry(2, '2026-10-13', 48, 51, 48, 'votes', true),
+      entry(1, '2026-10-12', null, 48, 48, 'first_check', true),
+    ],
   },
   a13: { post_id: ids.a, post_key: 'a'.repeat(64), entries: [entry(2, '2026-10-13', 21, 10, 21, 'fact_check', true), entry(1, '2026-10-12', null, 21, 21, 'first_check', true)] },
   pasted13: { post_id: ids.pasted, post_key: 'c'.repeat(64), entries: [entry(1, '2026-10-13', null, 54, 54, 'first_check', true)] },

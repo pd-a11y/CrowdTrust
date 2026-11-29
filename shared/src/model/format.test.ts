@@ -50,9 +50,9 @@ test('before you vote, Voters gives its level, and leaves out one it doesn’t k
 });
 
 test('causes in the history and the change line; a cause without words is left out', () => {
-  expect(['first_check', 'votes', 'fact_check'].map(causeLabel)).toEqual(['First checked', 'Voters', 'Fact-check published']);
-  expect(changeCause('fact_check')).toBe('fact-check published');
-  expect(changeCause('votes')).toBe('voters');
-  expect(causeLabel('correction')).toBeNull();
+  expect(['first_check', 'votes', 'fact_check', 'correction'].map(causeLabel)).toEqual(['First checked', 'Voters', 'Fact-check published', 'Fact-check removed']);
+  expect(['first_check', 'votes', 'fact_check', 'correction'].map(changeCause)).toEqual(['first checked', 'voters', 'fact-check published', 'fact-check removed']);
+  expect(causeLabel('reviewed')).toBeNull();
+  expect(changeCause('reviewed')).toBeNull();
   expect(changeCause('toString')).toBeNull();
 });

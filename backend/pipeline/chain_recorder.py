@@ -37,7 +37,8 @@ class ChainRecorder:
         self.settings = settings
         self.now = clock or (lambda: datetime.now(UTC))
         self.metrics = metrics or Metrics()
-        self.hmac_key = keys.hmac_key or "crowdtrust-development-key"
+        # The key it is given: the composition root decides what an empty one means (main.keys_for).
+        self.hmac_key = keys.hmac_key
 
     # ------------------------------------------------------------------ the audit trail (4.1.8)
 

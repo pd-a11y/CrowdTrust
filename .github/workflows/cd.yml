@@ -1,6 +1,7 @@
 name: CD
 
-# Figure 4.15 of the system design: a merge to main becomes a Cloud Run revision, the website on
+# Figure 4.15 of the system design: a merge to main becomes a revision of each of the two Cloud Run
+# services (the public crowdtrust-api and the internal crowdtrust-jobs, figure 4.2), the website on
 # Firebase Hosting and an extension package, in the seven steps of 4.1.9. GitHub Actions gets its
 # short-lived Google credentials through workload identity federation (infra/03-github.sh): no key
 # in the repository or in CI. An empty GCP_PROJECT_ID in config/prod.env switches the whole
@@ -45,7 +46,7 @@ jobs:
           fi
 
   backend:
-    name: image, database and revision (steps 1 to 5)
+    name: image, database and the two services' revisions (steps 1 to 5)
     needs: config
     if: needs.config.outputs.configured == 'true'
     runs-on: ubuntu-latest
@@ -91,28 +92,52 @@ jobs:
             fi
             echo "TTL on $group.expires_at: ${state:-enabled now}"
           done
-      - name: The secrets the revision gets, each one that has a version (the HMAC key must)
+      - name: The secrets each service gets, each one that has a version (the HMAC key must, for both)
         run: |
-          bindings=""
-          for pair in ${SECRET_BINDINGS//,/ }; do
-            name="${pair#*=}"; name="${name%:latest}"
-            if [ -n "$(gcloud secrets versions list "$name" --project "$GCP_PROJECT_ID" \
-                --filter 'state=enabled' --format 'value(name)' --limit 1 2>/dev/null)" ]; then
-              bindings="${bindings:+$bindings,}$pair"
+          # 4.1.7: the public service is bound the HMAC key and the fact-check key, the internal one
+          # all four (infra/config.py).
+          bound() { # VARIABLE=secret:latest,..., service -> BOUND, the pairs whose secret has a version
+            local bindings="" pair name
+            for pair in ${1//,/ }; do
+              name="${pair#*=}"; name="${name%:latest}"
+              if [ -n "$(gcloud secrets versions list "$name" --project "$GCP_PROJECT_ID" \
+                  --filter 'state=enabled' --format 'value(name)' --limit 1 2>/dev/null)" ]; then
+                bindings="${bindings:+$bindings,}$pair"
+              else
+                echo "::warning::the secret $name has no version yet; $2 starts without ${pair%%=*}"
+              fi
+            done
+            case "$bindings" in
+              *AUDIT_HMAC_KEY=*) ;;
+              *) echo "::error::audit-hmac-key has no version: add it first (infra/02-secrets.sh)"; exit 1 ;;
+            esac
+            BOUND=$bindings
+          }
+          bound "$SECRET_BINDINGS" "$CLOUD_RUN_SERVICE"
+          echo "SECRET_BINDINGS=$BOUND" >> "$GITHUB_ENV"
+          bound "$JOBS_SECRET_BINDINGS" "$CLOUD_RUN_JOBS_SERVICE"
+          echo "JOBS_SECRET_BINDINGS=$BOUND" >> "$GITHUB_ENV"
+      - name: Which of the two services exist (the first deployment creates them)
+        run: |
+          # gcloud run deploy refuses --no-traffic when it creates a service (there is no revision to
+          # keep the traffic on): a service not there yet gets its first revision with the traffic.
+          for pair in "PUBLIC_EXISTS=$CLOUD_RUN_SERVICE" "JOBS_EXISTS=$CLOUD_RUN_JOBS_SERVICE"; do
+            if gcloud run services describe "${pair#*=}" --region "$GCP_REGION" >/dev/null 2>&1; then
+              echo "${pair%%=*}=true" >> "$GITHUB_ENV"
             else
-              echo "::warning::the secret $name has no version yet; the revision starts without ${pair%%=*}"
+              echo "${pair%%=*}=false" >> "$GITHUB_ENV"
+              echo "::notice::${pair#*=} does not exist yet: this deployment creates it with all traffic on its first revision"
             fi
           done
-          case "$bindings" in
-            *AUDIT_HMAC_KEY=*) ;;
-            *) echo "::error::audit-hmac-key has no version: add it first (infra/02-secrets.sh)"; exit 1 ;;
-          esac
-          echo "SECRET_BINDINGS=$bindings" >> "$GITHUB_ENV"
-      - name: Step 5a, a revision that takes no traffic, reachable at the smoke tag
+      - name: Step 5a, the public service, a revision that takes no traffic, reachable at the smoke tag
         run: |
-          python infra/config.py runtime-yaml > "$RUNNER_TEMP/env.yaml"
-          gcloud run services update-traffic "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" \
-            --remove-tags "$SMOKE_TAG" --quiet >/dev/null 2>&1 || true
+          python infra/config.py runtime-yaml public > "$RUNNER_TEMP/env-public.yaml"
+          traffic=()
+          if [ "$PUBLIC_EXISTS" = true ]; then
+            gcloud run services update-traffic "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" \
+              --remove-tags "$SMOKE_TAG" --quiet >/dev/null 2>&1 || true
+            traffic=(--no-traffic --tag "$SMOKE_TAG")
+          fi
           gcloud run deploy "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --image "$IMAGE:$GITHUB_SHA" \
             --service-account "$RUN_SERVICE_ACCOUNT" \
             --cpu 1 --memory 2Gi --concurrency "$CLOUD_RUN_CONCURRENCY" --timeout "$CLOUD_RUN_TIMEOUT" \
@@ -120,29 +145,68 @@ jobs:
             --cpu-throttling --cpu-boost --execution-environment gen2 --port 8080 \
             --ingress all --allow-unauthenticated \
             --startup-probe "httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,periodSeconds=5,failureThreshold=24,timeoutSeconds=5" \
-            --env-vars-file "$RUNNER_TEMP/env.yaml" \
+            --env-vars-file "$RUNNER_TEMP/env-public.yaml" \
             --set-secrets "$SECRET_BINDINGS" \
             --labels "commit=$SHORT_SHA" \
             --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER" \
-            --no-traffic --tag "$SMOKE_TAG" --quiet
-      - name: Step 5b, the smoke test at the tagged address
+            "${traffic[@]}" --quiet
+      - name: Step 5a, the internal service, a revision that takes no traffic; its test is the startup probe on /health, which must pass or the deploy fails
         run: |
-          url=$(gcloud run services describe "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --format json \
-            | jq -r --arg tag "$SMOKE_TAG" '.status.traffic[] | select(.tag == $tag) | .url')
+          # The internal service cannot be reached from the runner (ingress internal, no public
+          # invoker), so the platform tests it: gcloud run deploy waits for the revision to be ready,
+          # and a revision whose startup probe on GET /health fails makes the command, and this
+          # step, fail, with the traffic untouched. C.4: minimum 0 instances, at most 1, 3 requests
+          # at a time, a 15-minute timeout.
+          python infra/config.py runtime-yaml internal > "$RUNNER_TEMP/env-internal.yaml"
+          traffic=()
+          if [ "$JOBS_EXISTS" = true ]; then
+            traffic=(--no-traffic)
+          fi
+          gcloud run deploy "$CLOUD_RUN_JOBS_SERVICE" --region "$GCP_REGION" --image "$IMAGE:$GITHUB_SHA" \
+            --service-account "$JOBS_SERVICE_ACCOUNT" \
+            --cpu 1 --memory 2Gi --concurrency "$CLOUD_RUN_JOBS_CONCURRENCY" --timeout "$CLOUD_RUN_JOBS_TIMEOUT" \
+            --min-instances 0 --max-instances "$CLOUD_RUN_JOBS_MAX_INSTANCES" \
+            --cpu-throttling --cpu-boost --execution-environment gen2 --port 8080 \
+            --ingress internal --no-allow-unauthenticated \
+            --startup-probe "httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,periodSeconds=5,failureThreshold=24,timeoutSeconds=5" \
+            --env-vars-file "$RUNNER_TEMP/env-internal.yaml" \
+            --set-secrets "$JOBS_SECRET_BINDINGS" \
+            --labels "commit=$SHORT_SHA" \
+            --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER" \
+            "${traffic[@]}" --quiet
+      - name: Step 5b, the smoke test of the public service, at the tagged address
+        run: |
+          if [ "$PUBLIC_EXISTS" = true ]; then
+            url=$(gcloud run services describe "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --format json \
+              | jq -r --arg tag "$SMOKE_TAG" '.status.traffic[] | select(.tag == $tag) | .url')
+          else
+            # The first deployment: the new revision already has the traffic, at the service's address.
+            url=$(gcloud run services describe "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --format 'value(status.url)')
+          fi
           test -n "$url"
           echo "smoke address: $url"
           python tools/smoke.py --url "$url" --origin "${CROWDTRUST_ALLOWED_ORIGINS%%,*}" --version "$MODEL_VERSION"
-      - name: Step 5c, all traffic to the new revision; the old one stays for a rollback
+      - name: Step 5c, all traffic to the new revisions of both services; the old ones stay for a rollback
         run: |
+          # Only now, with both revisions up and the public smoke test passed.
           gcloud run services update-traffic "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --to-latest --quiet
-          gcloud run services update-traffic "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --remove-tags "$SMOKE_TAG" --quiet
-          url=$(gcloud run services describe "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --format 'value(status.url)')
-          revision=$(gcloud run services describe "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --format 'value(status.latestReadyRevisionName)')
+          gcloud run services update-traffic "$CLOUD_RUN_JOBS_SERVICE" --region "$GCP_REGION" --to-latest --quiet
+          if [ "$PUBLIC_EXISTS" = true ]; then
+            gcloud run services update-traffic "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --remove-tags "$SMOKE_TAG" --quiet
+          fi
           {
             echo "## Cloud Run"
-            echo "- service: $url"
-            echo "- revision: \`$revision\` from \`$IMAGE:$GITHUB_SHA\`, model \`$MODEL_VERSION\`"
-            echo "- rollback: \`gcloud run services update-traffic $CLOUD_RUN_SERVICE --region $GCP_REGION --to-revisions <previous>=100\`"
+            echo "Image \`$IMAGE:$GITHUB_SHA\`, model \`$MODEL_VERSION\`."
+            for service in "$CLOUD_RUN_SERVICE" "$CLOUD_RUN_JOBS_SERVICE"; do
+              url=$(gcloud run services describe "$service" --region "$GCP_REGION" --format 'value(status.url)')
+              revision=$(gcloud run services describe "$service" --region "$GCP_REGION" --format 'value(status.latestReadyRevisionName)')
+              echo "- \`$service\`: $url, revision \`$revision\`"
+            done
+            echo ""
+            echo "Rollback: both services, each to its previous revision (\`gcloud run revisions list --service <service> --region $GCP_REGION\`):"
+            echo ""
+            echo "- \`gcloud run services update-traffic $CLOUD_RUN_SERVICE --region $GCP_REGION --to-revisions <previous>=100\`"
+            echo "- \`gcloud run services update-traffic $CLOUD_RUN_JOBS_SERVICE --region $GCP_REGION --to-revisions <previous>=100\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   web:

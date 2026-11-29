@@ -2,10 +2,12 @@
 
 FastAPI, serving the paths of `docs/api/openapi.yaml`. The contract comes first: a test fails if a route is added, removed or renamed without the spec, and every response in the tests is validated against its schema.
 
-This is the skeleton of milestone 007 in the system design (chapter 4): the service's communication and degradation are complete before the real modules arrive, so the system can be measured on its own. Data lives in Firestore (4.1.4), or in memory for development and tests. The audit trail (4.1.8) is in place: every entry is hashed and chained, each day is anchored with a Merkle root, and the chain jobs run against a chain seam, with `adapters/ethereum.py` and the `CrowdTrustAudit` contract (`chain/`, `docs/chain/`) behind it. The service ships as a container (`Dockerfile`) that CD deploys to Cloud Run on every merge to main, with the database's rules and indexes, the website and the extension package (4.1.9, `docs/setup/deployment.md`); the three scheduler jobs are created once by `infra/04-scheduler.sh`.
+This is the skeleton of milestone 007 in the system design (chapter 4): the service's communication and degradation are complete before the real modules arrive, so the system can be measured on its own. Data lives in Firestore (4.1.4), or in memory for development and tests. The audit trail (4.1.8) is in place: every entry is hashed and chained, each day is anchored with a Merkle root, and the chain jobs run against a chain seam, with `adapters/ethereum.py` and the `CrowdTrustAudit` contract (`chain/`, `docs/chain/`) behind it. The service ships as one container (`Dockerfile`) that CD deploys as two Cloud Run services on every merge to main, with the database's rules and indexes, the website and the extension package (4.1.9, `docs/setup/deployment.md`); the three scheduler jobs are created once by `infra/04-scheduler.sh`.
 
 ## What runs
 
+- Two services from one image (figure 4.2, C.2), chosen by `SERVICE_ROLE`: `public` (`crowdtrust-api`) mounts the public routes, `internal` (`crowdtrust-jobs`) only the three routes Cloud Scheduler calls, and a path of the other side answers 404 `not_found` like any unknown path. `GET /health` is on both. Unset is `all`, one process with every route, which is what a laptop and the tests run; any other value stops the start. `main.create_app` builds only what the role needs: the Firebase verifier and the account deletion for the public routes, the scheduler's verifier for the internal ones.
+- Keys (4.1.7, `adapters/keys.py`): the four values come from the environment variables Cloud Run fills from Secret Manager when a revision starts (4.1.9), and none appears in a repr. The public service is given the HMAC key and the fact-check key, the internal one all four, so the public service has no RPC URL and its chain is `NoChain`: it computes `post_key` and sends nothing. With `CROWDTRUST_STORE=firestore` and no `AUDIT_HMAC_KEY` the app does not start; with the memory store an empty key is the development key (`main.keys_for`, the one place that decides).
 - Public API: checks, posts, history, votes, feedback and reports, the word-level explanation, account and needs votes. `adapters/store.py` defines the store's interface; `adapters/memory_store.MemoryStore` (development, tests) and `adapters/firestore_store.FirestoreStore` (hosted) implement it, and the same tests run on both.
 - Every history entry has a canonical form and a hash chained to the previous one (4.1.8, table 4.7). `GET /posts/{id}/history` returns the fields to recompute them and the post's pseudonym `post_key`; `GET /audit/{day}` returns the leaves a day added to the Merkle log and the day's root (FR-HS-6, FR-HS-7).
 - Every vote and account call verifies a Firebase ID token (FR-VT-1, NFR-SC-1). No key file: only `FIREBASE_PROJECT_ID` is needed. The three internal routes take only Cloud Scheduler's OIDC token (NFR-SC-5).
@@ -18,7 +20,7 @@ This is the skeleton of milestone 007 in the system design (chapter 4): the serv
 - Votes are blended into the Trust Index with `crowd.blend` (F6). A vote's weight and the reputation it was cast with are kept as whole thousandths (`half_up(1000 × weight)`, once, when the vote is cast), and the post's totals `real_weight` and `fake_weight` add them as integers, so the same votes give the same totals and the same score in any order (4.1.5); they are divided by 1000 only where `crowd.blend` is called.
 - Was this explanation helpful? (FR-CL-7) is stored only while the study switch is on (`STUDY=true`, 4.1.6) and only for a test account whose ID token carries the custom claim `participant`: one document per post and participant number, `feedback/{post_id}__{participant}`, replaced by a later answer, never with a uid; every other answer is answered 204 and writes nothing. Report a problem (FR-CL-8) is one document per post and report, `reports/{post_id}__{digest}` (the SHA-256 of the option and the note): a repeat raises its `count`, and it expires 30 days after the first one (`expires_at`, TTL), with no uid or IP address (tables 4.3, 4.4). Neither touches a score.
 - `GET /posts/{id}/explanation` (B.6) returns the post's saved word-level explanation, or works it out once through `Pipeline.explain` (one at a time per instance, within T = 15 s) and saves it on the post; `unavailable` when the post was scored by another model version or the model offers no word details; 503 with `retry_after` on a failure, and nothing is written.
-- `GET /health` is the startup probe and the uptime check, 503 until the model is loaded; `MAINTENANCE_MODE=true` holds every public route at 503 with `Retry-After: 300` and lets the internal routes and the health check through (4.2.5).
+- `GET /health` is the startup probe and the uptime check of both services, 503 until the model is loaded. `MAINTENANCE_MODE=true` holds every public and internal route at 503 with `Retry-After: 300`, so nothing is written; only `/health` and CORS preflights answer (4.2.5). `infra/maintenance.sh on|off` sets it on both services and pauses or resumes the three scheduler jobs with it (`docs/runbook.md`, section 2).
 - Every log line is a JSON object with a `severity` (`logs.py`), so Cloud Logging reads the request line's and the events' fields; `LOG_LEVEL` sets the service's level, libraries log from WARNING. No IP address, email or post text is logged (4.1.7).
 - The address the rate limits count is the last entry of `X-Forwarded-For`, the one Cloud Run appends after whatever the caller sent; a forged prefix changes nothing (4.3.3).
 
@@ -116,10 +118,10 @@ docker build -t crowdtrust-api .
 ```
 
 ```bash
-docker run --rm -p 8080:8080 -e CROWDTRUST_STORE=memory crowdtrust-api
+docker run --rm -p 8080:8080 -e CROWDTRUST_STORE=memory -e SERVICE_ROLE=public crowdtrust-api
 ```
 
-`python tools/smoke.py --url http://localhost:8080` runs the four requests CD sends a new revision before it takes traffic. The weights of `ml/MODEL_MANIFEST.json`, when there is one, are downloaded into `ml/artifacts/` before the build and baked in; the container then reports their version in `/health` and in every score.
+`python tools/smoke.py --url http://localhost:8080` runs the five requests CD sends a new revision of the public service before it takes traffic. The weights of `ml/MODEL_MANIFEST.json`, when there is one, are downloaded into `ml/artifacts/` before the build and baked in; the container then reports their version in `/health` and in every score.
 
 ### Firestore
 
@@ -214,7 +216,7 @@ A failure on the way is a `ServiceError` with one of the contract's codes, or an
 - Table 4.3 indexes the history by `post_id + at` and `chain_status + at`. The code's indexes are `post_id + seq`, which is the same order, since an entry's number follows its time, and `chain_status + cause`, because `pending_history` asks by cause and the recorder sorts what it gets.
 - Checks, registrations and chain batches are still dictionaries; the check's registration is redesigned in a later step, and the batch with it.
 - The fact-check module's cache is the store's `get_cache` and `put_cache` behind the protocol `pipeline/interfaces.FactCheckCache`; the module decides what it keeps and for how long, and `main.create_app` hands it the store when it replaces its stub.
-- `Keys` reads the environment variables that Cloud Run fills from Secret Manager when a revision starts (`infra/config.py`).
+- `Keys` reads the environment variables that Cloud Run fills from Secret Manager when a revision starts (`infra/config.py`, 4.1.9), rather than calling Secret Manager itself; each service is bound only its own secrets.
 
 ## Constants (`settings.py`)
 

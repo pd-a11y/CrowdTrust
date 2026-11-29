@@ -473,14 +473,28 @@ def test_health_is_503_with_the_error_schema_until_the_model_is_loaded():
     assert client.get("/health").json()["model_loaded"] is True
 
 
-def test_maintenance_mode_holds_the_public_routes_at_503_and_lets_the_rest_through():
-    client, _ = make(Settings(firebase_project_id="test", maintenance_mode=True))
-    held = client.post("/checks", json={"url": BUSES})
+def test_maintenance_mode_holds_every_route_at_503_but_health_and_the_preflight():
+    """4.2.5: the public and the internal routes alike, or "no writes" would not hold."""
+    origin = "https://crowdtrust.web.app"
+    settings = Settings(firebase_project_id="test", maintenance_mode=True, allowed_origins=[origin])
+    client, _ = make(settings)
+    held = client.post("/checks", json={"url": BUSES}, headers={"Origin": origin})
     assert held.status_code == 503 and held.headers["Retry-After"] == "300"
     assert held.json()["code"] == "service_unavailable" and held.json()["retry_after"] == 300
-    assert client.get("/health").json()["status"] == "maintenance"
-    run = client.post("/internal/recheck", headers=SCHED)
-    assert run.status_code == 200 and run.json()["job"] == "recheck"
+    assert schema_errors("Error", held.json()) == []
+    # The browser can read the 503: it carries the CORS header.
+    assert held.headers["access-control-allow-origin"] == origin
+    for path in ("/internal/recheck", "/internal/chain/batch", "/internal/chain/daily"):
+        run = client.post(path, headers=SCHED)
+        assert run.status_code == 503 and run.json()["retry_after"] == 300, path
+    assert client.get("/me", headers=auth("tok-alice")).status_code == 503
+    health = client.get("/health")
+    assert health.status_code == 200 and health.json()["status"] == "maintenance"
+    preflight = client.options(
+        "/checks", headers={"Origin": origin, "Access-Control-Request-Method": "POST"}
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == origin
 
 
 def test_internal_routes_take_only_the_schedulers_token():

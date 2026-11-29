@@ -7,8 +7,12 @@ import datetime
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import re
+import shutil
+import subprocess
+import sys
 
 import pytest
 import yaml
@@ -66,19 +70,69 @@ def test_the_runtime_keys_are_the_ones_the_service_reads():
 def test_the_derived_names_follow_the_project():
     names = config.names(NAMED)
     assert names["RUN_SERVICE_ACCOUNT"] == "crowdtrust-api@crowdtrust-test.iam.gserviceaccount.com"
+    assert (
+        names["JOBS_SERVICE_ACCOUNT"] == "crowdtrust-jobs@crowdtrust-test.iam.gserviceaccount.com"
+    )
     assert names["IMAGE"] == "asia-southeast1-docker.pkg.dev/crowdtrust-test/crowdtrust/api"
     assert names["SERVICE_URL"] == "https://crowdtrust-api-123456.asia-southeast1.run.app"
+    assert names["JOBS_SERVICE_URL"] == "https://crowdtrust-jobs-123456.asia-southeast1.run.app"
     assert names["SECRET_BINDINGS"].startswith("AUDIT_HMAC_KEY=audit-hmac-key:latest,")
 
 
+def test_the_two_services_have_the_values_of_c4():
+    """C.4: the public service 60 s and at most 3 instances; the internal one 15 minutes, one
+    instance, three requests at a time."""
+    assert PROD["CLOUD_RUN_SERVICE"] == "crowdtrust-api"
+    assert PROD["CLOUD_RUN_JOBS_SERVICE"] == "crowdtrust-jobs"
+    assert (PROD["CLOUD_RUN_TIMEOUT"], PROD["CLOUD_RUN_MAX_INSTANCES"]) == ("60", "3")
+    assert PROD["CLOUD_RUN_CONCURRENCY"] == "8"
+    jobs = ("CLOUD_RUN_JOBS_TIMEOUT", "CLOUD_RUN_JOBS_MAX_INSTANCES", "CLOUD_RUN_JOBS_CONCURRENCY")
+    assert tuple(PROD[key] for key in jobs) == ("900", "1", "3")
+
+
+def test_the_role_is_never_in_prod_env():
+    """C.2: the deployment gives each service its SERVICE_ROLE."""
+    assert "SERVICE_ROLE" in config.FORBIDDEN
+    assert "SERVICE_ROLE" not in PROD
+
+
+def test_each_service_reads_only_its_secrets():
+    """4.1.7: the public service the HMAC key and the fact-check key, the internal one all four."""
+    names = config.names(NAMED)
+
+    def secrets(bindings):
+        return {pair.split("=", 1)[1].removesuffix(":latest") for pair in bindings.split(",")}
+
+    assert secrets(names["SECRET_BINDINGS"]) == {"audit-hmac-key", "factcheck-api-key"}
+    assert secrets(names["JOBS_SECRET_BINDINGS"]) == set(config.SECRETS)
+
+
 def test_the_revisions_environment_has_the_settings_and_never_a_secret():
-    env = config.runtime_env(NAMED)
-    assert set(config.RUNTIME) <= set(env)
-    assert env["GOOGLE_CLOUD_PROJECT"] == env["FIREBASE_PROJECT_ID"] == "crowdtrust-test"
-    assert env["SCHEDULER_AUDIENCE"] == config.names(NAMED)["SERVICE_URL"]
-    assert env["SCHEDULER_SERVICE_ACCOUNT"].startswith("crowdtrust-scheduler@")
-    assert not set(config.SECRETS.values()) & set(env)
-    assert "MODEL_VERSION" not in env  # baked into the image
+    for role in ("public", "internal"):
+        env = config.runtime_env(NAMED, role)
+        assert set(config.RUNTIME) <= set(env)
+        assert env["GOOGLE_CLOUD_PROJECT"] == env["FIREBASE_PROJECT_ID"] == "crowdtrust-test"
+        assert env["SERVICE_ROLE"] == role
+        assert not set(config.SECRETS.values()) & set(env)
+        assert "MODEL_VERSION" not in env  # baked into the image
+
+
+def test_only_the_internal_service_knows_the_schedulers_token():
+    public = config.runtime_env(NAMED, "public")
+    assert "SCHEDULER_AUDIENCE" not in public and "SCHEDULER_SERVICE_ACCOUNT" not in public
+    internal = config.runtime_env(NAMED, "internal")
+    assert internal["SCHEDULER_AUDIENCE"] == config.names(NAMED)["JOBS_SERVICE_URL"]
+    assert internal["SCHEDULER_SERVICE_ACCOUNT"].startswith("crowdtrust-scheduler@")
+
+
+def test_runtime_yaml_names_the_service(capsys):
+    assert config.main(["runtime-yaml", "internal"]) == 0
+    assert 'SERVICE_ROLE: "internal"' in capsys.readouterr().out
+    assert config.main(["runtime-yaml", "public"]) == 0
+    out = capsys.readouterr().out
+    assert 'SERVICE_ROLE: "public"' in out and "SCHEDULER_AUDIENCE" not in out
+    assert config.main(["runtime-yaml"]) == 2
+    assert config.main(["runtime-yaml", "all"]) == 2
 
 
 def test_the_project_number_can_come_from_the_environment(monkeypatch, capsys):
@@ -119,6 +173,76 @@ def test_the_docker_context_lets_every_copied_path_through():
 
 
 # ---------------------------------------------------------------- the workflows
+
+
+def backend_steps() -> list[dict]:
+    text = (ROOT / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
+    return yaml.safe_load(text)["jobs"]["backend"]["steps"]
+
+
+def runs() -> list[str]:
+    return [str(step.get("run", "")) for step in backend_steps()]
+
+
+def deploy_of(service_variable: str) -> str:
+    """The run text of the one step that deploys the service named by that variable."""
+    found = [r for r in runs() if f'gcloud run deploy "${service_variable}"' in r]
+    assert len(found) == 1, service_variable
+    return found[0]
+
+
+def test_cd_deploys_both_services():
+    """Figure 4.2, C.2, C.4: one image, two services, each with its account, role, secrets and
+    values; the internal one closed to the internet."""
+    public = deploy_of("CLOUD_RUN_SERVICE")
+    internal = deploy_of("CLOUD_RUN_JOBS_SERVICE")
+    for text in (public, internal):
+        assert '--image "$IMAGE:$GITHUB_SHA"' in text and "httpGet.path=/health" in text
+        assert "--no-traffic" in text
+    assert "runtime-yaml public" in public and "runtime-yaml internal" in internal
+    assert '--service-account "$RUN_SERVICE_ACCOUNT"' in public
+    assert '--set-secrets "$SECRET_BINDINGS"' in public
+    assert "--ingress all --allow-unauthenticated" in public
+    assert '--timeout "$CLOUD_RUN_TIMEOUT"' in public
+    assert '--service-account "$JOBS_SERVICE_ACCOUNT"' in internal
+    assert '--set-secrets "$JOBS_SECRET_BINDINGS"' in internal
+    assert "--ingress internal --no-allow-unauthenticated" in internal
+    assert "--ingress all" not in internal
+    assert "--allow-unauthenticated" not in internal.replace("--no-allow-unauthenticated", "")
+    assert "--min-instances 0" in internal
+    assert '--max-instances "$CLOUD_RUN_JOBS_MAX_INSTANCES"' in internal
+    assert '--concurrency "$CLOUD_RUN_JOBS_CONCURRENCY"' in internal
+    assert '--timeout "$CLOUD_RUN_JOBS_TIMEOUT"' in internal
+
+
+def test_traffic_moves_only_after_both_revisions_and_the_smoke_test():
+    texts = runs()
+
+    def first(needle):
+        return next(i for i, text in enumerate(texts) if needle in text)
+
+    switch = first("--to-latest")
+    assert first('run deploy "$CLOUD_RUN_SERVICE"') < switch
+    assert first('run deploy "$CLOUD_RUN_JOBS_SERVICE"') < switch
+    assert first("python tools/smoke.py") < switch
+    for service in ("$CLOUD_RUN_SERVICE", "$CLOUD_RUN_JOBS_SERVICE"):
+        assert f'update-traffic "{service}" --region "$GCP_REGION" --to-latest' in texts[switch]
+        # The run's summary says how to roll each back.
+        assert f"update-traffic {service} --region $GCP_REGION --to-revisions" in texts[switch]
+
+
+def test_the_secrets_step_keeps_the_hmac_rule_for_both_services():
+    step = next(text for text in runs() if "JOBS_SECRET_BINDINGS=" in text)
+    assert 'bound "$SECRET_BINDINGS"' in step and 'bound "$JOBS_SECRET_BINDINGS"' in step
+    assert "*AUDIT_HMAC_KEY=*" in step
+
+
+def test_a_service_that_does_not_exist_is_created_with_the_traffic():
+    """gcloud run deploy refuses --no-traffic for a new service: CD looks first."""
+    step = next(text for text in runs() if "PUBLIC_EXISTS=" in text)
+    assert "gcloud run services describe" in step and "JOBS_EXISTS=" in step
+    assert '[ "$PUBLIC_EXISTS" = true ]' in deploy_of("CLOUD_RUN_SERVICE")
+    assert '[ "$JOBS_EXISTS" = true ]' in deploy_of("CLOUD_RUN_JOBS_SERVICE")
 
 
 def test_the_cd_workflow_runs_the_seven_steps_from_the_configuration():
@@ -162,6 +286,128 @@ def test_the_scheduler_calls_the_contracts_internal_routes():
     called = set(re.findall(r" (/internal/[a-z/]+) ", script))
     spec = yaml.safe_load((ROOT / "docs" / "api" / "openapi.yaml").read_text(encoding="utf-8"))
     assert called == {path for path in spec["paths"] if path.startswith("/internal/")}
+
+
+def test_the_scheduler_targets_the_internal_service_with_its_timeout():
+    """C.2, C.4: the jobs call the internal service's URL, the token names it as audience, the
+    attempt deadline is its request timeout, and the scheduler's account may invoke it."""
+    script = (ROOT / "infra" / "04-scheduler.sh").read_text(encoding="utf-8")
+    assert '--uri "$JOBS_SERVICE_URL$path"' in script
+    assert '--oidc-token-audience "$JOBS_SERVICE_URL"' in script
+    assert '--attempt-deadline "${CLOUD_RUN_JOBS_TIMEOUT}s"' in script
+    assert "$SERVICE_URL" not in script and "{CLOUD_RUN_TIMEOUT}" not in script
+    assert 'add-iam-policy-binding "$CLOUD_RUN_JOBS_SERVICE"' in script
+    assert '--member "serviceAccount:$SCHEDULER_SERVICE_ACCOUNT" --role roles/run.invoker' in script
+    # It stops before changing anything when the internal service is not deployed yet.
+    assert script.index('services describe "$CLOUD_RUN_JOBS_SERVICE"') < script.index("job() {")
+
+
+def test_the_public_service_account_reads_two_secrets_only():
+    script = (ROOT / "infra" / "02-secrets.sh").read_text(encoding="utf-8")
+    public = script.index("for name in audit-hmac-key factcheck-api-key; do")
+    assert script[public:].splitlines()[1].strip() == 'accessor "$name" "$RUN_SERVICE_ACCOUNT"'
+    assert script.count('accessor "$name" "$RUN_SERVICE_ACCOUNT"') == 1
+    assert 'accessor "$name" "$JOBS_SERVICE_ACCOUNT"' in script
+    assert "remove-iam-policy-binding" in script
+    project = (ROOT / "infra" / "01-project.sh").read_text(encoding="utf-8")
+    assert "ensure_service_account crowdtrust-jobs" in project
+    assert '"serviceAccount:$RUN_SERVICE_ACCOUNT" roles/firebaseauth.admin' in project
+    assert '"serviceAccount:$JOBS_SERVICE_ACCOUNT" roles/firebaseauth.admin' not in project
+    assert '"serviceAccount:$JOBS_SERVICE_ACCOUNT" roles/datastore.user' in project
+
+
+def test_maintenance_pauses_the_three_jobs_and_holds_both_services():
+    """4.2.5: on pauses the jobs first, off resumes them last."""
+    script = (ROOT / "infra" / "maintenance.sh").read_text(encoding="utf-8")
+    scheduler = (ROOT / "infra" / "04-scheduler.sh").read_text(encoding="utf-8")
+    jobs = set(re.findall(r"^job (crowdtrust-[a-z-]+) ", scheduler, re.MULTILINE))
+    assert len(jobs) == 3 and all(job in script for job in jobs)
+    assert 'SERVICES=("$CLOUD_RUN_SERVICE" "$CLOUD_RUN_JOBS_SERVICE")' in script
+    assert '--update-env-vars "MAINTENANCE_MODE=$1"' in script
+    on = script[script.index("  on)") : script.index("  off)")]
+    off = script[script.index("  off)") :]
+    assert on.index("scheduler_jobs pause") < on.index("set_mode true")
+    assert off.index("set_mode false") < off.index("scheduler_jobs resume")
+
+
+BASH = shutil.which("bash")
+# The script is run for real against a stand-in for gcloud. On Windows the first bash on PATH may
+# be the launcher of the Linux subsystem, which does not see these paths: skipped there.
+needs_bash = pytest.mark.skipif(
+    BASH is None or "system32" in BASH.lower(), reason="needs a POSIX bash on PATH"
+)
+FOLLOWS_LATEST = [{"latestRevision": True, "percent": 100}]
+PINNED = [{"revisionName": "crowdtrust-api-0a1b2c3-41", "percent": 100}]
+
+
+def run_maintenance(tmp_path, mode, traffic):
+    """infra/maintenance.sh in a copy of the repository's infra/ and config/, with a project named,
+    and a `gcloud` that answers `run services describe` with `traffic` and logs every call.
+    Returns the finished process and the calls that change something."""
+    root = tmp_path / "repo"
+    shutil.copytree(ROOT / "infra", root / "infra")
+    (root / "config").mkdir()
+    env = (ROOT / "config" / "prod.env").read_text(encoding="utf-8")
+    env = re.sub(r"(?m)^GCP_PROJECT_ID=.*$", "GCP_PROJECT_ID=crowdtrust-test", env)
+    env = re.sub(r"(?m)^GCP_PROJECT_NUMBER=.*$", "GCP_PROJECT_NUMBER=123456", env)
+    (root / "config" / "prod.env").write_text(env, encoding="utf-8", newline="\n")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    log = tmp_path / "gcloud.log"
+    described = tmp_path / "service.json"
+    described.write_text(json.dumps({"spec": {"traffic": traffic}}), encoding="utf-8")
+    scripts = {
+        "gcloud": f'echo "$*" >> "{log.as_posix()}"\n'
+        f'if [ "$1 $2 $3" = "run services describe" ]; then cat "{described.as_posix()}"; fi\n',
+        # The scripts take python3 when there is one; this is the interpreter running the tests.
+        "python3": f'exec "{pathlib.Path(sys.executable).as_posix()}" "$@"\n',
+    }
+    for name, body in scripts.items():
+        (tools / name).write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8", newline="\n")
+        (tools / name).chmod(0o755)
+    path = f"{tools}{os.pathsep}{os.environ['PATH']}"
+    done = subprocess.run(
+        [BASH, (root / "infra" / "maintenance.sh").as_posix(), mode],
+        env={**os.environ, "PATH": path},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return done, [call for call in calls if "describe" not in call]
+
+
+@needs_bash
+def test_maintenance_on_pauses_the_jobs_and_then_switches_both_services(tmp_path):
+    done, changes = run_maintenance(tmp_path, "on", FOLLOWS_LATEST)
+    assert done.returncode == 0, done.stderr
+    kinds = [" ".join(call.split()[:3]) for call in changes]
+    assert kinds == ["scheduler jobs pause"] * 3 + ["run services update"] * 2
+    updates = [call for call in changes if call.startswith("run services update")]
+    assert all("--update-env-vars MAINTENANCE_MODE=true" in call for call in updates)
+    assert [call.split()[3] for call in updates] == ["crowdtrust-api", "crowdtrust-jobs"]
+
+
+@needs_bash
+def test_maintenance_off_switches_both_services_and_then_resumes_the_jobs(tmp_path):
+    done, changes = run_maintenance(tmp_path, "off", FOLLOWS_LATEST)
+    assert done.returncode == 0, done.stderr
+    kinds = [" ".join(call.split()[:3]) for call in changes]
+    assert kinds == ["run services update"] * 2 + ["scheduler jobs resume"] * 3
+    assert all("MAINTENANCE_MODE=false" in call for call in changes[:2])
+
+
+@needs_bash
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_maintenance_changes_nothing_while_traffic_is_pinned_to_an_older_revision(tmp_path, mode):
+    """After a rollback, or a deployment that stopped half-way, a new revision gets no traffic,
+    so the switch would not reach the serving one: the script stops first and names the services."""
+    done, changes = run_maintenance(tmp_path, mode, PINNED)
+    assert done.returncode == 1
+    assert changes == []
+    assert "crowdtrust-api: its traffic is pinned" in done.stderr
+    assert "crowdtrust-jobs: its traffic is pinned" in done.stderr
+    assert "Nothing was changed" in done.stderr
 
 
 def test_the_secrets_are_the_same_everywhere():
@@ -292,7 +538,17 @@ def test_the_health_check_is_retried_while_the_address_is_routed():
 
 def test_a_revision_that_cannot_reach_the_store_fails():
     results = run(fake_api({"/audit": BUSY}))
-    assert [ok for _, ok, _ in results] == [True, False, True, True]
+    assert [ok for _, ok, _ in results] == [True, False, True, True, True]
+
+
+def test_a_revision_with_the_internal_routes_fails():
+    """C.2: the public service answers 404 on an internal route; a revision deployed without its
+    role answers 401 there."""
+    unauthorized = (401, {}, json.dumps({"code": "unauthorized", "message": "x"}).encode())
+    fetch = fake_api({"/internal/recheck": unauthorized})
+    results = run(fetch)
+    assert results[-1][0] == "POST /internal/recheck" and results[-1][1] is False
+    assert ("POST", "/internal/recheck") in fetch.calls
 
 
 def test_a_missing_cors_header_or_a_wrong_version_or_model_fails():

@@ -20,7 +20,7 @@ jobs:
     env:
       GITLEAKS_VERSION: "8.30.1"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Install gitleaks
@@ -42,7 +42,7 @@ jobs:
       backend: ${{ steps.areas.outputs.backend }}
       frontend: ${{ steps.areas.outputs.frontend }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           # The change is read against its base: a pull request's merge commit against its
           # first parent, a push against the commit before it.
@@ -81,7 +81,7 @@ jobs:
     env:
       PIP_AUDIT_VERSION: "2.10.1"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -109,7 +109,7 @@ jobs:
     if: ${{ !cancelled() && needs.hygiene.outputs.backend != 'false' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -149,7 +149,7 @@ jobs:
     if: ${{ !cancelled() && needs.hygiene.outputs.frontend != 'false' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -199,7 +199,7 @@ jobs:
     if: ${{ !cancelled() && needs.hygiene.outputs.frontend != 'false' }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -231,7 +231,7 @@ jobs:
     if: ${{ !cancelled() && needs.hygiene.outputs.backend != 'false' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Build the backend's image as CD does (system design 4.1.9), without model weights
         run: docker build --build-arg "GIT_SHA=$GITHUB_SHA" -t crowdtrust-api .
       - name: Start it in memory mode, as the public service, and run the smoke test against it
@@ -258,7 +258,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: The configuration; nothing to do while GCP_PROJECT_ID is empty
         id: config
         run: |

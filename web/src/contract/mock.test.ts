@@ -1,11 +1,13 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
-import { createApi } from '@shared/api/client';
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
+import { CLIENT_VERSION_HEADER, createApi, RECOGNITION_FAILURES_HEADER } from '@shared/api/client';
 import { NOTE_MAX } from '@shared/feedback';
 import * as f from '../../../shared/mock/fixtures.ts';
 import { server, textPostId } from '../../../shared/mock/server.ts';
-import { validate } from './spec';
+import { specPath, validate } from './spec';
 
 process.env.MOCK_DELAY_MS = '0';
 let base = '';
@@ -141,8 +143,8 @@ describe('scenarios', () => {
     await play('slow');
     const stages: string[] = [];
     const pending = anon(5).check({ url: f.urls.b }, { onProgress: (p) => stages.push(p.stage) });
-    await new Promise((r) => setTimeout(r, 60));
-    expect(stages.length).toBeGreaterThan(2);
+    // Still running after three polls, however long a busy machine takes over them: no fixed wait.
+    await vi.waitFor(() => expect(stages.length).toBeGreaterThan(2), { timeout: 10_000, interval: 5 });
     await play('normal');
     const { result } = await pending;
     expect(result.score?.trust_index).toBe(51);
@@ -270,5 +272,20 @@ describe('Which words mattered (system design B.6)', () => {
     const res = await raw(f.ids.pasted);
     expect(validate('Error', await res.json())).toEqual([]);
     expect((await anon().check({ text: f.texts.buses })).result.score?.trust_index).toBe(54);
+  });
+});
+
+describe('the clients’ headers (system design 4.1.3, table 4.10)', () => {
+  const parameters = (parse(readFileSync(specPath, 'utf8')) as { components: { parameters: Record<string, { name: string; in: string }> } }).components.parameters;
+
+  test('the names the client sends are the contract’s ClientVersion and ClientRecognitionFailures', () => {
+    expect(parameters.ClientVersion).toMatchObject({ name: CLIENT_VERSION_HEADER, in: 'header' });
+    expect(parameters.ClientRecognitionFailures).toMatchObject({ name: RECOGNITION_FAILURES_HEADER, in: 'header' });
+  });
+
+  test('the mock allows both in its CORS answer, as the service does, so a browser’s preflight lets them through', async () => {
+    const res = await fetch(`${base}/checks`, { method: 'OPTIONS', headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'POST' } });
+    const allowed = (res.headers.get('Access-Control-Allow-Headers') ?? '').split(',').map((h) => h.trim().toLowerCase());
+    expect(allowed).toEqual(expect.arrayContaining([CLIENT_VERSION_HEADER.toLowerCase(), RECOGNITION_FAILURES_HEADER.toLowerCase()]));
   });
 });

@@ -11,7 +11,7 @@
     "lint": "tsc --noEmit && eslint . && cd .. && node web/node_modules/eslint/bin/eslint.js -c web/eslint.config.js shared/src shared/mock shared/vite",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "build": "vite build && node ../shared/vite/check-dist.mjs dist",
+    "build": "vite build && node ../shared/vite/check-dist.mjs dist --policy ../firebase.json",
     "api:types": "openapi-typescript ../docs/api/openapi.yaml -o ../shared/src/api/schema.d.ts --default-non-nullable false"
   },
   "devDependencies": {

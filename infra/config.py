@@ -5,6 +5,7 @@
     python infra/config.py env                    # KEY=value lines of the derived names
     python infra/config.py runtime-yaml public    # a revision's environment, for --env-vars-file:
     python infra/config.py runtime-yaml internal  #   the public service's, or the internal one's
+    python infra/config.py hosting-headers        # fill firebase.json's policy with the addresses
 
 The file read is config/prod.env, or the one CROWDTRUST_ENV_FILE names when it is set: a copy for a
 throwaway project, where the decommissioning list is rehearsed (C.8, docs/decommissioning.md)
@@ -20,10 +21,13 @@ here is a secret.
 import json
 import os
 import pathlib
+import re
 import sys
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROD_ENV = ROOT / "config" / "prod.env"
+FIREBASE_JSON = ROOT / "firebase.json"
 # Names another env file in place of config/prod.env (infra/lib.sh reads the same variable).
 ENV_FILE_VARIABLE = "CROWDTRUST_ENV_FILE"
 
@@ -222,7 +226,61 @@ def runtime_env(values: dict[str, str], role: str) -> dict[str, str]:
     return env
 
 
-def main(argv: list[str] | None = None, path: pathlib.Path | None = None) -> int:
+# 4.1.7, table 4.6: the website's content security policy in firebase.json names two addresses of
+# the deployment. Hosting substitutes nothing, so the file holds these tokens until CD fills them.
+API_ORIGIN_TOKEN = "__API_ORIGIN__"  # in connect-src: the API's origin
+AUTH_DOMAIN_TOKEN = "__AUTH_DOMAIN__"  # in frame-src: the sign-in domain (C.2)
+# A host name, with a port for the API's; nothing that could end a directive or add a source.
+HOST = re.compile(r"[A-Za-z0-9.-]+")
+HOST_AND_PORT = re.compile(r"[A-Za-z0-9.-]+(:[0-9]+)?")
+
+
+def hosting_addresses(values: dict[str, str]) -> dict[str, str]:
+    """Each token of firebase.json -> its value: the origin of VITE_API_BASE_URL (scheme and host,
+    no path) and VITE_FIREBASE_AUTH_DOMAIN. ValueError when either is empty or not as expected."""
+    api = values.get("VITE_API_BASE_URL", "")
+    domain = values.get("VITE_FIREBASE_AUTH_DOMAIN", "")
+    if not api:
+        raise ValueError("VITE_API_BASE_URL is empty")
+    parts = urllib.parse.urlsplit(api)
+    # NFR-SC-4: the API is reached over https only.
+    if parts.scheme != "https" or not HOST_AND_PORT.fullmatch(parts.netloc):
+        raise ValueError(f"VITE_API_BASE_URL must be an https:// address, not {api!r}")
+    if not domain:
+        raise ValueError("VITE_FIREBASE_AUTH_DOMAIN is empty")
+    if not HOST.fullmatch(domain):
+        raise ValueError(f"VITE_FIREBASE_AUTH_DOMAIN must be a host name alone, not {domain!r}")
+    return {API_ORIGIN_TOKEN: f"https://{parts.netloc}", AUTH_DOMAIN_TOKEN: domain}
+
+
+def fill_hosting_headers(text: str, addresses: dict[str, str]) -> str:
+    """firebase.json's text with every token replaced; nothing else changes. ValueError when a
+    token is missing, as it is in a file that was filled already."""
+    for token, value in addresses.items():
+        if token not in text:
+            raise ValueError(f"{token} is not in firebase.json (filled already?)")
+        text = text.replace(token, value)
+    return text
+
+
+def write_hosting_headers(values: dict[str, str], hosting: pathlib.Path) -> int:
+    """Fills the file in place, or writes nothing and says why."""
+    try:
+        # Bytes in and out, so the file keeps its line endings.
+        text = fill_hosting_headers(hosting.read_bytes().decode("utf-8"), hosting_addresses(values))
+    except ValueError as problem:
+        sys.stderr.write(f"{hosting.name}: {problem}; nothing written\n")
+        return 1
+    hosting.write_bytes(text.encode("utf-8"))
+    sys.stdout.write(f"{hosting.name}: the content security policy names the API and sign-in\n")
+    return 0
+
+
+def main(
+    argv: list[str] | None = None,
+    path: pathlib.Path | None = None,
+    hosting: pathlib.Path = FIREBASE_JSON,
+) -> int:
     args = sys.argv[1:] if argv is None else argv
     path = env_file() if path is None else path
     command = args[0] if args else "check"
@@ -242,6 +300,8 @@ def main(argv: list[str] | None = None, path: pathlib.Path | None = None) -> int
     elif command == "runtime-yaml" and len(args) == 2 and args[1] in ROLES:
         env = runtime_env(values, args[1])
         sys.stdout.write("".join(f"{key}: {json.dumps(value)}\n" for key, value in env.items()))
+    elif command == "hosting-headers":
+        return write_hosting_headers(values, hosting)
     else:
         sys.stderr.write(__doc__)
         return 2

@@ -46,6 +46,16 @@ def test_dependabot_watches_each_package_that_exists():
     }
 
 
+def test_dependabot_groups_the_minor_and_patch_updates_of_each_place():
+    """One pull request a week for the small updates of one place, not one per package; a major
+    update is in no group and comes on its own."""
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    for update in config["updates"]:
+        assert update["groups"] == {
+            "minor-and-patch": {"patterns": ["*"], "update-types": ["minor", "patch"]}
+        }, update["directory"]
+
+
 def ci_job(name: str) -> str:
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
     return "\n".join(str(step.get("run", "")) for step in workflow["jobs"][name]["steps"])

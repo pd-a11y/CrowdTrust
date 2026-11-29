@@ -7,7 +7,11 @@ set -euo pipefail
 
 INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$INFRA_DIR/.." && pwd)"
-PROD_ENV="$ROOT/config/prod.env"
+# The env file: config/prod.env, or the copy CROWDTRUST_ENV_FILE names, for a throwaway project in
+# which the decommissioning list is rehearsed (docs/decommissioning.md). It is exported so that
+# infra/config.py, run below, reads the same file.
+PROD_ENV="${CROWDTRUST_ENV_FILE:-$ROOT/config/prod.env}"
+export CROWDTRUST_ENV_FILE="$PROD_ENV"
 
 if command -v python3 >/dev/null 2>&1; then PYTHON=python3; else PYTHON=python; fi
 
@@ -19,7 +23,7 @@ done < <(grep -E '^[A-Z_]+=' "$PROD_ENV" | tr -d '\r')
 "$PYTHON" "$INFRA_DIR/config.py" check >/dev/null
 
 if [ -z "${GCP_PROJECT_ID:-}" ]; then
-  echo "config/prod.env: set GCP_PROJECT_ID first" >&2
+  echo "$PROD_ENV: set GCP_PROJECT_ID first" >&2
   exit 1
 fi
 # The scripts never change the admin's gcloud configuration: the project is set for this process.
@@ -28,13 +32,14 @@ export CLOUDSDK_CORE_PROJECT="$GCP_PROJECT_ID"
 if [ -z "${GCP_PROJECT_NUMBER:-}" ]; then
   GCP_PROJECT_NUMBER="$(gcloud projects describe "$GCP_PROJECT_ID" --format 'value(projectNumber)')"
   export GCP_PROJECT_NUMBER
-  echo "config/prod.env: GCP_PROJECT_NUMBER is empty; the project's number is $GCP_PROJECT_NUMBER, put it there" >&2
+  echo "$PROD_ENV: GCP_PROJECT_NUMBER is empty; the project's number is $GCP_PROJECT_NUMBER, put it there" >&2
 fi
 
 # The derived names (config.py takes GCP_PROJECT_NUMBER from the environment when the file lacks it).
+# Python on Windows ends its lines with CR LF: the CR is dropped, or it would end every name.
 while IFS='=' read -r key value; do
   export "$key=$value"
-done < <("$PYTHON" "$INFRA_DIR/config.py" env)
+done < <("$PYTHON" "$INFRA_DIR/config.py" env | tr -d '\r')
 
 say() { printf '\n== %s\n' "$*"; }
 

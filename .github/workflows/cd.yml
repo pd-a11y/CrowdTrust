@@ -75,12 +75,25 @@ jobs:
           gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
           docker push "$IMAGE:$GITHUB_SHA"
           docker push "$IMAGE:main"
+      - name: The image's vulnerability scan; a HIGH or CRITICAL finding stops the deployment here
+        run: |
+          # 4.3, appendix D. Artifact Analysis scans the image once it is pushed (infra/01-project.sh
+          # turns the API on); the script waits for the result, at most 15 minutes, before the
+          # database or any revision is touched.
+          image=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA")
+          echo "image: $image"
+          ACCESS_TOKEN=$(gcloud auth print-access-token) \
+            python .github/scripts/image_scan.py --project "$GCP_PROJECT_ID" --image "$image" --wait 900
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
       - name: Step 4, the database's rules, indexes and TTL policy, from the files in the repository
         run: |
-          npx --yes "$FIREBASE_TOOLS" deploy --only firestore --project "$GCP_PROJECT_ID" --non-interactive --force
+          # 4.1.9: this step is not rolled back with the traffic, so it only adds. Without --force,
+          # firebase-tools creates what is new and leaves in place the indexes and field settings
+          # that are not in the file; an index no release uses any more is deleted by hand in a
+          # later release (docs/setup/deployment.md).
+          npx --yes "$FIREBASE_TOOLS" deploy --only firestore --project "$GCP_PROJECT_ID" --non-interactive
           # Tables 4.3 and 4.4: finished checks, reports, the fact-check cache, the rate-limit counts
           # and the tombstones of deleted accounts are removed by a TTL policy on expires_at.
           for group in checks reports factcheck_cache rate_limits users; do

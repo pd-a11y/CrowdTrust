@@ -28,6 +28,7 @@ def load(name: str, path: pathlib.Path):
 
 
 config = load("deploy_config", ROOT / "infra" / "config.py")
+audit_logs = load("audit_logs", ROOT / "infra" / "audit_logs.py")
 fetch_models = load("fetch_models", ROOT / ".github" / "scripts" / "fetch_models.py")
 smoke = load("smoke", ROOT / "tools" / "smoke.py")
 
@@ -274,6 +275,33 @@ def test_the_cd_workflow_runs_the_seven_steps_from_the_configuration():
     assert "service_account_key" not in text and "GOOGLE_CREDENTIALS" not in text
 
 
+def database_step() -> str:
+    """The run text of CD's step 4, the one that deploys the database's files."""
+    found = [r for r in runs() if "deploy --only firestore" in r]
+    assert len(found) == 1
+    return found[0]
+
+
+def test_the_database_step_only_adds():
+    """4.1.9, C.4: step 4 is not rolled back with the traffic, so it never deletes an index or a
+    field setting; the TTL policies are still turned on after it."""
+    step = database_step()
+    commands = [line for line in step.splitlines() if not line.strip().startswith("#")]
+    deploy = next(line for line in commands if "deploy --only firestore" in line)
+    assert "--non-interactive" in deploy
+    assert not any("--force" in line for line in commands)
+    assert step.index("deploy --only firestore") < step.index("fields ttls update expires_at")
+    assert "for group in checks reports factcheck_cache rate_limits users" in step
+
+
+def test_the_database_step_comes_before_the_first_revision():
+    """C.4: step 4 comes before step 5."""
+    texts = runs()
+    database = texts.index(database_step())
+    first_deploy = next(i for i, text in enumerate(texts) if "gcloud run deploy" in text)
+    assert database < first_deploy
+
+
 def test_ci_builds_the_image_and_checks_the_configuration():
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "docker build" in text and "tools/smoke.py" in text
@@ -408,6 +436,291 @@ def test_maintenance_changes_nothing_while_traffic_is_pinned_to_an_older_revisio
     assert "crowdtrust-api: its traffic is pinned" in done.stderr
     assert "crowdtrust-jobs: its traffic is pinned" in done.stderr
     assert "Nothing was changed" in done.stderr
+
+
+# ---------------------------------------------------------------- 01-project.sh: logs, audit logs
+
+POLICY = {
+    "bindings": [{"role": "roles/owner", "members": ["user:owner@example.com"]}],
+    "etag": "BwYabc=",
+    "version": 1,
+}
+
+
+def project_env(project: str) -> str:
+    """config/prod.env with a project named."""
+    env = (ROOT / "config" / "prod.env").read_text(encoding="utf-8")
+    env = re.sub(r"(?m)^GCP_PROJECT_ID=.*$", f"GCP_PROJECT_ID={project}", env)
+    return re.sub(r"(?m)^GCP_PROJECT_NUMBER=.*$", "GCP_PROJECT_NUMBER=123456", env)
+
+
+def run_project(tmp_path, policy, bucket_exists=False, env_file=None):
+    """infra/01-project.sh in a copy of infra/ and config/ (project crowdtrust-test), against a
+    `gcloud` that logs every call, fails `logging buckets describe` unless the bucket exists,
+    answers `projects get-iam-policy` with `policy` and keeps the file `set-iam-policy` is given.
+    With env_file, CROWDTRUST_ENV_FILE names it. Returns the process, the calls and the policy
+    written (None when none was)."""
+    root = tmp_path / "repo"
+    shutil.copytree(ROOT / "infra", root / "infra")
+    (root / "config").mkdir()
+    (root / "config" / "prod.env").write_text(
+        project_env("crowdtrust-test"), encoding="utf-8", newline="\n"
+    )
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    log, held, written = tmp_path / "gcloud.log", tmp_path / "policy.json", tmp_path / "set.json"
+    held.write_text(json.dumps(policy), encoding="utf-8")
+    bucket = "exit 0" if bucket_exists else "exit 1"
+    gcloud = (
+        f'echo "$*" >> "{log.as_posix()}"\n'
+        'case "$1 $2 $3" in\n'
+        f'  "logging buckets describe") {bucket} ;;\n'
+        f'  "projects get-iam-policy "*) cat "{held.as_posix()}" ;;\n'
+        f'  "projects set-iam-policy "*) cat "$4" > "{written.as_posix()}" ;;\n'
+        "esac\n"
+    )
+    scripts = {
+        "gcloud": gcloud,
+        "python3": f'exec "{pathlib.Path(sys.executable).as_posix()}" "$@"\n',
+    }
+    for name, body in scripts.items():
+        (tools / name).write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8", newline="\n")
+        (tools / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+    env.pop("CROWDTRUST_ENV_FILE", None)
+    if env_file is not None:
+        env["CROWDTRUST_ENV_FILE"] = str(env_file)
+    done = subprocess.run(
+        [BASH, (root / "infra" / "01-project.sh").as_posix()],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    result = json.loads(written.read_text(encoding="utf-8")) if written.exists() else None
+    return done, calls, result
+
+
+def position(calls: list[str], start: str) -> int:
+    """The index of the first call that starts with `start`."""
+    return next(i for i, call in enumerate(calls) if call.startswith(start))
+
+
+SINK_DESTINATION = (
+    "logging.googleapis.com/projects/crowdtrust-test/locations/asia-southeast1/buckets/"
+    "crowdtrust-logs"
+)
+
+
+def test_the_log_bucket_is_a_derived_name_in_the_region():
+    assert config.names(NAMED)["LOG_BUCKET"] == "crowdtrust-logs"
+    assert "LOG_BUCKET" not in config.KNOWN
+    script = (ROOT / "infra" / "01-project.sh").read_text(encoding="utf-8")
+    assert 'buckets create "$LOG_BUCKET" --location "$GCP_REGION" --retention-days 30' in script
+
+
+@needs_bash
+def test_a_missing_log_bucket_is_created_and_the_default_sink_pointed_at_it(tmp_path):
+    """4.1.7, C.2: a bucket in the project's region, 30 days; then _Default to it, before the
+    service accounts, so that nothing a service writes reaches the global bucket."""
+    done, calls, _ = run_project(tmp_path, POLICY)
+    assert done.returncode == 0, done.stderr
+    create = calls[position(calls, "logging buckets create")]
+    assert "crowdtrust-logs --location asia-southeast1 --retention-days 30" in create
+    assert not any(call.startswith("logging buckets update") for call in calls)
+    sink = calls[position(calls, "logging sinks update _Default")]
+    assert sink.split()[4] == SINK_DESTINATION
+    assert 'NOT LOG_ID("cloudaudit.googleapis.com/activity")' in sink
+    first_account = position(calls, "iam service-accounts")
+    assert position(calls, "logging buckets create") < position(calls, "logging sinks update")
+    assert position(calls, "logging sinks update") < first_account
+
+
+@needs_bash
+def test_an_existing_log_bucket_only_gets_its_retention_set(tmp_path):
+    done, calls, _ = run_project(tmp_path, POLICY, bucket_exists=True)
+    assert done.returncode == 0, done.stderr
+    assert not any(call.startswith("logging buckets create") for call in calls)
+    update = calls[position(calls, "logging buckets update")]
+    assert "crowdtrust-logs --location asia-southeast1 --retention-days 30" in update
+    assert position(calls, "logging sinks update _Default") > position(calls, "logging buckets")
+
+
+@needs_bash
+def test_the_audit_logs_are_written_once_after_the_accounts_and_before_any_role(tmp_path):
+    """C.2: the policy is read, merged and written back, keeping its bindings and etag; the
+    exempted accounts exist by then, and no role is granted before it."""
+    done, calls, written = run_project(tmp_path, POLICY)
+    assert done.returncode == 0, done.stderr
+    assert written is not None
+    assert written["bindings"] == POLICY["bindings"] and written["etag"] == POLICY["etag"]
+    services = {entry["service"] for entry in written["auditConfigs"]}
+    assert services == {"datastore.googleapis.com", "secretmanager.googleapis.com"}
+    read = position(calls, "projects get-iam-policy")
+    write = position(calls, "projects set-iam-policy crowdtrust-test")
+    made = ("iam service-accounts describe", "iam service-accounts create")
+    last_account = max(i for i, call in enumerate(calls) if call.startswith(made))
+    first_role = position(calls, "projects add-iam-policy-binding")
+    assert last_account < read < write < first_role
+    assert position(calls, "logging sinks update") < read
+
+
+@needs_bash
+def test_a_policy_that_has_the_audit_logs_is_not_written_again(tmp_path):
+    merged = audit_logs.merge(
+        POLICY,
+        [
+            "serviceAccount:crowdtrust-api@crowdtrust-test.iam.gserviceaccount.com",
+            "serviceAccount:crowdtrust-jobs@crowdtrust-test.iam.gserviceaccount.com",
+        ],
+    )
+    done, calls, written = run_project(tmp_path, merged)
+    assert done.returncode == 0, done.stderr
+    assert written is None
+    assert not any(call.startswith("projects set-iam-policy") for call in calls)
+    assert "Data Access audit logs already on" in done.stdout
+
+
+def test_the_image_scanning_api_is_enabled():
+    script = (ROOT / "infra" / "01-project.sh").read_text(encoding="utf-8")
+    apis = script[script.index("gcloud services enable") : script.index("--quiet")]
+    assert "containerscanning.googleapis.com" in apis
+
+
+# ---------------------------------------------------------------- the audit-log merge
+
+EXEMPTED = [
+    "serviceAccount:api@p.iam.gserviceaccount.com",
+    "serviceAccount:jobs@p.iam.gserviceaccount.com",
+]
+
+
+def audit_config(policy: dict, service: str) -> dict[str, list[str]]:
+    """A service's audit config as log type -> exempted members."""
+    (config,) = [c for c in policy.get("auditConfigs", []) if c["service"] == service]
+    return {e["logType"]: e.get("exemptedMembers", []) for e in config["auditLogConfigs"]}
+
+
+def test_the_merge_turns_on_both_services_data_access_logs():
+    merged = audit_logs.merge(POLICY, EXEMPTED)
+    assert audit_config(merged, "datastore.googleapis.com") == {
+        "DATA_READ": EXEMPTED,
+        "DATA_WRITE": EXEMPTED,
+    }
+    assert audit_config(merged, "secretmanager.googleapis.com") == {
+        "DATA_READ": [],
+        "DATA_WRITE": [],
+    }
+
+
+def test_the_merge_keeps_the_bindings_the_other_configs_and_the_etag():
+    other = {"service": "storage.googleapis.com", "auditLogConfigs": [{"logType": "ADMIN_READ"}]}
+    policy = {**POLICY, "auditConfigs": [other]}
+    merged = audit_logs.merge(policy, EXEMPTED)
+    assert merged["bindings"] == POLICY["bindings"]
+    assert merged["etag"] == POLICY["etag"] and merged["version"] == POLICY["version"]
+    assert other in merged["auditConfigs"]
+    assert policy["auditConfigs"] == [other]  # the policy given is not changed
+
+
+def test_the_merge_changes_nothing_the_second_time():
+    once = audit_logs.merge(POLICY, EXEMPTED)
+    assert audit_logs.merge(once, EXEMPTED) == once
+
+
+def test_the_merge_widens_a_narrower_config_without_a_second_one():
+    narrow = {
+        "service": "datastore.googleapis.com",
+        "auditLogConfigs": [
+            {"logType": "ADMIN_READ"},
+            {"logType": "DATA_WRITE", "exemptedMembers": ["user:someone@example.com"]},
+        ],
+    }
+    merged = audit_logs.merge({**POLICY, "auditConfigs": [narrow]}, EXEMPTED)
+    firestore = [c for c in merged["auditConfigs"] if c["service"] == "datastore.googleapis.com"]
+    assert len(firestore) == 1
+    # The person exempted before is no longer: only the two services are (C.2).
+    assert audit_config(merged, "datastore.googleapis.com") == {
+        "ADMIN_READ": [],
+        "DATA_WRITE": EXEMPTED,
+        "DATA_READ": EXEMPTED,
+    }
+
+
+def test_the_merge_leaves_nobody_exempted_from_secret_managers_logs():
+    exempting = {
+        "service": "secretmanager.googleapis.com",
+        "auditLogConfigs": [
+            {"logType": "DATA_READ", "exemptedMembers": ["user:someone@example.com"]},
+            {"logType": "ADMIN_READ", "exemptedMembers": ["user:someone@example.com"]},
+        ],
+    }
+    merged = audit_logs.merge({**POLICY, "auditConfigs": [exempting]}, EXEMPTED)
+    assert audit_config(merged, "secretmanager.googleapis.com") == {
+        "DATA_READ": [],
+        # A log type the merge does not turn on keeps what it had.
+        "ADMIN_READ": ["user:someone@example.com"],
+        "DATA_WRITE": [],
+    }
+    assert audit_logs.merge(merged, EXEMPTED) == merged
+
+
+def test_the_merge_leaves_the_same_exemptions_in_another_order_alone():
+    reordered = {
+        "service": "datastore.googleapis.com",
+        "auditLogConfigs": [
+            {"logType": "DATA_READ", "exemptedMembers": list(reversed(EXEMPTED))},
+            {"logType": "DATA_WRITE", "exemptedMembers": list(reversed(EXEMPTED))},
+        ],
+    }
+    secrets = {
+        "service": "secretmanager.googleapis.com",
+        "auditLogConfigs": [{"logType": "DATA_READ"}, {"logType": "DATA_WRITE"}],
+    }
+    policy = {**POLICY, "auditConfigs": [reordered, secrets]}
+    assert audit_logs.merge(policy, EXEMPTED) == policy
+
+
+def test_the_merge_command_says_whether_it_changed_the_policy(tmp_path, capsys):
+    source, target = tmp_path / "in.json", tmp_path / "out.json"
+    source.write_text(json.dumps(POLICY), encoding="utf-8")
+    assert audit_logs.main([str(source), str(target), *EXEMPTED]) == 0
+    assert capsys.readouterr().out == "changed\n"
+    assert audit_logs.main([str(target), str(tmp_path / "again.json"), *EXEMPTED]) == 0
+    assert capsys.readouterr().out == "unchanged\n"
+    assert audit_logs.main([str(source)]) == 2
+
+
+# ---------------------------------------------------------------- another env file
+
+
+def test_config_reads_the_env_file_that_is_named(tmp_path, monkeypatch, capsys):
+    """C.8: the decommissioning list is rehearsed in a throwaway project from a copy of the file."""
+    other = tmp_path / "rehearsal.env"
+    other.write_text(project_env("crowdtrust-rehearsal"), encoding="utf-8")
+    monkeypatch.setenv("CROWDTRUST_ENV_FILE", str(other))
+    assert config.env_file() == other
+    assert config.read()["GCP_PROJECT_ID"] == "crowdtrust-rehearsal"
+    assert config.main(["env"]) == 0
+    assert "RUN_SERVICE_ACCOUNT=crowdtrust-api@crowdtrust-rehearsal." in capsys.readouterr().out
+
+
+def test_without_the_variable_config_reads_prod_env(monkeypatch):
+    monkeypatch.delenv("CROWDTRUST_ENV_FILE", raising=False)
+    assert config.env_file() == ROOT / "config" / "prod.env"
+    assert config.read() == PROD
+
+
+@needs_bash
+def test_a_script_reads_the_env_file_that_is_named(tmp_path):
+    other = tmp_path / "rehearsal.env"
+    other.write_text(project_env("crowdtrust-rehearsal"), encoding="utf-8", newline="\n")
+    done, calls, _ = run_project(tmp_path, POLICY, env_file=other.as_posix())
+    assert done.returncode == 0, done.stderr
+    sink = calls[position(calls, "logging sinks update _Default")]
+    assert "projects/crowdtrust-rehearsal/locations" in sink
+    assert not any("crowdtrust-test" in call for call in calls)
 
 
 def test_the_secrets_are_the_same_everywhere():

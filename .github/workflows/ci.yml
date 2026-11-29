@@ -43,6 +43,36 @@ jobs:
       - name: The deployment's configuration holds only known keys and no secret
         run: python infra/config.py check
 
+  dependencies:
+    name: dependencies
+    # System design 4.3 and appendix D: the known vulnerabilities of the dependencies, from the
+    # backend's requirements and each front-end package's lock file; a high one fails the check.
+    runs-on: ubuntu-latest
+    env:
+      PIP_AUDIT_VERSION: "2.10.1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: The backend's Python packages (pip-audit fails on any known vulnerability)
+        run: |
+          python -m pip install "pip-audit==${PIP_AUDIT_VERSION}"
+          pip-audit -r backend/requirements.txt
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Each front-end package, from its lock file (fails on a high or critical one)
+        run: |
+          set -euo pipefail
+          for dir in extension web; do
+            if [ -f "$dir/package-lock.json" ]; then
+              echo "::group::$dir"
+              (cd "$dir" && npm audit --audit-level=high)
+              echo "::endgroup::"
+            fi
+          done
+
   python:
     name: python
     runs-on: ubuntu-latest

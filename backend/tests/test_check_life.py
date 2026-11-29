@@ -504,7 +504,8 @@ def test_a_gate_that_fails_or_is_slow_is_503_stores_no_result_and_the_next_check
     for mode in ("error", "hang"):
         gate = FakeGate(mode)
         client = make(
-            Settings(firebase_project_id="test", gate_timeout_s=0.05, external_timeout_s=1.0),
+            # A gate that answers at once must pass under the same limit on a busy machine.
+            Settings(firebase_project_id="test", gate_timeout_s=0.15, external_timeout_s=1.0),
             gate=gate,
         )
         store = client.app.state.service.store

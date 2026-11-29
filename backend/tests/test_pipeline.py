@@ -178,19 +178,19 @@ def test_the_lookup_and_the_model_wait_under_one_limit_not_one_each():
 
     class SlowMachine(Machine):
         def score(self, post, author):
-            time.sleep(0.25)
+            time.sleep(0.6)
             return super().score(post, author)
 
     class HangingFactChecks(FactChecks):
         def lookup(self, post):
-            done.wait(1)
+            done.wait(5)
             return FOUND
 
     pipeline = Pipeline(
         gate=Gate(),
         fact_checks=HangingFactChecks(),
         machine=SlowMachine(),
-        settings=Settings(firebase_project_id="test", external_timeout_s=0.3),
+        settings=Settings(firebase_project_id="test", external_timeout_s=1.0),
         metrics=Metrics(),
     )
     started = time.monotonic()
@@ -198,8 +198,9 @@ def test_the_lookup_and_the_model_wait_under_one_limit_not_one_each():
     elapsed = time.monotonic() - started
     done.set()
     assert outcome.machine is not None and outcome.fact_check.searched is False
-    # One N is 0.3 s; a fresh N for the lookup after the model would be 0.55 s.
-    assert elapsed < 0.45, elapsed
+    # One N is 1 s; a fresh N for the lookup after the model would be 1.6 s. The model has 0.4 s
+    # to spare, so a busy machine does not fail it.
+    assert elapsed < 1.4, elapsed
 
 
 def test_a_recheck_lookup_that_fails_is_counted_and_not_searched():

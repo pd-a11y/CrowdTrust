@@ -10,6 +10,9 @@ export type Problem = ReportRequest['option'];
 
 export type ProblemReport = ReportRequest;
 
+/** The longest note the API takes with a report (`ReportRequest.note`); the sheet's box stops there. */
+export const NOTE_MAX = 500;
+
 export interface Feedback {
   /** The answer kept for a post, or null. */
   helpful(postId: string): Promise<boolean | null>;

@@ -1,7 +1,7 @@
 // Sheets as native dialogs (package README, Accessibility): 14–14h, 19b, 25–25e; on the website 26b, 27, 27b and Report a problem.
 import type { Vote } from '../api/types';
 import type { AuthErrorCode } from '../auth/port';
-import type { Problem, ProblemReport } from '../feedback';
+import { NOTE_MAX, type Problem, type ProblemReport } from '../feedback';
 import { h, type Child } from './h';
 import { icon } from './icons';
 import { backButton, iconButton } from './parts';
@@ -263,7 +263,7 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
             ),
           ),
         ),
-        h('div', { class: 'ct-field' }, h('label', { class: 'ct-field__label', for: 'report-details' }, 'Details (optional)'), h('textarea', { class: 'ct-field__input ct-field__input--area', id: 'report-details', name: 'details' })),
+        h('div', { class: 'ct-field' }, h('label', { class: 'ct-field__label', for: 'report-details' }, 'Details (optional)'), h('textarea', { class: 'ct-field__input ct-field__input--area', id: 'report-details', name: 'details', maxlength: String(NOTE_MAX) })),
         alertLine(sheet.error && 'Couldn’t send the report. Try again.'),
         h('p', { class: 'ct-sheet__meta' }, 'Reports go to the CrowdTrust team. They don’t change the score.'),
         submit('Send report'),

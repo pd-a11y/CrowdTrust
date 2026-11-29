@@ -171,7 +171,9 @@ def test_an_account_that_agreed_to_an_older_notice_still_votes():
     post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
     consent(client)
     service = client.app.state.service
-    service.accounts.settings = replace(service.accounts.settings, privacy_notice_version="2")
+    # The notice moves to version 2 for the accounts and for the votes alike.
+    for use_case in (service.accounts, service.votes):
+        use_case.settings = replace(use_case.settings, privacy_notice_version="2")
     voted = client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
     assert voted.status_code == 200
     assert client.get("/me", headers=auth("tok-alice")).json()["privacy_notice_version"] == "1"

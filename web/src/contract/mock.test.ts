@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { createApi } from '@shared/api/client';
+import { NOTE_MAX } from '@shared/feedback';
 import * as f from '../../../shared/mock/fixtures.ts';
 import { server, textPostId } from '../../../shared/mock/server.ts';
 import { validate } from './spec';
@@ -74,6 +75,11 @@ test('a feedback or report body with a field the spec does not have is a 400', a
   expect((await post('feedback', { helpful: true, participant: 'P07' })).status).toBe(400);
   expect((await post('reports', { option: 'other', note: 'A note.' })).status).toBe(204);
   expect((await post('reports', { option: 'other', problem: 'other' })).status).toBe(400);
+});
+
+test('the report sheet’s limit on the note is the spec’s', () => {
+  expect(validate('ReportRequest', { option: 'other', note: 'x'.repeat(NOTE_MAX) })).toEqual([]);
+  expect(validate('ReportRequest', { option: 'other', note: 'x'.repeat(NOTE_MAX + 1) })).not.toEqual([]);
 });
 
 test('feedback on a post with no result is a 404', async () => {

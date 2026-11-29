@@ -298,6 +298,13 @@ test('a sign-in with no agreement remembered records none', async () => {
   expect(consents).toEqual([]);
 });
 
+test('a sign-in with an agreement to another version remembered records none', async () => {
+  const { root, panel, consents } = setup({}, undefined, undefined, { agreed: 'true' });
+  await openResult(root, panel);
+  await signInFromMenu(root);
+  expect(consents).toEqual([]);
+});
+
 test('an agreement to another version is not sent, and the notice shows again before signing up', async () => {
   const { root, panel, consents } = setup({}, undefined, undefined, { agreed: 'true' });
   await openResult(root, panel);

@@ -180,10 +180,15 @@ class Posts(UseCase):
         score = Scoring.compose(record.fact_check, mix)
         trust, blended = score["trust_index"], score["blended_index"]
         applies = score["basis"] == "fact_check"
+        # 4.1.4: a result keeps the model that computed its M. Only a first check runs the model; a
+        # vote or a recheck blends again, with the parameters in force now.
+        scored_now = cause == "first_check" or record.score is None
         record.score = {
             **score,
             "updated_at": iso(now),
-            "model_version": self.settings.model_version,
+            "model_version": (
+                self.settings.model_version if scored_now else record.score["model_version"]
+            ),
             "params_version": self.settings.params_version,
         }
         record.crowd = Scoring.crowd(mix, m, blended, record.real_votes, record.fake_votes)

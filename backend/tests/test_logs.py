@@ -94,3 +94,17 @@ def test_the_request_line_carries_the_clients_version_and_no_other_header(caplog
     assert "client_version" not in without
     text = json.dumps(with_version)
     assert "tok-alice" not in text and "203.0.113.9" not in text and "Sample/1.0" not in text
+
+
+def test_a_long_client_version_is_cut_in_the_log_line_not_refused(caplog):
+    from fastapi.testclient import TestClient
+
+    from backend.main import create_app
+
+    from .conftest import FakeVerifier
+
+    client = TestClient(create_app(verifier=FakeVerifier()))
+    with caplog.at_level(logging.INFO, logger=logs.LOGGER):
+        assert client.get("/health", headers={"X-Client-Version": "v" * 300}).status_code == 200
+    (line,) = request_lines(caplog)
+    assert line["client_version"] == "v" * 64

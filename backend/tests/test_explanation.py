@@ -19,7 +19,7 @@ from backend.pipeline.interfaces import (
 from backend.pipeline.pipeline import Pipeline
 from backend.settings import Settings
 
-from .conftest import FakeScheduler, FakeVerifier, ReadingStub, make_store, schema_errors
+from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store, schema_errors
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 WORDS = [
@@ -225,8 +225,42 @@ def test_one_explanation_at_a_time_a_second_caller_gets_503_at_once():
         worker.join(5)
     assert first["response"].status_code == 200
     assert first["response"].json()["status"] == "ready"
-    # The lock is free again once the first one is done.
-    assert client.get(url).status_code == 200 and machine.calls == 1
+    # The instance is free again once the first one is done: another post's explanation, which
+    # nothing has saved yet, is worked out.
+    other = client.post("/checks", json={"text": "The bridge reopens on Monday."}).json()["post_id"]
+    machine.mode = "ok"
+    assert client.get(f"/posts/{other}/explanation").json()["status"] == "ready"
+    assert machine.calls == 2
+
+
+def test_after_a_time_limit_the_instance_explains_again_once_the_module_has_returned():
+    machine = Explainer("hold")
+    client = make(machine, public_timeout_s=0.2)
+    post_id, url = scored(client)
+    assert busy(client.get(url))
+    # The module is still running: the instance stays busy, though the caller was answered.
+    assert busy(client.get(url))
+    machine.release.set()
+    machine.mode = "ok"
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and busy(answer := client.get(url)):
+        time.sleep(0.05)
+    assert answer.status_code == 200 and answer.json()["status"] == "ready"
+
+
+def test_a_vote_keeps_the_model_version_of_the_score_so_a_new_model_does_not_explain_it():
+    # 4.1.4: a result keeps the model that computed its M; a vote blends again, it scores nothing.
+    machine = Explainer()
+    client = make(machine, model_version="model-1")
+    post_id, url = scored(client)
+    service = client.app.state.service
+    for use_case in (service.posts, service.explanations):
+        use_case.settings = replace(use_case.settings, model_version="model-2")
+    voted = client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    assert voted.status_code == 200 and voted.json()["score"]["model_version"] == "model-1"
+    answer = client.get(url).json()
+    assert answer["status"] == "unavailable" and answer["model_version"] == "model-1"
+    assert machine.calls == 0 and stored(client, post_id).word_explanation is None
 
 
 def test_a_result_for_another_text_or_another_model_version_is_a_failure_and_not_written():

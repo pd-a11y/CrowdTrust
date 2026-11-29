@@ -27,6 +27,9 @@ from .verifier import InvalidToken, SchedulerVerifier, Verifier
 
 log = logging.getLogger(logs.LOGGER)
 
+# 4.1.3: the client's version goes to the log line; a longer header is cut, not refused.
+CLIENT_VERSION_LOGGED = 64
+
 
 def create_api(
     service: Service,
@@ -76,7 +79,7 @@ def create_api(
         }
         client_version = request.headers.get("X-Client-Version")
         if client_version is not None:
-            line["client_version"] = client_version
+            line["client_version"] = client_version[:CLIENT_VERSION_LOGGED]
         log.info(json.dumps(line))
         return response
 

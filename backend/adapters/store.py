@@ -54,8 +54,9 @@ class PostRecord:
     real_votes: int = 0
     fake_votes: int = 0
     history_seq: int = 0
-    # B.6, C.1: the word-level explanation {words, model_version, text_sha256}, written once, the
-    # first time someone asks for it; not part of the result, the history or the audit trail.
+    # B.6, C.1: the word-level explanation {words, model_version, text_sha256, computed_at},
+    # written once, the first time someone asks for it; not part of the result, the history or the
+    # audit trail.
     word_explanation: dict | None = None
     # Derived fields for the two queries, kept by the same transaction that writes a score or a
     # vote.

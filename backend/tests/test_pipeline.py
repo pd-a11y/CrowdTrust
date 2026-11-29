@@ -1,6 +1,9 @@
 """Pipeline (figure 4.4): step 1, reading the post, and the steps of `run`, each under its time
 limit and degrading as table 4.9 says. Fakes only: no network, no store."""
 
+import threading
+import time
+
 import pytest
 
 from backend.metrics import Metrics
@@ -14,7 +17,7 @@ from backend.pipeline.interfaces import (
     Unreadable,
     text_hash,
 )
-from backend.pipeline.pipeline import Pipeline, ScoreUnavailable
+from backend.pipeline.pipeline import GateUnavailable, Pipeline, ScoreUnavailable
 from backend.settings import Settings
 
 URL = "https://x.com/sample_city_news/status/1845000000000000000"
@@ -84,9 +87,7 @@ def make(reader=None, gate=None, facts=None, machine=None):
 
 
 def run(pipeline, override_gate=False):
-    stages = []
-    outcome = pipeline.run(POST, None, override_gate, on_stage=stages.append)
-    return outcome, stages
+    return pipeline.run(POST, None, override_gate)
 
 
 # ------------------------------------------------------------------ run
@@ -94,24 +95,25 @@ def run(pipeline, override_gate=False):
 
 def test_a_gate_that_stops_the_check_ends_it_before_the_score():
     machine = Machine()
-    outcome, stages = run(make(gate=Gate("no_claim"), machine=machine))
-    assert (outcome.gate.status, outcome.gate_failed, outcome.machine) == ("no_claim", False, None)
+    outcome = run(make(gate=Gate("no_claim"), machine=machine))
+    assert (outcome.gate.status, outcome.machine) == ("no_claim", None)
     assert (outcome.fact_check, outcome.searched) == (None, False)
-    assert stages == ["checking_claim"] and machine.calls == 0
+    assert machine.calls == 0
 
 
 def test_an_overridden_gate_goes_on_to_the_score():
-    outcome, stages = run(make(gate=Gate("no_claim")), override_gate=True)
+    outcome = run(make(gate=Gate("no_claim")), override_gate=True)
     assert outcome.gate.status == "no_claim" and outcome.machine is not None
-    assert stages == ["checking_claim", "scoring"]
 
 
-def test_a_gate_that_fails_counts_as_pass_and_is_marked():
-    pipeline = make(gate=Gate(error=True))
-    outcome, stages = run(pipeline)
-    assert (outcome.gate, outcome.gate_failed) == (GateResult("pass", None), True)
-    assert outcome.machine is not None and stages == ["checking_claim", "scoring"]
-    assert pipeline.metrics.snapshot()["degraded_check:gate_failed"] == 1
+def test_a_gate_that_fails_gives_no_result_and_no_score_is_asked_for():
+    # Table 4.9: a failed gate is not a pass.
+    machine = Machine()
+    pipeline = make(gate=Gate(error=True), machine=machine)
+    with pytest.raises(GateUnavailable):
+        run(pipeline)
+    assert machine.calls == 0
+    assert pipeline.metrics.snapshot()["check_failed:error"] == 1
 
 
 def test_a_machine_score_that_fails_raises_score_unavailable():
@@ -134,7 +136,7 @@ def test_a_machine_score_of_another_text_fails_too():
 
 def test_a_lookup_that_fails_leaves_the_post_not_searched():
     pipeline = make(facts=FactChecks(error=True))
-    outcome, _ = run(pipeline)
+    outcome = run(pipeline)
     assert outcome.machine is not None
     assert (outcome.fact_check, outcome.searched) == (None, False)
     counts = pipeline.metrics.snapshot()
@@ -142,9 +144,40 @@ def test_a_lookup_that_fails_leaves_the_post_not_searched():
 
 
 def test_a_lookup_that_answers_is_searched():
-    outcome, _ = run(make())
+    outcome = run(make())
     assert (outcome.fact_check, outcome.searched) == (FOUND, True)
-    assert outcome.machine.m == 54 and outcome.gate_failed is False
+    assert outcome.machine.m == 54 and outcome.gate == GateResult("pass", None)
+
+
+def test_the_lookup_and_the_model_wait_under_one_limit_not_one_each():
+    """4.2.4: N is taken once before both start, so a model that answers late in N leaves the
+    lookup only what is left of N, not N again."""
+    done = threading.Event()
+
+    class SlowMachine(Machine):
+        def score(self, post, author):
+            time.sleep(0.25)
+            return super().score(post, author)
+
+    class HangingFactChecks(FactChecks):
+        def lookup(self, post):
+            done.wait(1)
+            return FOUND
+
+    pipeline = Pipeline(
+        gate=Gate(),
+        fact_checks=HangingFactChecks(),
+        machine=SlowMachine(),
+        settings=Settings(firebase_project_id="test", external_timeout_s=0.3),
+        metrics=Metrics(),
+    )
+    started = time.monotonic()
+    outcome = pipeline.run(POST, None, False)
+    elapsed = time.monotonic() - started
+    done.set()
+    assert outcome.machine is not None and outcome.searched is False
+    # One N is 0.3 s; a fresh N for the lookup after the model would be 0.55 s.
+    assert elapsed < 0.45, elapsed
 
 
 def test_a_recheck_lookup_that_fails_is_counted_and_raised():
@@ -181,7 +214,10 @@ def test_an_unreadable_link_without_page_text_is_unreadable(error, reason, failu
     assert pipeline.metrics.snapshot().get("external_failure:error", 0) == failures
 
 
-def test_an_unreadable_link_with_page_text_is_read_from_the_page():
-    pipeline = make(reader=Reader(Unreadable("private")))
-    post = pipeline.read(CheckRequest(url=URL, page_text=" Text the page shows. "))
-    assert post == ReadPost("x", "page_text", URL, None, None, "Text the page shows.")
+def test_the_reader_leaves_the_page_text_to_the_service():
+    # What the check does with the page text is the service's to decide (table 4.9).
+    for error, reason in ((Unreadable("deleted"), "deleted"), (RuntimeError("503"), "unavailable")):
+        pipeline = make(reader=Reader(error))
+        with pytest.raises(Unreadable) as raised:
+            pipeline.read(CheckRequest(url=URL, page_text="Text the page shows."))
+        assert raised.value.reason == reason

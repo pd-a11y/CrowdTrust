@@ -1,3 +1,5 @@
+from backend.service.post_id import text_post_id
+
 from .conftest import auth
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
@@ -20,18 +22,32 @@ def test_reasons_add_up_to_the_blended_index(client):
     assert total == result["score"]["blended_index"]
 
 
-def test_an_unreadable_link_uses_page_text_or_answers_422(client):
+def test_a_private_link_answers_422_whatever_page_text_it_carries(client):
+    # Table 4.9: private and deleted are normal results, and the page text is dropped.
     url = "https://x.com/sample_city_news/status/999"
+    for body in ({"url": url}, {"url": url, "page_text": "Text the page shows."}):
+        response = client.post("/checks", json=body)
+        assert response.status_code == 422, body
+        assert response.json()["code"] == "post_unreadable"
+        assert response.json()["reason"] == "private"
+
+
+def test_a_link_x_did_not_answer_for_uses_page_text_under_the_texts_id(client):
+    # 4.1.3, table 4.9: the page text is checked as a pasted text would be, and its result is kept
+    # under the text's id, never the post's.
+    url = "https://x.com/sample_city_news/status/998"
     missing = client.post("/checks", json={"url": url})
-    assert missing.status_code == 422
-    assert missing.json()["code"] == "post_unreadable" and missing.json()["reason"] == "private"
+    assert missing.status_code == 422 and missing.json()["reason"] == "unavailable"
     page = client.post("/checks", json={"url": url, "page_text": "Text the page shows."}).json()
     post = page["result"]["post"]
-    assert (
-        post["post_id"] == "x:999"
-        and post["read_via"] == "page_text"
-        and post["author_handle"] is None
+    assert page["post_id"] == post["post_id"] == text_post_id("Text the page shows.")
+    assert (post["source"], post["read_via"], post["url"], post["author_handle"]) == (
+        "text",
+        "page_text",
+        None,
+        None,
     )
+    assert client.get("/posts/x:998").status_code == 404
 
 
 def test_other_links_are_unsupported(client):

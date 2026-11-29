@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
 from .. import logs
+from ..pipeline.budget import Deadline
 from ..pipeline.interfaces import CheckRequest
 from ..service.errors import ServiceError
 from ..service.identity import Identity
@@ -183,9 +184,11 @@ def public_routes(
     def create_check(
         body: models.CheckRequest, who: Optional, request: Request, response: Response
     ):
+        # 4.2.1: the limit T bounds the route end to end, the rate limit's transaction included.
+        deadline = Deadline(settings.public_timeout_s)
         check_limit(request)
         record = CheckRequest(body.url, body.text, body.page_text, body.override_gate)
-        check = service.check(record, who)
+        check = service.check(record, who, deadline)
         response.status_code = 200 if check["status"] == "done" else 202
         if response.status_code == 202:
             response.headers["Location"] = f"/checks/{check['check_id']}"
@@ -194,7 +197,7 @@ def public_routes(
 
     @app.get("/checks/{check_id}", response_model=models.Check, response_model_exclude_unset=True)
     def get_check(check_id: str, who: Optional):
-        return service.get_check(check_id)
+        return service.get_check(check_id, who)
 
     @app.get("/posts/{post_id}", response_model=models.Result)
     def get_post(post_id: str, who: Optional):

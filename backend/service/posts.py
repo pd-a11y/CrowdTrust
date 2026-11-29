@@ -23,6 +23,13 @@ from .scoring import Scoring, band
 REPORT_KEEP_DAYS = 30
 
 
+def holds_result(record: PostRecord | None) -> bool:
+    """Whether a post's document holds a result. The document is made when the post's first check
+    registers (4.2.2, C.6) and has a gate only once a check closed with a result, a score or a gate
+    that stopped the check; until then the post does not exist for any reader."""
+    return record is not None and record.gate is not None
+
+
 class Posts(UseCase):
     def result(self, record: PostRecord, identity: Identity | None, own: VoteRecord | None) -> dict:
         result = {
@@ -50,7 +57,7 @@ class Posts(UseCase):
 
     def existing(self, post_id: str) -> PostRecord:
         record = self.store.get_post(post_id)
-        if record is None:
+        if not holds_result(record):
             raise ServiceError("not_found", "No such post.")
         return record
 
@@ -146,7 +153,7 @@ class Posts(UseCase):
         now = self.now()
 
         def txn(tx: Transaction):
-            if tx.get_post(post_id) is None:
+            if not holds_result(tx.get_post(post_id)):
                 raise ServiceError("not_found", "No such post.")
             report = tx.get_report(post_id, option, note)
             if report is None:

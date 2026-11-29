@@ -1,20 +1,21 @@
 """Pipeline (figure 4.4): holds one of each of the five interfaces and runs the steps of a new
-check, each under its time limit (4.2.3); a step that misses it degrades as table 4.9 says.
+check, each under its time limit (4.2.3), and says when a step missed it; the service decides what
+the check does then (table 4.9).
 
-`read` is step 1 (oEmbed, else the page text, else Unreadable); `run` is the gate, then the
-fact-check lookup and the machine score side by side (4.2.4); `lookup` is a recheck's search;
-`explain` is the word-level explanation of a post's text (B.6, B.11, B.12).
+`read` is step 1 (oEmbed, or pasted text, else Unreadable); `run` is the gate, then the fact-check
+lookup and the machine score side by side under one limit (4.2.4); `lookup` is a recheck's search;
+`explain` is the word-level explanation of a post's text (B.6, B.11, B.12). Every wait of a check
+is also cut to what is left of the request's limit T (4.2.1), when the service passes it.
 """
 
 import threading
-import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ..metrics import Metrics
 from ..settings import Settings
-from .budget import Budgets, StepFailed, StepTimeout
+from .budget import Budgets, Deadline, StepFailed, StepTimeout
 from .crowd_module import CrowdModule
+from .inference import Inference
 from .interfaces import (
     FACTORS,
     AuthorRecord,
@@ -43,8 +44,6 @@ class Outcome:
     """What `run` found (figure 4.4: {gate, machine?, fact_check?})."""
 
     gate: GateResult
-    # The gate did not answer: counted as pass, and the result is marked overridden.
-    gate_failed: bool = False
     # None when the gate stopped the check.
     machine: MachineResult | None = None
     fact_check: dict | None = None
@@ -53,6 +52,14 @@ class Outcome:
 
 class ScoreUnavailable(Exception):
     """The machine score did not arrive: a check cannot end without one."""
+
+
+class GateUnavailable(Exception):
+    """The relevance gate failed or ran over its limit: no result can be given (table 4.9)."""
+
+
+class DeadlinePassed(Exception):
+    """The request's limit T passed during a step (4.2.1)."""
 
 
 class ExplanationBusy(Exception):
@@ -68,6 +75,16 @@ MAX_WORDS = 10
 MAX_WORDS_A_SIDE = 5
 
 
+def _capped(seconds: float, deadline: Deadline | None) -> float:
+    return seconds if deadline is None else deadline.cap(seconds)
+
+
+def _missed(error: Exception, deadline: Deadline | None) -> None:
+    """A wait that ran out because T passed is the request's limit, not the step's failure."""
+    if isinstance(error, StepTimeout) and deadline is not None and deadline.passed():
+        raise DeadlinePassed() from error
+
+
 @dataclass
 class Pipeline:
     reader: Reader = field(default_factory=StubReader)
@@ -78,12 +95,16 @@ class Pipeline:
     settings: Settings = field(default_factory=Settings)
     metrics: Metrics = field(default_factory=Metrics)
     budgets: Budgets = field(default_factory=Budgets)
+    # 4.2.4, B.12: one inference at a time, shared by the prediction and the explanation.
+    inference: Inference = field(default_factory=Inference)
     # B.12: one explanation at a time on an instance.
     _explaining: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
-    def read(self, request: CheckRequest) -> ReadPost:
-        """Step 1 of table 4.9: oEmbed under N seconds; a miss is `unavailable`, which says nothing
-        about the post.
+    def read(self, request: CheckRequest, deadline: Deadline | None = None) -> ReadPost:
+        """Step 1 of table 4.9: pasted text as it is, or the link through oEmbed under N seconds.
+        Raises Unreadable with the reader's reason (private, deleted: normal results, not
+        failures), or `unavailable` when X did not answer in time or failed, which says nothing
+        about the post. What the check does with the page text is the service's to decide.
         """
         if request.text is not None:
             return ReadPost("text", "pasted", None, None, None, request.text.strip())
@@ -91,56 +112,56 @@ class Pipeline:
             return self.budgets.run(
                 "reader",
                 lambda: self.reader.read(request.url),
-                self.settings.external_timeout_s,
+                _capped(self.settings.external_timeout_s, deadline),
             )
         except StepFailed as error:
             if isinstance(error.cause, Unreadable):
-                reason = error.cause.reason  # private or deleted: a normal result, not a failure
-            else:
-                reason = "unavailable"
-                self.metrics.event("external_failure", dependency="oembed", kind="error")
-        except StepTimeout:
-            reason = "unavailable"
+                raise Unreadable(error.cause.reason) from error
+            self.metrics.event("external_failure", dependency="oembed", kind="error")
+        except StepTimeout as error:
+            _missed(error, deadline)
             self.metrics.event("external_failure", dependency="oembed", kind="timeout")
-        if request.page_text:
-            return ReadPost("x", "page_text", request.url, None, None, request.page_text.strip())
-        raise Unreadable(reason)
+        raise Unreadable("unavailable")
 
     def run(
         self,
         post: ReadPost,
         author: AuthorRecord | None,
         override_gate: bool,
-        on_stage: Callable[[str], None] | None = None,
+        deadline: Deadline | None = None,
     ) -> Outcome:
-        """The gate, then the lookup and the machine score; `on_stage(stage)` is called as each
-        stage starts, for the client polling the check (FR-CL-6). Raises ScoreUnavailable when the
-        machine score does not arrive.
+        """The gate, then the lookup and the machine score. Raises GateUnavailable when the gate
+        does not answer, ScoreUnavailable when the machine score does not arrive, and
+        DeadlinePassed when T passed during a step.
         """
-        if on_stage:
-            on_stage("checking_claim")
-        gate, gate_failed = self._gate(post.text)
+        if deadline is not None and deadline.passed():
+            raise DeadlinePassed()
+        gate = self._gate(post.text, deadline)
         overridden = gate.status != "pass" and override_gate
         if gate.status != "pass" and not overridden:
-            return Outcome(gate, gate_failed)
+            return Outcome(gate)
+        if deadline is not None and deadline.passed():
+            raise DeadlinePassed()
 
-        # The lookup and the model run side by side, so step 5 takes the longer of the two (4.2.4).
-        if on_stage:
-            on_stage("scoring")
+        # The lookup and the model run side by side, so step 5 takes the longer of the two
+        # (4.2.4): one limit of N seconds, taken once before both start.
+        both = Deadline(_capped(self.settings.external_timeout_s, deadline))
         facts_future = self.budgets.submit(lambda: self.fact_checks.lookup(post))
         machine_future = self.budgets.submit(lambda: self._machine(post, author))
         try:
-            machine = self.budgets.wait("machine", machine_future, self.settings.external_timeout_s)
+            machine = self.budgets.wait("machine", machine_future, both.left())
         except (StepTimeout, StepFailed) as error:
+            _missed(error, deadline)
             # A score cannot be missing: the check fails and the client tries again. Its reasons
             # come with it, so they cannot fail on their own (4.1.5).
             self.metrics.event("check_failed", step="machine", kind=failure_kind(error))
             raise ScoreUnavailable() from error
 
         try:
-            found = self.budgets.wait("fact_checks", facts_future, self.settings.external_timeout_s)
+            found = self.budgets.wait("fact_checks", facts_future, both.left())
             searched = True
         except (StepTimeout, StepFailed) as error:
+            _missed(error, deadline)
             # Only the fact-check evidence is lost: the post keeps its blended score and is searched
             # again tomorrow.
             found, searched = None, False
@@ -148,7 +169,7 @@ class Pipeline:
                 "external_failure", dependency="fact_check_tools", kind=failure_kind(error)
             )
             self.metrics.event("degraded_check", kind="searched_false")
-        return Outcome(gate, gate_failed, machine, found, searched)
+        return Outcome(gate, machine, found, searched)
 
     def lookup(self, post: ReadPost) -> dict | None:
         """A recheck's search (UC-09) under its budget. A miss is counted, then raised again as
@@ -172,25 +193,31 @@ class Pipeline:
         details (NotImplementedError).
 
         One explanation at a time on an instance (B.12): a second caller gets ExplanationBusy at
-        once. `before_batch`, which the module calls before each batch, raises once T has passed,
-        and the wait itself is capped at T as a backstop. A failure, the time limit, or a result
-        that breaks the interface (another text's hash, another model version, more than 10 words
-        or 5 a side, a weight outside 0 to 1) is ExplanationFailed. Each failure is counted.
+        once. The explanation shares the one place of inference with the prediction (4.2.4):
+        `before_batch`, which the module calls before each batch, lets every waiting prediction go
+        first, then raises once T has passed; the wait itself is capped at T as a backstop. A
+        failure, the time limit, or a result that breaks the interface (another text's hash,
+        another model version, more than 10 words or 5 a side, a weight outside 0 to 1) is
+        ExplanationFailed. Each failure is counted.
         """
         if not self._explaining.acquire(blocking=False):
             self.metrics.event("explanation_failed", kind="busy")
             raise ExplanationBusy()
         limit = self.settings.public_timeout_s
-        deadline = time.monotonic() + limit
+        deadline = Deadline(limit)
 
         def before_batch() -> None:
-            if time.monotonic() > deadline:
+            # B.12: the place of the one inference is given up before each batch, every waiting
+            # prediction runs first, and only then is the time limit looked at.
+            self.inference.let_predictions_go()
+            if deadline.passed():
                 raise StepTimeout("explanation", limit)
 
         def work() -> WordExplanation:
             # The lock is held until the module returns, even after the wait gave up on it.
             try:
-                return self.machine.explain_words(text, before_batch)
+                with self.inference.explanation():
+                    return self.machine.explain_words(text, before_batch)
             finally:
                 self._explaining.release()
 
@@ -232,18 +259,18 @@ class Pipeline:
         ):
             raise ValueError("the explanation's words break B.11's limits")
 
-    def _gate(self, text: str) -> tuple[GateResult, bool]:
-        """The relevance gate under its budget; a miss counts as pass, and the result is marked
-        overridden.
+    def _gate(self, text: str, deadline: Deadline | None) -> GateResult:
+        """The relevance gate under its limit, 1.0 s (table 4.9). A miss is GateUnavailable, never
+        a pass: a pass would store a result no gate judged, marked overridden for every visitor,
+        though nobody chose "Check anyway".
         """
+        limit = _capped(self.settings.gate_timeout_s, deadline)
         try:
-            result = self.budgets.run(
-                "gate", lambda: self.gate.check(text), self.settings.gate_timeout_s
-            )
-            return result, False
+            return self.budgets.run("gate", lambda: self.gate.check(text), limit)
         except (StepTimeout, StepFailed) as error:
-            self.metrics.event("degraded_check", kind="gate_failed", cause=failure_kind(error))
-            return GateResult("pass", None), True
+            _missed(error, deadline)
+            self.metrics.event("check_failed", step="gate", kind=failure_kind(error))
+            raise GateUnavailable() from error
 
     def _machine(self, read: ReadPost, author: AuthorRecord | None) -> MachineResult:
         """Step 5b: the machine score.
@@ -254,7 +281,10 @@ class Pipeline:
         Reasons that cannot share M − 50 fail the check too, when the service turns them into
         whole points (B.9).
         """
-        machine = self.machine.score(read, author)
+        # Inside the worker thread, held until the module returns, also after the wait for it
+        # gave up (4.2.4: a timeout limits the wait, not the work).
+        with self.inference.prediction():
+            machine = self.machine.score(read, author)
         if machine.text_sha256 != text_hash(read.text):
             raise ValueError("the machine score's text_sha256 is not the post text's")
         factors = [item.factor for item in machine.items]

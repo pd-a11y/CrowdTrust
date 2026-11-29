@@ -174,9 +174,12 @@ SCHED = {"Authorization": "Bearer sched-ok"}
         ("reader", "error", None, 422, {"reason": "unavailable"}),
         ("reader", "http_5xx", None, 422, {"reason": "unavailable"}),
         ("reader", "private", None, 422, {"reason": "private"}),
+        ("reader", "private", "Text the page shows.", 422, {"reason": "private"}),
         ("reader", "hang", "Text the page shows.", 200, {"read_via": "page_text"}),
-        ("gate", "hang", None, 200, {"gate": ("pass", True)}),
-        ("gate", "error", None, 200, {"gate": ("pass", True)}),
+        ("reader", "http_429", "Text the page shows.", 200, {"read_via": "page_text"}),
+        # A gate that fails or runs over gives no result: never a pass (table 4.9).
+        ("gate", "hang", None, 503, {"code": "service_unavailable", "retry_after": 5}),
+        ("gate", "error", None, 503, {"code": "service_unavailable", "retry_after": 5}),
         ("fact_checks", "hang", None, 200, {"searched": False}),
         ("fact_checks", "http_429", None, 200, {"searched": False}),
         ("fact_checks", "error", None, 200, {"searched": False}),
@@ -220,22 +223,21 @@ def test_a_failing_dependency_degrades_as_table_4_9_says(
     if "read_via" in expect:
         assert result["post"]["read_via"] == expect["read_via"]
         assert result["machine"]["s"] is None
-    if "gate" in expect:
-        assert (result["gate"]["status"], result["gate"]["overridden"]) == expect["gate"]
-        assert result["score"] is not None
     if "searched" in expect:
         fc = result["fact_check"]
         assert fc["searched"] is False and fc["last_searched_at"] is None
         assert fc["next_recheck_at"] is not None and result["score"]["basis"] == "blended"
 
 
-def test_degraded_checks_are_counted_for_the_logs():
-    client, _ = make(fact_checks=FakeFactChecks("hang"), gate=FakeGate("error"))
+def test_degraded_and_failed_checks_are_counted_for_the_logs():
+    client, _ = make(fact_checks=FakeFactChecks("hang"))
     client.post("/checks", json={"url": BUSES})
     counts = client.app.state.service.metrics.snapshot()
     assert counts["degraded_check:searched_false"] == 1
-    assert counts["degraded_check:gate_failed"] == 1
     assert counts["external_failure:timeout"] == 1
+    client, _ = make(gate=FakeGate("error"))
+    client.post("/checks", json={"url": BUSES})
+    assert client.app.state.service.metrics.snapshot()["check_failed:error"] == 1
 
 
 def test_the_store_never_degrades_it_answers_503_and_retry_after_1():
@@ -263,7 +265,8 @@ def test_the_store_never_degrades_it_answers_503_and_retry_after_1():
 def test_anything_a_route_throws_is_503_never_500():
     client, _ = make()
     service = client.app.state.service
-    service.checks.typical_seconds = lambda: 1 / 0
+    # Nothing is written while a check runs (4.1.3), so the fault is put in a step of the run.
+    service.checks._author = lambda handle: 1 / 0
     response = client.post("/checks", json={"url": BUSES})
     assert response.status_code == 503
     assert schema_errors("Error", response.json()) == []
@@ -292,9 +295,9 @@ def test_twenty_concurrent_checks_of_one_post_run_the_pipeline_once():
                 and response.headers["Location"] == f"/checks/{body['check_id']}"
             )
             assert response.headers["Retry-After"] == "1"
-    polled = client.get(
-        responses[0].json()["check_id"] and f"/checks/{responses[0].json()['check_id']}"
-    )
+    # A result answered from the store has no check document to poll; the one that ran has.
+    ran = next(r for r in responses if not r.json().get("from_cache"))
+    polled = client.get(f"/checks/{ran.json()['check_id']}")
     assert polled.json()["status"] == "done"
     assert count_documents(client.app.state.service.store, "posts") == 1
 
@@ -315,14 +318,34 @@ class HeldMachine(FakeMachine):
         return super().score(post, author)
 
 
+class HeldFactChecks(FakeFactChecks):
+    """The first lookup waits until the test lets it go; later ones answer at once. A check held
+    here holds no place of inference (4.2.4), so another check can score meanwhile."""
+
+    def __init__(self):
+        super().__init__("ok")
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def lookup(self, post):
+        first = not self.entered.is_set()
+        self.entered.set()
+        if first:
+            self.release.wait(5)
+        return super().lookup(post)
+
+
 def test_a_check_whose_lease_expired_is_taken_over():
-    """The first check is held inside its prediction until the lease has run out and another
-    request has taken the check over, so no store's speed decides the order."""
-    machine = HeldMachine()
+    """The first check is held inside its fact-check lookup until the lease has run out and
+    another request has taken the check over, so no store's speed decides the order. (Held in its
+    prediction, it would keep the one place of inference, 4.2.4, and the second could not score.)"""
+    facts = HeldFactChecks()
+    machine = FakeMachine()
     lease = 0.5
     client, _ = make(
         Settings(firebase_project_id="test", external_timeout_s=3.0, check_lease_s=lease),
         machine=machine,
+        fact_checks=facts,
     )
     first = {}
 
@@ -331,15 +354,24 @@ def test_a_check_whose_lease_expired_is_taken_over():
 
     thread = threading.Thread(target=run_first)
     thread.start()
-    assert machine.entered.wait(5)
+    assert facts.entered.wait(5)
     assert client.post("/checks", json={"url": BUSES}).status_code == 202
     time.sleep(lease + 0.1)
     second = client.post("/checks", json={"url": BUSES})
-    machine.release.set()
+    store = client.app.state.service.store
+    post_id = second.json()["post_id"]
+    stored, history = store.get_post(post_id), store.entries_of(post_id)
+    facts.release.set()
     thread.join()
     assert second.status_code == 200 and first["response"].status_code == 200
     assert machine.calls == 2
     assert client.app.state.service.metrics.snapshot()["lease_taken_over:check"] == 1
+    # 4.2.2: the late close found the post pointing to the second check and wrote nothing; it
+    # answers with the stored result, and the history has one first_check entry.
+    late = first["response"].json()
+    assert late["from_cache"] is True and late["result"] == second.json()["result"]
+    assert store.get_post(post_id) == stored and store.entries_of(post_id) == history
+    assert [e.cause for e in history] == ["first_check"]
 
 
 def test_fifty_concurrent_votes_count_once_each_and_score_like_a_sequential_run():

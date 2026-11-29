@@ -11,7 +11,7 @@ from ..pipeline.pipeline import ExplanationBusy, ExplanationFailed
 from ..times import iso
 from .base import Deps, UseCase
 from .errors import ServiceError
-from .posts import Posts
+from .posts import Posts, holds_result
 
 
 class Explanations(UseCase):
@@ -66,7 +66,7 @@ class Explanations(UseCase):
 
         def save(tx: Transaction) -> dict:
             current = tx.get_post(post_id)
-            if current is None:
+            if not holds_result(current):
                 raise ServiceError("not_found", "No such post.")
             if current.word_explanation:
                 return current.word_explanation

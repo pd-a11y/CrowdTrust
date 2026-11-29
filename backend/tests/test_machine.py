@@ -20,6 +20,7 @@ from backend.pipeline.interfaces import (
 )
 from backend.pipeline.pipeline import Pipeline
 from backend.pipeline.stubs import StubMachine
+from backend.service.posts import holds_result
 from backend.service.scoring import half_up, machine_points
 from backend.settings import Settings
 
@@ -38,7 +39,7 @@ from .test_robustness import FOUND_FALSE, FakeFactChecks
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 BUSES_ID = "x:1845000000000000000"
 BUSES_TEXT = "From next month all city buses will be free on weekends."  # what ReadingStub reads
-UNREADABLE = "https://x.com/sample_city_news/status/999"  # private to ReadingStub
+UNREADABLE = "https://x.com/sample_city_news/status/998"  # X does not answer ReadingStub
 PASTED = ReadPost("text", "pasted", None, None, None, "Buses are free.")
 # Stored records: two posts rated true and one false; a removal whose tombstone kept its counts.
 STORED = StoredAuthor("sample_city_news", r=2, s=1, true_count=2, false_count=1)
@@ -264,13 +265,16 @@ def test_the_hash_of_the_text_scored_is_kept_with_the_post_and_never_returned():
     assert "text_sha256" not in client.get(f"/posts/{post_id}").text
 
 
-def test_a_score_of_another_text_fails_the_check_and_stores_nothing():
+def test_a_score_of_another_text_fails_the_check_and_stores_no_result():
     # Objective O3: the text the model scored is the post's.
     client = make(Scorer(sha256=text_hash("Another text.")))
     response = client.post("/checks", json={"url": BUSES})
     assert response.status_code == 503 and response.json()["code"] == "service_unavailable"
     service = client.app.state.service
-    assert service.store.get_post(BUSES_ID) is None
+    # 4.2.2: only the registration is left, which holds no result.
+    assert not holds_result(service.store.get_post(BUSES_ID))
+    assert service.store.entries_of(BUSES_ID) == []
+    assert client.get(f"/posts/{BUSES_ID}").status_code == 404
     assert service.metrics.snapshot()["check_failed:error"] == 1
 
 
@@ -288,12 +292,13 @@ def test_reasons_that_cannot_add_up_fail_the_check():
     ],
     ids=["website", "repeated", "crowd"],
 )
-def test_reasons_the_contract_cannot_carry_fail_the_check_and_store_nothing(items):
+def test_reasons_the_contract_cannot_carry_fail_the_check_and_store_no_result(items):
     # Each set adds up to 54 - 50, so only its factors fail it.
     client = make(Scorer(m=54, items=items))
     response = client.post("/checks", json={"url": BUSES})
     assert response.status_code == 503 and response.json()["code"] == "service_unavailable"
-    assert client.app.state.service.store.get_post(BUSES_ID) is None
+    assert not holds_result(client.app.state.service.store.get_post(BUSES_ID))
+    assert client.app.state.service.store.entries_of(BUSES_ID) == []
 
 
 def test_a_scored_post_always_has_its_reasons():

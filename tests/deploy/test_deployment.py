@@ -68,6 +68,62 @@ def test_the_runtime_keys_are_the_ones_the_service_reads():
         assert f'"{key}"' in settings, key
 
 
+# The calls through which backend/settings.py reads an environment variable, with its name.
+READS = re.compile(r'(?:_int|_float|_text|_flag|_list|os\.environ\.get)\(\s*"([A-Z0-9_]+)"')
+
+
+def variables_read(settings_text: str) -> set[str]:
+    """The environment variables a copy of backend/settings.py reads."""
+    return set(READS.findall(settings_text))
+
+
+def keys_missing_from(example_text: str) -> list[str]:
+    """The runtime keys of infra/config.py that a copy of .env.example does not carry."""
+    lines = {line.split("=", 1)[0].strip() for line in example_text.splitlines() if "=" in line}
+    return [key for key in config.RUNTIME if key not in lines]
+
+
+def variables_no_list_knows(settings_text: str) -> list[str]:
+    """The variables Settings reads that are neither a runtime key, nor forbidden in prod.env (a
+    secret, or a value the build or the deployment sets), nor a name the deployment derives for
+    the revision (runtime_env), so a setting added later cannot be left out of the lists (4.1.9)."""
+    derived = set(config.runtime_env(NAMED, "internal")) - set(config.RUNTIME)
+    known = set(config.RUNTIME) | config.FORBIDDEN | derived
+    return sorted(variables_read(settings_text) - known)
+
+
+def test_env_example_carries_every_runtime_key():
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert keys_missing_from(example) == []
+    # A copy without one key is caught.
+    broken = example.replace("PUBLIC_TIMEOUT_S=", "")
+    assert keys_missing_from(broken) == ["PUBLIC_TIMEOUT_S"]
+
+
+def test_every_variable_the_settings_read_is_a_known_key():
+    settings = (ROOT / "backend" / "settings.py").read_text(encoding="utf-8")
+    # The pattern finds the reads at all: the settings of C.4 added last are among them.
+    assert {"PUBLIC_TIMEOUT_S", "STAGE_READING_S", "FIRESTORE_DATABASE"} <= variables_read(settings)
+    assert variables_no_list_knows(settings) == []
+    # A copy that reads a variable no list knows is caught.
+    broken = settings + '\nEXTRA = _int("SOMETHING_NEW", 1)\n'
+    assert variables_no_list_knows(broken) == ["SOMETHING_NEW"]
+
+
+def test_the_settings_of_c4_reach_the_revision():
+    """C.4: T, the progress's step times and the database id are in prod.env with the design's
+    values, and both services' revisions are given them."""
+    assert PROD["PUBLIC_TIMEOUT_S"] == "15"
+    stages = ("STAGE_READING_S", "STAGE_CHECKING_CLAIM_S", "STAGE_FINDING_FACT_CHECKS_S")
+    assert tuple(PROD[key] for key in stages) == ("0.74", "0.3", "0.4")
+    assert PROD["FIRESTORE_DATABASE"] == "(default)"
+    for role in config.ROLES:
+        env = config.runtime_env(NAMED, role)
+        assert env["PUBLIC_TIMEOUT_S"] == "15"
+        assert env["FIRESTORE_DATABASE"] == "(default)"
+        assert all(key in env for key in stages)
+
+
 def test_the_derived_names_follow_the_project():
     names = config.names(NAMED)
     assert names["RUN_SERVICE_ACCOUNT"] == "crowdtrust-api@crowdtrust-test.iam.gserviceaccount.com"

@@ -224,4 +224,4 @@ def test_the_deployment_builds_the_store_with_the_settings_limit(monkeypatch):
 
     monkeypatch.setattr(module, "FirestoreStore", Recording)
     default_store(Settings(store="firestore", google_cloud_project="demo"))
-    assert made == {"project": "demo", "timeout_s": 5.0}
+    assert made == {"project": "demo", "database": "(default)", "timeout_s": 5.0}

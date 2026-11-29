@@ -299,11 +299,14 @@ class FirestoreStore:
         project: str | None = None,
         prefix: str = "",
         timeout_s: float | None = None,
+        database: str | None = None,
     ):
         from google.cloud import firestore
 
         self._firestore = firestore
-        self.db = client or firestore.Client(project=project or None)
+        # `database` is the database's id (Settings.firestore_database, C.4); None is the
+        # project's default database.
+        self.db = client or firestore.Client(project=project or None, database=database)
         self.prefix = prefix
         self.timeout_s = timeout_s
         self._plain = _Access(self, None)
@@ -590,3 +593,28 @@ class FirestoreStore:
             return refused
 
         return self.transaction(count)
+
+    def delete_expired_rate_limits(self, before, limit):
+        """A range on the one field `expires_at`, ordered by it: its single-field index serves
+        it, so no composite index. 4.1.4 keeps the request path to equality conditions; this is
+        the recheck job's review (UC-15), off that path. Then one delete per record found, on
+        the condition that the record was not written since the query read it."""
+        query = (
+            self._col("rate_limits")
+            .where(filter=self._field("expires_at", "<", before))
+            .order_by("expires_at")
+            .limit(limit)
+        )
+        return sum(self._guard(self._delete_unchanged, found) for found in self._stream(query))
+
+    def _delete_unchanged(self, found) -> int:
+        """Deletes the document `found` was read from unless it was written since (a counter in
+        use again), or is gone already: 1 when it deleted it, 0 when it did not."""
+        from google.api_core import exceptions as gexc
+
+        unchanged = self.db.write_option(last_update_time=found.update_time)
+        try:
+            found.reference.delete(option=unchanged, **self._bound())
+        except (gexc.FailedPrecondition, gexc.NotFound):
+            return 0
+        return 1

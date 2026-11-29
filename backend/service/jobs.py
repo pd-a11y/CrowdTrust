@@ -18,6 +18,9 @@ from .settlement import Settlement, fact_check_snapshot, postponed_snapshot
 
 # UC-09: a recheck run stops after this many failures in a row and leaves the rest to the next run.
 RECHECK_FAILURES_IN_A_ROW = 5
+# UC-15, table 4.4: the recheck deletes a rate-limit record whose expiry is more than this many
+# days past, which the TTL should have removed within a day (NFR-PR-2's limit is 30 days).
+EXPIRED_RECORD_DAYS = 31
 # The registration each job runs under: the two chain jobs share one (4.2.2), so only
 # one transaction is ever signed at a time.
 LEASE_OF = {"recheck": "recheck", "chain_batch": CHAIN_JOB, "chain_daily": CHAIN_JOB}
@@ -110,7 +113,22 @@ class Jobs(UseCase):
                 failed, in_a_row = failed + 1, in_a_row + 1
         left = max(0, len(due) - processed - failed)
         reached_all = not stopped and len(due) < self.settings.recheck_batch
-        return processed, failed + left, {"due_left": 0 if reached_all else self._due_left()}
+        due_left = 0 if reached_all else self._due_left()
+        self._review_rate_limits()
+        return processed, failed + left, {"due_left": due_left}
+
+    def _review_rate_limits(self) -> None:
+        """UC-15, table 4.4: after its posts, a recheck run deletes the rate-limit records the TTL
+        missed, those whose expiry is more than EXPIRED_RECORD_DAYS past, `recheck_batch` of
+        them at most, so NFR-PR-2 does not rest on the TTL's timing. The design names the IP
+        records; a record counted per account expires the same way and holds an account id in
+        its key, so the review deletes every expired record and does not tell them apart. The
+        event carries only the count, and the store hands no key out: a deletion here means
+        the TTL is not doing its work."""
+        before = self.now() - timedelta(days=EXPIRED_RECORD_DAYS)
+        deleted = self.store.delete_expired_rate_limits(before, self.settings.recheck_batch)
+        if deleted:
+            self.metrics.event("expired_rate_limits_deleted", count=deleted)
 
     def _due_left(self) -> int:
         """Table 4.10's recheck backlog: the posts still due when the run ended, read as one page

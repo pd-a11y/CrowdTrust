@@ -10,6 +10,7 @@ import { apiFeedback } from '@shared/feedback';
 import { isXPost } from '@shared/model/input';
 import { Panel, type CheckInput } from '@shared/panel/controller';
 import { PENDING_KEY, type Message, type PagePost, type PendingCheck } from '../shared/messages';
+import { chromeRecognitionFailures } from '../shared/recognition-failures';
 import { clearDeviceData } from './device-data';
 import { chromeLastSeen } from './last-seen';
 
@@ -20,7 +21,14 @@ const auth: AuthPort =
   import.meta.env.VITE_AUTH_MODE === 'fake'
     ? (await import('@shared/auth/fake')).fakeAuth({ google: testGoogle ?? 'ok' })
     : (await import('../auth/firebase')).extensionAuth();
-const api = createApi({ baseUrl: config.apiBaseUrl, token: () => auth.token() });
+// The manifest's version changes exactly when a new version goes to the store (system design 4.1.3). The next request
+// reports the posts Check with CrowdTrust failed to recognise (table 4.10, appendix B.13).
+const api = createApi({
+  baseUrl: config.apiBaseUrl,
+  token: () => auth.token(),
+  clientVersion: `extension-${chrome.runtime.getManifest().version}`,
+  recognitionFailures: chromeRecognitionFailures(),
+});
 const web = (path: string) => new URL(path, config.webBaseUrl).href;
 
 /**

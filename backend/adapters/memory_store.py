@@ -13,6 +13,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import TypeVar
 
+from ..times import stamp
 from .store import (
     AuthorRecord,
     CacheEntry,
@@ -382,3 +383,17 @@ class MemoryStore:
             if counted is not None:
                 self.rate_limits[key] = asdict(counted)
             return refused
+
+    def delete_expired_rate_limits(self, before: datetime, limit: int) -> int:
+        """Found and deleted under one lock, so no record can be counted again in between;
+        the stamps compare as strings (times.stamp)."""
+        cutoff = stamp(before)
+        with self._lock:
+            expired = sorted(
+                (data["expires_at"], key)
+                for key, data in self.rate_limits.items()
+                if data["expires_at"] < cutoff
+            )[:limit]
+            for _, key in expired:
+                del self.rate_limits[key]
+        return len(expired)

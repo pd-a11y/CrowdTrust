@@ -23,7 +23,9 @@ export const auth: AuthPort =
     ? (await import('@shared/auth/fake')).fakeAuth({ storage: sessionStorage })
     : (await import('./auth/firebase')).webAuth();
 
-export const api = createApi({ baseUrl: config.apiBaseUrl, token: () => auth.token() });
+// The website's version is the commit it was built from (system design 4.1.3). It has no recognition, only the paste box,
+// so it reports no recognition failures.
+export const api = createApi({ baseUrl: config.apiBaseUrl, token: () => auth.token(), clientVersion: `web-${config.buildCommit}` });
 
 /** Was this explanation helpful? and Report a problem go to the API; the reader's own answer stays in this browser (shared/src/feedback.ts). */
 export const feedback = apiFeedback(api, webStorage(localStorage));

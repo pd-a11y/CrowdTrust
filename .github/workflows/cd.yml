@@ -30,8 +30,8 @@ jobs:
     outputs:
       configured: ${{ steps.read.outputs.configured }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Every key known, no secret, a project named
@@ -51,8 +51,8 @@ jobs:
     if: needs.config.outputs.configured == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: The configuration and the names derived from it
@@ -84,7 +84,7 @@ jobs:
           echo "image: $image"
           ACCESS_TOKEN=$(gcloud auth print-access-token) \
             python .github/scripts/image_scan.py --project "$GCP_PROJECT_ID" --image "$image" --wait 900
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Step 4, the database's rules, indexes and TTL policy, from the files in the repository
@@ -228,8 +228,8 @@ jobs:
     if: needs.config.outputs.configured == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: The configuration
@@ -258,8 +258,8 @@ jobs:
     if: needs.config.outputs.configured == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: The configuration
@@ -272,7 +272,7 @@ jobs:
           cd extension && npm ci && npm run build
           (cd dist && zip -qr "../../crowdtrust-extension-${GITHUB_SHA::7}.zip" .)
       - name: The package, for a person to upload to the Chrome Web Store
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: crowdtrust-extension-${{ github.sha }}
           path: crowdtrust-extension-*.zip

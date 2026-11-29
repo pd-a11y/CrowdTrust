@@ -732,3 +732,9 @@ class Store(Transaction, Protocol):
     def hit(
         self, key: str, per_minute: int, per_day: int | None, now: datetime
     ) -> Refused | None: ...
+    def delete_expired_rate_limits(self, before: datetime, limit: int) -> int:
+        """Deletes the rate-limit records whose `expires_at` is earlier than `before`, the
+        oldest first, at most `limit`, and returns how many (UC-15: the recheck's review of
+        what the TTL missed). A record that was counted again since it was found is in use
+        and stays. The keys hold an address or an account: none leaves the store."""
+        ...

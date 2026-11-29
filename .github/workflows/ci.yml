@@ -20,7 +20,7 @@ jobs:
     env:
       GITLEAKS_VERSION: "8.30.1"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Install gitleaks
@@ -34,8 +34,8 @@ jobs:
     name: hygiene
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Key files, secrets, model weights and the 5 MB limit
@@ -51,15 +51,15 @@ jobs:
     env:
       PIP_AUDIT_VERSION: "2.10.1"
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: The backend's Python packages (pip-audit fails on any known vulnerability)
         run: |
           python -m pip install "pip-audit==${PIP_AUDIT_VERSION}"
           pip-audit -r backend/requirements.txt
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Each front-end package, from its lock file (fails on a high or critical one)
@@ -77,8 +77,8 @@ jobs:
     name: python
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -93,7 +93,7 @@ jobs:
         run: ruff format --check .
       - name: Fast tests (tests marked slow need TensorFlow, network or large data)
         run: pytest -m "not slow"
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - uses: actions/setup-java@v6
@@ -115,8 +115,8 @@ jobs:
     name: node
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Lint, test and build each front-end package
@@ -149,7 +149,7 @@ jobs:
           done
       - name: Upload screenshots and axe results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: front-end-reports
           path: |
@@ -163,8 +163,8 @@ jobs:
     name: node (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Lint, test and build on Windows (paths, line endings)
@@ -193,7 +193,7 @@ jobs:
     name: image
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Build the backend's image as CD does (system design 4.1.9), without model weights
         run: docker build --build-arg "GIT_SHA=$GITHUB_SHA" -t crowdtrust-api .
       - name: Start it in memory mode, as the public service, and run the smoke test against it
@@ -216,7 +216,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: The configuration; nothing to do while GCP_PROJECT_ID is empty
         id: config
         run: |
@@ -226,7 +226,7 @@ jobs:
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         if: steps.config.outputs.configured == 'true'
         with:
           node-version: "22"

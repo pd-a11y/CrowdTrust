@@ -1,13 +1,13 @@
-import { createApi } from './client';
+import { createApi, type RecognitionFailures } from './client';
 import type { Check } from './types';
 
-type Call = { url: string; method: string; auth: string | null; body: unknown };
+type Call = { url: string; method: string; auth: string | null; body: unknown; headers: Record<string, string> };
 
 function fakeFetch(responses: (Response | Error)[]) {
   const calls: Call[] = [];
   const f: typeof fetch = async (input, init) => {
     const headers = (init?.headers ?? {}) as Record<string, string>;
-    calls.push({ url: String(input), method: init?.method ?? 'GET', auth: headers.Authorization ?? null, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    calls.push({ url: String(input), method: init?.method ?? 'GET', auth: headers.Authorization ?? null, body: init?.body ? JSON.parse(String(init.body)) : undefined, headers });
     const next = responses.shift();
     if (!next) throw new Error('no response');
     if (next instanceof Error) throw next;
@@ -130,4 +130,117 @@ test('votes and account calls need a token; history never sends one (FR-VT-1, FR
     ['POST', 'https://api.test/posts/x%3A1/vote', 'Bearer tok'],
     ['DELETE', 'https://api.test/me', 'Bearer tok'],
   ]);
+});
+
+test('with a version, every request names it in X-Client-Version (system design 4.1.3)', async () => {
+  const { f, calls } = fakeFetch([json(202, running), json(200, doneCheck), json(200, { post_id: 'x:1', entries: [] })]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, pollMs: 1, clientVersion: 'extension-0.1.0' });
+  await api.check({ text: 'x' });
+  await api.getHistory('x:1');
+  expect(calls.map((c) => c.headers['X-Client-Version'])).toEqual(['extension-0.1.0', 'extension-0.1.0', 'extension-0.1.0']);
+});
+
+test('without a version, no request has X-Client-Version', async () => {
+  const { f, calls } = fakeFetch([json(200, { post_id: 'x:1', entries: [] })]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f });
+  await api.getHistory('x:1');
+  expect(calls[0]?.headers).not.toHaveProperty('X-Client-Version');
+});
+
+/** Recognition failures kept as the extension keeps them: a count, read before a request and taken away after its answer. */
+function failuresSource(start: number): RecognitionFailures & { count: number } {
+  const source = {
+    count: start,
+    waiting: async () => source.count,
+    reported: async (n: number) => void (source.count = Math.max(0, source.count - n)),
+  };
+  return source;
+}
+
+const history = () => json(200, { post_id: 'x:1', entries: [] });
+const reportedIn = (calls: Call[]) => calls.map((c) => c.headers['X-Client-Recognition-Failures'] ?? null);
+
+test('waiting failures go with the next request, and its answer takes them away (table 4.10)', async () => {
+  const { f, calls } = fakeFetch([history(), history()]);
+  const failures = failuresSource(3);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, recognitionFailures: failures });
+  await api.getHistory('x:1');
+  expect(failures.count).toBe(0);
+  await api.getHistory('x:1');
+  expect(reportedIn(calls)).toEqual(['3', null]);
+});
+
+test.each([404, 503])('an answer that is an error (%i) still takes them away: the server logged them', async (status) => {
+  const { f, calls } = fakeFetch([json(status, { code: status === 404 ? 'not_found' : 'service_unavailable', message: 'm' })]);
+  const failures = failuresSource(2);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, recognitionFailures: failures });
+  await expect(api.getHistory('x:1')).rejects.toMatchObject({ status });
+  expect(reportedIn(calls)).toEqual(['2']);
+  expect(failures.count).toBe(0);
+});
+
+test('a request that gets no answer takes nothing away, and the next request reports them again', async () => {
+  const { f, calls } = fakeFetch([new TypeError('Failed to fetch'), history()]);
+  const failures = failuresSource(2);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, recognitionFailures: failures });
+  await expect(api.getHistory('x:1')).rejects.toMatchObject({ code: 'network' });
+  expect(failures.count).toBe(2);
+  await api.getHistory('x:1');
+  expect(reportedIn(calls)).toEqual(['2', '2']);
+  expect(failures.count).toBe(0);
+});
+
+test('a request reports at most 99; the rest waits for the requests after it', async () => {
+  const { f, calls } = fakeFetch([history(), history(), history(), history()]);
+  const failures = failuresSource(250);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, recognitionFailures: failures });
+  for (let i = 0; i < 4; i++) await api.getHistory('x:1');
+  expect(reportedIn(calls)).toEqual(['99', '99', '52', null]);
+});
+
+test('of two requests sent together, only one reports the failures', async () => {
+  const { f, calls } = fakeFetch([history(), history()]);
+  const failures = failuresSource(4);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, recognitionFailures: failures });
+  await Promise.all([api.getHistory('x:1'), api.getHistory('x:1')]);
+  expect(reportedIn(calls).filter((n) => n !== null)).toEqual(['4']);
+  expect(failures.count).toBe(0);
+});
+
+test('a request refused here for want of a sign-in holds no report back: the next request still carries it', async () => {
+  const { f, calls } = fakeFetch([history()]);
+  const failures = failuresSource(2);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, recognitionFailures: failures });
+  await expect(api.getMe()).rejects.toMatchObject({ status: 401 });
+  expect(failures.count).toBe(2);
+  await api.getHistory('x:1');
+  expect(reportedIn(calls)).toEqual(['2']);
+});
+
+test('a source that fails when asked leaves the request as it would be without it', async () => {
+  const { f, calls } = fakeFetch([history()]);
+  const reported = vi.fn(async () => {});
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, recognitionFailures: { waiting: async () => Promise.reject(new Error('storage')), reported } });
+  await expect(api.getHistory('x:1')).resolves.toEqual({ post_id: 'x:1', entries: [] });
+  expect(reportedIn(calls)).toEqual([null]);
+  expect(reported).not.toHaveBeenCalled();
+});
+
+test('a source that fails when told leaves the answer as it is, and the failures go again with the next request', async () => {
+  const { f, calls } = fakeFetch([history(), json(404, { code: 'not_found', message: 'm' })]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, recognitionFailures: { waiting: async () => 1, reported: async () => Promise.reject(new Error('storage')) } });
+  await expect(api.getHistory('x:1')).resolves.toEqual({ post_id: 'x:1', entries: [] });
+  await expect(api.getHistory('x:1')).rejects.toMatchObject({ status: 404, code: 'not_found' });
+  expect(reportedIn(calls)).toEqual(['1', '1']);
+});
+
+test.each([
+  ['no failures waiting', failuresSource(0)],
+  ['a count that is not a whole number', { waiting: async () => 1.5, reported: async () => {} }],
+  ['no source', undefined],
+])('with %s, there is no header', async (_, recognitionFailures) => {
+  const { f, calls } = fakeFetch([history()]);
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, recognitionFailures });
+  await api.getHistory('x:1');
+  expect(calls[0]?.headers).not.toHaveProperty('X-Client-Recognition-Failures');
 });

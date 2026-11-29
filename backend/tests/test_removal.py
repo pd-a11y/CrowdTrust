@@ -517,7 +517,7 @@ def test_the_administrators_service_has_no_chain_and_no_hmac_key(monkeypatch):
 
     monkeypatch.setattr(module, "FirestoreStore", Recording)
     service = admin_service(Settings(store="firestore", google_cloud_project="demo"))
-    assert made == {"project": "demo", "timeout_s": 5.0}
+    assert made == {"project": "demo", "database": "(default)", "timeout_s": 5.0}
     assert isinstance(service.recorder.chain, NoChain) and service.recorder.hmac_key == ""
 
 

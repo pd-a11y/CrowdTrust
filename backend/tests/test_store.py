@@ -648,6 +648,51 @@ def test_hit_without_a_daily_limit_counts_by_the_minute_only(store):
     assert get_document(store, "rate_limits", "feedback__alice")["day_count"] == 8
 
 
+def rate_limit_keys(store, keys):
+    """Which of `keys` have a record."""
+    return [key for key in keys if get_document(store, "rate_limits", key) is not None]
+
+
+def test_the_expired_rate_limits_are_deleted_oldest_first_up_to_the_limit(store):
+    """UC-15: the records whose expiry, the end of the Malaysian day they counted, is earlier than
+    the moment asked are deleted, oldest first, the limit capping them, whatever their key."""
+    keys = ["checks__a", "votes__b", "reports__c", "checks__d"]
+    for days_ago, key in zip((3, 1, 2, 0), keys, strict=True):
+        assert store.hit(key, 10, None, NOON - timedelta(days=days_ago)) is None
+    # NOON's day ends at 16:00 UTC: before it, every record but checks__d has expired.
+    midnight = datetime(2026, 11, 7, 16, 0, tzinfo=UTC)
+    assert store.delete_expired_rate_limits(midnight, 2) == 2
+    assert rate_limit_keys(store, keys) == ["votes__b", "checks__d"]
+    assert store.delete_expired_rate_limits(midnight, 10) == 1
+    # The moment itself is not earlier than checks__d's expiry, so it stays; a moment later goes.
+    assert rate_limit_keys(store, keys) == ["checks__d"]
+    assert store.delete_expired_rate_limits(midnight + timedelta(microseconds=1), 10) == 1
+    assert store.delete_expired_rate_limits(midnight + timedelta(days=1), 10) == 0
+    assert rate_limit_keys(store, keys) == []
+
+
+def test_an_expired_record_counted_again_before_its_deletion_stays(store, monkeypatch):
+    """Between the review's query and its delete, the same address sends a request and its record
+    is written again: a counter in use is not deleted. Only Firestore has that moment; the memory
+    store finds and deletes under one lock."""
+    if isinstance(store, MemoryStore):
+        pytest.skip("the memory store finds and deletes under one lock")
+    for key in ("checks__a", "checks__b"):
+        assert store.hit(key, 10, None, NOON - timedelta(days=40)) is None
+    stream = store._stream
+
+    def counted_again_after_the_query(query):
+        found = stream(query)
+        assert store.hit("checks__a", 10, None, NOON) is None
+        return found
+
+    monkeypatch.setattr(store, "_stream", counted_again_after_the_query)
+    assert store.delete_expired_rate_limits(NOON - timedelta(days=31), 10) == 1
+    monkeypatch.setattr(store, "_stream", stream)
+    assert rate_limit_keys(store, ["checks__a", "checks__b"]) == ["checks__a"]
+    assert get_document(store, "rate_limits", "checks__a")["day_count"] == 1
+
+
 def test_the_fact_check_cache_is_read_and_written_by_the_claims_hash(store):
     """Figure 4.3, FR-FC-4: factcheck_cache/{claim_hash}, with a TTL on expires_at."""
     entry = CacheEntry(

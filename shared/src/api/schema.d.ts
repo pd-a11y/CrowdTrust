@@ -733,7 +733,11 @@ export interface components {
              */
             user_vote: "real" | "fake" | null;
             can_vote: boolean;
-            /** @enum {string|null} */
+            /**
+             * @description Why `can_vote` is false. `verdict_published`: the post takes no votes, because a verdict was
+             *     published, or until the Malaysian day after a correction.
+             * @enum {string|null}
+             */
             cannot_vote_reason: "signed_out" | "email_not_verified" | "rate_limited" | "already_voted" | "verdict_published" | null;
         };
         History: {
@@ -764,8 +768,10 @@ export interface components {
             after: components["schemas"]["Score100"];
             /**
              * @description `first_check`, `fact_check` (a verdict that applies), `votes`, or `correction`: a wrongly matched
-             *     fact-check corrected (system design B.8). This version of the server does not write `correction`
-             *     yet.
+             *     fact-check corrected (system design B.8, 4.2.5). A correction entry is written by an administrator
+             *     after checking a report: the score goes back to the blended index (`after`), the fact-check no
+             *     longer applies to the post, and voting reopens on the next Malaysian day. On the chain it is
+             *     cause 4.
              * @enum {string}
              */
             cause: "first_check" | "fact_check" | "votes" | "correction";
@@ -1247,7 +1253,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
-            /** @description The user already voted on this post (`already_voted`), or voting has closed because a verdict was published (`voting_closed`). */
+            /** @description The user already voted on this post (`already_voted`), or voting has closed because a verdict was published, or until the Malaysian day after a correction (`voting_closed`). */
             409: {
                 headers: {
                     [name: string]: unknown;

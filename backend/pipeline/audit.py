@@ -17,8 +17,8 @@ from datetime import datetime
 VERSION = 1
 # The prev_hash of a post's first entry.
 ZERO = "0" * 64
-# How the chain encodes the cause.
-CAUSES = {"first_check": 1, "votes": 2, "fact_check": 3}
+# How the chain encodes the cause (table 4.7): a correction (4.2.5) is 4.
+CAUSES = {"first_check": 1, "votes": 2, "fact_check": 3, "correction": 4}
 # MTH of the empty log: SHA-256 of nothing.
 EMPTY_ROOT = hashlib.sha256(b"").digest()
 

@@ -123,7 +123,9 @@ class Jobs(UseCase):
         stored = record.fact_check
         if result.searched:
             until = stored["recheck_until"]
-            record.fact_check = fact_check_snapshot(result, until, self.now())
+            record.fact_check = fact_check_snapshot(
+                result, until, self.now(), record.excluded_claims
+            )
         else:
             record.fact_check = postponed_snapshot(stored, self.now())
         seq = record.history_seq

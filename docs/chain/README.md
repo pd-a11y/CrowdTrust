@@ -8,7 +8,7 @@ What goes on the chain, how the contract is deployed, and how anyone checks the 
 
 | | |
 |---|---|
-| `ScoreRecorded(bytes32 indexed postKey, uint8 trustIndex, uint8 machineScore, uint32 realVotes, uint32 fakeVotes, uint8 cause, uint64 at, bytes32 entryHash)` | One per closed history entry (FR-HS-6): the eight fields of table 4.7, nothing about accounts (NFR-PR-6). `recordBatch(Record[])` emits one per record; CrowdTrust sends 100 a transaction. `cause` is 1 first_check, 2 votes, 3 fact_check; `at` is Unix seconds. |
+| `ScoreRecorded(bytes32 indexed postKey, uint8 trustIndex, uint8 machineScore, uint32 realVotes, uint32 fakeVotes, uint8 cause, uint64 at, bytes32 entryHash)` | One per closed history entry (FR-HS-6): the eight fields of table 4.7, nothing about accounts (NFR-PR-6). `recordBatch(Record[])` emits one per record; CrowdTrust sends 100 a transaction. `cause` is 1 first_check, 2 votes, 3 fact_check, 4 correction (4.2.5: a fact-check matched to the wrong post, undone by an administrator); the contract takes any `uint8`, so the fourth value needed no new deployment; `at` is Unix seconds. |
 | `DayRecorded(uint32 indexed day, uint32 entryCount, bytes32 merkleRoot)` | One per day (FR-HS-7): `recordDay(day, entryCount, merkleRoot)`, `day` as YYYYMMDD in Asia/Kuala_Lumpur, the root over every entry closed up to the end of that day. A day the daily job missed is recorded by its next run, before the later days, so the events follow the dates. |
 | `recorder` | The service's signing address, set at deployment and immutable; both functions `require(msg.sender == recorder)`. Rotating the key means a new contract; the old one's events stay readable, and a check names the contract it reads. |
 

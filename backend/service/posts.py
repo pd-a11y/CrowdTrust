@@ -31,6 +31,14 @@ def holds_result(record: PostRecord | None) -> bool:
     return record is not None and record.gate is not None
 
 
+def voting_held(record: PostRecord, today: str) -> bool:
+    """Whether a correction holds the post's voting closed on the Malaysian day `today` (4.2.5,
+    I5): its transaction closed that day's votes entry, so a vote the same day would open a
+    second votes entry for the day. From `voting_reopens_on` on, the post is as any open post,
+    with nothing to write: the day alone decides."""
+    return record.voting_reopens_on is not None and today < record.voting_reopens_on
+
+
 def as_returned(name: str, part: dict | None) -> dict | None:
     """An object of a post's document as the API returns it: without the fields only the store
     keeps (STORE_ONLY), such as the fact-check's claim_hash."""
@@ -56,8 +64,9 @@ class Posts(UseCase):
         crowd = record.crowd
         closed = record.score["basis"] == "fact_check"
         shown = own is not None or closed
+        held = voting_held(record, day_of(self.now()))
         result["reasons"] = Scoring.reasons(record.items, crowd, shown)
-        result["crowd"] = Scoring.crowd_view(crowd, closed, own, identity)
+        result["crowd"] = Scoring.crowd_view(crowd, closed, own, identity, held)
         return result
 
     def own_vote(self, record: PostRecord, identity: Identity | None) -> VoteRecord | None:
@@ -127,7 +136,10 @@ class Posts(UseCase):
         }
 
     def needs_votes(self, limit: int) -> dict:
-        """FR-OP-2: uncertain posts with few votes, fewest first, no published verdict."""
+        """FR-OP-2: uncertain posts with few votes, fewest first, no published verdict. A post
+        whose voting a correction holds until the next Malaysian day (4.2.5) is left out for that
+        day: it takes no votes yet."""
+        today = day_of(self.now())
         return {
             "posts": [
                 {
@@ -138,6 +150,7 @@ class Posts(UseCase):
                     "band": r.score["band"],
                 }
                 for r in self.store.posts_needing_votes(limit)
+                if not voting_held(r, today)
             ]
         }
 
@@ -217,6 +230,10 @@ class Posts(UseCase):
             "params_version": self.settings.params_version,
         }
         record.crowd = Scoring.crowd(mix, m, blended, record.real_votes, record.fake_votes)
+        # A verdict closes voting. The one day a correction holds it closed (4.2.5) is not
+        # stored here: `voting_held` decides it from the day when a vote arrives, an account is
+        # deleted, a result is shown or the needs-votes list is read, so nothing has to open the
+        # post again the next day.
         record.voting_open = not applies
         # 4.1.3: pasted text, and a page text checked as one, may hold a third party's personal
         # data, so only a post read from X is ever listed as needing votes.
@@ -245,16 +262,17 @@ class Posts(UseCase):
             last.real_votes, last.fake_votes = record.real_votes, record.fake_votes
             tx.put_entry(last)
             return
-        if before == trust and cause != "first_check":
+        # A first score and a correction always add their entry; a correction's history has one
+        # more entry even when the index does not move (4.2.5).
+        if before == trust and cause not in ("first_check", "correction"):
             if is_open and applies:
                 # A verdict that applies closes the open votes entry in its own transaction even
                 # when the index stays where it was (4.1.4, 4.1.8: voting closes with it); no
                 # entry is added. A recheck that found no verdict leaves the entry open: the
                 # day's later votes still land on it.
-                key = self.recorder.post_key(record.post["post_id"], record.k_post)
-                tx.put_entry(self.recorder.close(last, key))
+                tx.put_entry(self.recorder.close(last, self.pseudonym(record, last)))
             return
-        key = self.recorder.post_key(record.post["post_id"], record.k_post)
+        key = self.pseudonym(record, last)
         if is_open:
             # Superseded: the open votes entry closes now, with its hash, and never changes again.
             tx.put_entry(self.recorder.close(last, key))
@@ -280,3 +298,11 @@ class Posts(UseCase):
             # First scores and verdicts close as they are written (4.1.4); votes close at day's end.
             self.recorder.close(entry, key)
         tx.append_history(entry)
+
+    def pseudonym(self, record: PostRecord, last: HistoryEntry | None) -> str:
+        """The post's pseudonym (4.1.8): the one its tail entry carries, which is the same value,
+        or computed under the HMAC key for a post's first entry. So a correction, which an
+        administrator runs without the HMAC key (4.2.5), still continues the chain."""
+        if last is not None and last.post_key:
+            return last.post_key
+        return self.recorder.post_key(record.post["post_id"], record.k_post)

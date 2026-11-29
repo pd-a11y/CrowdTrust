@@ -1,6 +1,6 @@
 # Runbook
 
-System design 4.2.5: the five things to know when the service is running. The deployment itself is `docs/setup/deployment.md`; the end of the project `docs/decommissioning.md`.
+System design 4.2.5: the six things to know when the service is running. The deployment itself is `docs/setup/deployment.md`; the end of the project `docs/decommissioning.md`.
 
 ## 1. On call
 
@@ -46,3 +46,34 @@ Which service reads which key (4.1.7): `crowdtrust-api` reads `audit-hmac-key` a
 ## 5. Incidents
 
 Each alert handled leaves a file in `docs/incidents/` (`YYYY-MM-DD-<slug>.md`): the timeline, the cause, what was done, what changes. These are the evaluation chapter's material.
+
+## 6. Correcting a wrongly matched fact-check
+
+A "Report a problem" with the option `different_claim` says a fact-check was matched to a post about another claim. The report changes nothing by itself (the panel says so); the team checks it first (4.2.5, UC-14).
+
+1. Check the report. The reports are in the `reports` collection (one document per post and report, kept 30 days). Open the post (`GET /posts/{post_id}`) and the fact-check's `review_url`, and decide whether the fact-check reviewed the post's claim. If it did, nothing is corrected.
+2. Sign in with your own Google account, the one with the project's administrator role (C.2: administrative work is done with a personal account), and set the project:
+
+   ```bash
+   gcloud auth application-default login
+   export GOOGLE_CLOUD_PROJECT=<the project of config/prod.env's GCP_PROJECT_ID>
+   ```
+
+   Run from a shell without the service's variables (no `CROWDTRUST_STORE` or `AUDIT_HMAC_KEY` of your own): the script loads production's settings itself.
+3. See what the correction would do; nothing is written:
+
+   ```bash
+   python tools/correct_fact_check.py <post_id> --env config/prod.env
+   ```
+
+   It prints the verdict, the score now and after (the blended index), how many voters' results and whether the author's record it would take back, and the day voting reopens. It exits 1, writing nothing, when the post has no verdict this service settled.
+4. Run it:
+
+   ```bash
+   python tools/correct_fact_check.py <post_id> --env config/prod.env --yes
+   ```
+
+   One transaction writes a history entry of cause `correction` (4 on the chain; the next batch run sends it), puts the score back to the blended index, takes back the voters' and the author's settled reputation, adds the fact-check to the post's excluded claims (a later recheck that finds it stores nothing found) and keeps voting closed until the next Malaysian day, so the day still has one votes entry (I5). The recheck goes on for the rest of the thirty days.
+5. Record the incident in `docs/incidents/` (section 5): the report, what you checked, the post, the script's output, and the time.
+
+The script writes through the store with your credentials, not through the API: the Data Access audit logs of Firestore record the writes under your account (C.2). Maintenance mode (section 2), which holds the routes, does not hold the script, and none is needed: the correction is one transaction, so a vote or a recheck on the same post comes either before it or after it. The script needs no key: the pseudonym comes from the post's history.

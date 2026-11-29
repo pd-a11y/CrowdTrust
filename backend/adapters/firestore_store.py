@@ -152,6 +152,24 @@ class _Access:
     def delete_vote(self, post_id, uid):
         self._delete("votes", vote_key(post_id, uid))
 
+    def votes_of_post(self, post_id):
+        """A post's votes, earliest first (index post_id + cast_at). In a transaction the query
+        runs in it (`stream(transaction=...)`), so its documents join the transaction's reads and
+        a vote that lands before the commit makes the commit fail and run again."""
+        from google.cloud.firestore_v1.base_query import FieldFilter
+
+        query = (
+            self._store._col("votes")
+            .where(filter=FieldFilter("post_id", "==", post_id))
+            .order_by("cast_at")
+        )
+        bound = self._store._bound()
+        if self._tx is not None:
+            documents = query.stream(transaction=self._tx, **bound)
+        else:
+            documents = query.stream(**bound)
+        return [record_from(VoteRecord, _from_doc(d.to_dict())) for d in documents]
+
     def get_user(self, uid):
         return user_from(uid, self._get("users", uid))
 
@@ -436,8 +454,7 @@ class FirestoreStore:
 
     def votes_of_post(self, post_id):
         """A post's votes, earliest first (index post_id + cast_at)."""
-        query = self._col("votes").where(filter=self._field("post_id", "==", post_id))
-        return self._records(VoteRecord, query.order_by("cast_at"))
+        return self._guard(self._plain.votes_of_post, post_id)
 
     def votes_of(self, uid):
         """An account's votes, newest first (index uid + cast_at)."""

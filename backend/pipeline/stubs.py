@@ -4,6 +4,7 @@ from collections.abc import Callable
 
 from .interfaces import (
     AuthorRecord,
+    FactCheckResult,
     GateResult,
     MachineResult,
     ReadPost,
@@ -28,7 +29,7 @@ class StubGate:
 
 
 class StubFactChecks:
-    def lookup(self, post: ReadPost) -> dict | None:
+    def lookup(self, post: ReadPost) -> FactCheckResult | None:
         return None
 
 

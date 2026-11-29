@@ -4,15 +4,15 @@ daily (UC-10), each run under a lease the length of the scheduler's attempt dead
 from collections.abc import Callable
 from datetime import timedelta
 
-from ..adapters.store import AuthorRecord as StoredAuthor
-from ..adapters.store import PostRecord, Transaction, UserRecord
-from ..pipeline.budget import StepFailed, StepTimeout
-from ..pipeline.interfaces import ReadPost
+from ..adapters.store import Transaction
+from ..pipeline.interfaces import FactCheckResult, ReadPost
 from ..times import day_of, iso
 from .base import Deps, UseCase
 from .errors import ServiceError
 from .leases import Leases
 from .posts import Posts
+from .scoring import verdict_applies
+from .settlement import Settlement, fact_check_snapshot, postponed_snapshot
 
 # UC-09: a recheck run stops after this many failures in a row and leaves the rest to the next run.
 RECHECK_FAILURES_IN_A_ROW = 5
@@ -57,12 +57,14 @@ class Jobs(UseCase):
         A lookup that fails changes nothing the last lookup found and leaves the post due the
         next day, like one that found nothing, so the same day's runs do not call a failing API for
         it again (table 4.9); five failures in a row end the run. A verdict that applies sets the
-        Trust Index through the rating table (FR-FC-3) and updates the author's and the voters'
-        reputation, counting only votes cast before it (FR-CR-4, FR-CR-5).
+        Trust Index through the rating table (FR-FC-3) and, in the same transaction, settles the
+        author's and the voters' reputation, counting only votes cast before its publication day
+        (FR-CR-4, FR-CR-5, I7). One transaction per post: a rerun repeats nothing.
         """
         started = self.now()
         until = started + timedelta(seconds=self.settings.recheck_max_seconds)
         due = self.store.posts_due_for_recheck(day_of(started), self.settings.recheck_batch)
+        settlement = Settlement(self.pipeline.crowd)
         processed = failed = in_a_row = 0
         for record in due:
             if in_a_row >= RECHECK_FAILURES_IN_A_ROW or self.now() >= until:
@@ -76,78 +78,48 @@ class Jobs(UseCase):
                 post["posted_at"],
                 post["text"],
             )
-            try:
-                found, searched = self.pipeline.lookup(read), True
-            except (StepTimeout, StepFailed):
-                found, searched = None, False
+            result = self.pipeline.lookup(read, self.now())
 
-            def apply(tx: Transaction, post_id=post["post_id"], found=found, searched=searched):
-                record = tx.get_post(post_id)
-                if record is None:
-                    return None
-                fc = dict(record.fact_check)
-                if searched:
-                    fc.update(searched=True, last_searched_at=iso(self.now()), **(found or {}))
-                applies = bool(fc.get("applies")) and fc.get("mapped_score") is not None
-                if not applies:
-                    # No verdict, or no answer: the post is due again tomorrow (table 4.9).
-                    fc["next_recheck_at"] = iso(self.now() + timedelta(days=1))
-                record.fact_check = fc
-                seq = record.history_seq
-                last = tx.get_entry(post_id, seq) if seq else None
-                self.posts.apply_score(tx, record, "fact_check", last)
-                tx.put_post(record)
-                return record if applies else None
+            def apply(tx: Transaction, post_id=post["post_id"], result=result) -> None:
+                self._recheck_post(tx, post_id, result, settlement)
 
-            verdict_record = self.store.transaction(apply)
-            if verdict_record is not None:
-                self._reputation_after_verdict(verdict_record)
-            if searched:
+            self.store.transaction(apply)
+            if result.searched:
                 processed, in_a_row = processed + 1, 0
             else:
                 failed, in_a_row = failed + 1, in_a_row + 1
         left = max(0, len(due) - processed - failed)
         return processed, failed + left, {}
 
-    def _reputation_after_verdict(self, record: PostRecord) -> None:
-        """FR-CR-4, FR-CR-5 (F7): the voters who matched the verdict gain, the others lose, counting
-        only votes cast before it was published; the author's record takes the verdict too.
-        """
-        fc = record.fact_check or {}
-        verdict = self.pipeline.crowd.verdict(fc.get("mapped_score"))
-        if verdict is None:
+    def _recheck_post(
+        self, tx: Transaction, post_id: str, result: FactCheckResult, settlement: Settlement
+    ) -> None:
+        """The recheck's transaction for one post (4.2.2): every read before the first write. It
+        reads the post, builds the new snapshot, reads the tail history entry and what a verdict's
+        settlement needs; then writes the score and the history entry, the settlement, and the
+        post. A search replaces what the last one found; a failed one keeps it and moves only the
+        next recheck to tomorrow (table 4.9), and settles nothing.
+
+        The list of due posts was read before this transaction, so the post is looked at again
+        here: one that holds a verdict by now (another run applied it meanwhile) is left exactly
+        as it is. Only posts without a verdict are searched again (UC-09), and a verdict is never
+        replaced by a later search."""
+        record = tx.get_post(post_id)
+        if record is None or verdict_applies(record.fact_check):
             return
-        published = f"{fc['review_date']}T00:00:00Z" if fc.get("review_date") else iso(self.now())
-        votes = [
-            (v.uid, v.choice, v.cast_at)
-            for v in self.store.votes_of_post(record.post["post_id"])
-            if v.uid
-        ]
-        right, wrong = self.pipeline.crowd.settle(votes, verdict, published)
-        for uids, field in ((right, "r"), (wrong, "s")):
-            for uid in uids:
-
-                def bump(tx: Transaction, uid=uid, field=field):
-                    user = tx.get_user(uid)
-                    # A deleted account's tombstone has no reputation to change.
-                    if isinstance(user, UserRecord):
-                        setattr(user, field, getattr(user, field) + 1)
-                        tx.put_user(user)
-
-                self.store.transaction(bump)
-        handle = record.post.get("author_handle")
-        if handle:
-
-            def author(tx: Transaction):
-                current = tx.get_author(handle) or StoredAuthor(handle)
-                true_count, false_count = self.pipeline.crowd.author_after(
-                    current.true_count, current.false_count, verdict
-                )
-                current.true_count, current.false_count = true_count, false_count
-                current.r, current.s = true_count, false_count
-                tx.put_author(current)
-
-            self.store.transaction(author)
+        stored = record.fact_check
+        if result.searched:
+            until = stored["recheck_until"]
+            record.fact_check = fact_check_snapshot(result, until, self.now())
+        else:
+            record.fact_check = postponed_snapshot(stored, self.now())
+        seq = record.history_seq
+        last = tx.get_entry(post_id, seq) if seq else None
+        reads = settlement.read(tx, record)
+        self.posts.apply_score(tx, record, "fact_check", last)
+        if reads is not None:
+            settlement.apply(tx, record, reads)
+        tx.put_post(record)
 
     # ------------------------------------------------------------------ the chain (UC-10, 4.2.2)
 

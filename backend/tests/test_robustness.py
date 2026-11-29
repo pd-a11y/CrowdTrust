@@ -17,6 +17,7 @@ from backend.adapters.memory_store import MemoryStore
 from backend.adapters.store import StoreUnavailable
 from backend.main import create_app
 from backend.pipeline.interfaces import (
+    FactCheckResult,
     GateResult,
     MachineResult,
     ReadPost,
@@ -142,19 +143,18 @@ class ManyUsers:
         pass
 
 
-FOUND_FALSE = {
-    "found": True,
-    "applies": True,
-    "stance": "supports",
-    "claim_text": "Buses are free",
-    "rating_text": "False",
-    "mapped_score": 10,
-    "publisher": "Sample Fact Desk",
-    "review_url": "https://factdesk.example/checks/buses",
-    "review_date": "2026-10-14",
-    "next_recheck_at": None,
-    "recheck_until": None,
-}
+FOUND_FALSE = FactCheckResult(
+    found=True,
+    applies=True,
+    stance="supports",
+    claim_hash=text_hash("Buses are free"),
+    claim_text="Buses are free",
+    rating_text="False",
+    mapped_score=10,
+    publisher="Sample Fact Desk",
+    review_url="https://factdesk.example/checks/buses",
+    review_date="2026-10-14",
+)
 
 
 def make(settings=FAST, store=None, verifier=None, **deps):

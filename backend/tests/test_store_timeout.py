@@ -139,6 +139,16 @@ def test_a_read_in_a_transaction_has_the_limit_and_its_writes_wait_for_the_commi
     assert [made for made, _ in writes] == ["tx.set", "tx.create", "tx.delete"]
 
 
+def test_a_query_in_a_transaction_runs_in_it_and_has_the_limit():
+    """The settlement reads a post's votes inside the verdict's transaction (4.2.2): the query is
+    given the transaction and, like every other read, the store's limit."""
+    s = store()
+    tx = Transaction(s.db.calls)
+    assert _Access(s, tx).votes_of_post("x:1") == []
+    [(made, kwargs)] = s.db.calls
+    assert made == "stream" and kwargs["transaction"] is tx and bounded(kwargs)
+
+
 def test_without_a_limit_the_library_keeps_its_defaults():
     s = FirestoreStore(client=Client())
     s.get_post("x:1")

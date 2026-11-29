@@ -3,13 +3,15 @@ limit and degrading as table 4.9 says. Fakes only: no network, no store."""
 
 import threading
 import time
+from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
 from backend.metrics import Metrics
-from backend.pipeline.budget import StepFailed
 from backend.pipeline.interfaces import (
     CheckRequest,
+    FactCheckResult,
     GateResult,
     MachineResult,
     ReadPost,
@@ -17,12 +19,30 @@ from backend.pipeline.interfaces import (
     Unreadable,
     text_hash,
 )
-from backend.pipeline.pipeline import GateUnavailable, Pipeline, ScoreUnavailable
+from backend.pipeline.pipeline import (
+    GateUnavailable,
+    Pipeline,
+    ScoreUnavailable,
+    not_searched,
+    nothing_found,
+)
 from backend.settings import Settings
 
 URL = "https://x.com/sample_city_news/status/1845000000000000000"
 POST = ReadPost("x", "oembed", URL, "sample_city_news", "2026-10-12T08:30:00Z", "Buses are free.")
-FOUND = {"found": True, "applies": False}
+FOUND = FactCheckResult(
+    found=True,
+    applies=False,
+    stance="unclear",
+    claim_hash=text_hash("Buses are free."),
+    claim_text="Buses are free.",
+    rating_text="Missing context",
+    mapped_score=50,
+    publisher="Sample Fact Desk",
+    review_url="https://factdesk.example/checks/buses",
+    review_date="2026-10-11",
+)
+NOW = datetime(2026, 10, 12, 4, 0, tzinfo=UTC)
 
 
 class Reader:
@@ -87,7 +107,7 @@ def make(reader=None, gate=None, facts=None, machine=None):
 
 
 def run(pipeline, override_gate=False):
-    return pipeline.run(POST, None, override_gate)
+    return pipeline.run(POST, None, override_gate, now=NOW)
 
 
 # ------------------------------------------------------------------ run
@@ -96,8 +116,7 @@ def run(pipeline, override_gate=False):
 def test_a_gate_that_stops_the_check_ends_it_before_the_score():
     machine = Machine()
     outcome = run(make(gate=Gate("no_claim"), machine=machine))
-    assert (outcome.gate.status, outcome.machine) == ("no_claim", None)
-    assert (outcome.fact_check, outcome.searched) == (None, False)
+    assert (outcome.gate.status, outcome.machine, outcome.fact_check) == ("no_claim", None, None)
     assert machine.calls == 0
 
 
@@ -138,14 +157,17 @@ def test_a_lookup_that_fails_leaves_the_post_not_searched():
     pipeline = make(facts=FactChecks(error=True))
     outcome = run(pipeline)
     assert outcome.machine is not None
-    assert (outcome.fact_check, outcome.searched) == (None, False)
+    assert outcome.fact_check == not_searched()
+    assert (outcome.fact_check.searched, outcome.fact_check.last_searched_at) == (False, None)
     counts = pipeline.metrics.snapshot()
     assert counts["external_failure:error"] == 1 and counts["degraded_check:searched_false"] == 1
 
 
 def test_a_lookup_that_answers_is_searched():
     outcome = run(make())
-    assert (outcome.fact_check, outcome.searched) == (FOUND, True)
+    # The module's record, with the time of the search from the service's clock.
+    assert outcome.fact_check == replace(FOUND, last_searched_at="2026-10-12T04:00:00Z")
+    assert outcome.fact_check.searched is True
     assert outcome.machine.m == 54 and outcome.gate == GateResult("pass", None)
 
 
@@ -175,16 +197,62 @@ def test_the_lookup_and_the_model_wait_under_one_limit_not_one_each():
     outcome = pipeline.run(POST, None, False)
     elapsed = time.monotonic() - started
     done.set()
-    assert outcome.machine is not None and outcome.searched is False
+    assert outcome.machine is not None and outcome.fact_check.searched is False
     # One N is 0.3 s; a fresh N for the lookup after the model would be 0.55 s.
     assert elapsed < 0.45, elapsed
 
 
-def test_a_recheck_lookup_that_fails_is_counted_and_raised():
+def test_a_recheck_lookup_that_fails_is_counted_and_not_searched():
     pipeline = make(facts=FactChecks(error=True))
-    with pytest.raises(StepFailed):
-        pipeline.lookup(POST)
+    assert pipeline.lookup(POST, NOW) == not_searched()
     assert pipeline.metrics.snapshot()["external_failure:error"] == 1
+
+
+def test_a_lookup_that_finds_nothing_is_a_record_searched_now():
+    class NothingFound(FactChecks):
+        def lookup(self, post):
+            return None
+
+    found = make(facts=NothingFound()).lookup(POST, NOW)
+    assert found == nothing_found("2026-10-12T04:00:00Z")
+    assert (found.found, found.applies, found.searched) == (False, False, True)
+    assert make().lookup(POST, NOW) == replace(FOUND, last_searched_at="2026-10-12T04:00:00Z")
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        replace(FOUND, applies=True, mapped_score=60),
+        replace(FOUND, claim_hash=None),
+        replace(FOUND, found=False, applies=True, mapped_score=10),
+        replace(FOUND, review_date="2026-10-11T08:00:00Z"),
+        {"found": True, "applies": False},
+    ],
+    ids=["score_outside_the_table", "no_claim_hash", "applies_not_found", "review_time", "dict"],
+)
+def test_a_result_that_breaks_the_record_is_a_failed_lookup(broken):
+    """B.10: a result the record's rules forbid counts as a failed lookup, at a first check and at
+    a recheck alike, so nothing of it is stored."""
+
+    class Broken(FactChecks):
+        def lookup(self, post):
+            return broken
+
+    pipeline = make(facts=Broken())
+    assert run(pipeline).fact_check == not_searched()
+    assert pipeline.lookup(POST, NOW) == not_searched()
+    counts = pipeline.metrics.snapshot()
+    assert counts["external_failure:error"] == 2 and counts["degraded_check:searched_false"] == 1
+
+
+def test_a_rating_outside_the_table_or_a_mixed_one_is_a_valid_result():
+    for mapped_score in (None, 50):
+
+        class Rated(FactChecks):
+            def lookup(self, post, mapped_score=mapped_score):
+                return replace(FOUND, applies=True, mapped_score=mapped_score)
+
+        assert make(facts=Rated()).lookup(POST, NOW).searched is True
 
 
 # ------------------------------------------------------------------ read

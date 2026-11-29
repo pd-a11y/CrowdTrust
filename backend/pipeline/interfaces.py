@@ -65,6 +65,46 @@ class GateResult:
     reason: str | None
 
 
+@dataclass(frozen=True)
+class FactCheckResult:
+    """What a fact-check search found for a post (figure 4.4, B.10), with the contract's
+    `claim_text` beside the figure's fields.
+
+    - `found`: a fact-check of the post's claim was found; `applies`: it is about this claim, so
+      its rating becomes the Trust Index (FR-FC-3).
+    - `stance`: supports, refutes or unclear, how the post stands to the claim reviewed.
+    - `claim_hash`: the module's hash of the claim's text, the key of its cache `factcheck_cache`
+      (figure 4.3). The service keeps it on the post to mark a verdict it has settled (I7), so a
+      found result must carry it.
+    - `claim_text`, `rating_text`, `publisher`, `review_url`: the claim reviewed, the rating as
+      the publisher wrote it, who published it and where.
+    - `mapped_score`: the rating through the rating table, 10, 25, 50, 75 or 90, or None for a
+      rating outside the table.
+    - `review_date`: YYYY-MM-DD, the fact-check's own publication date (ClaimReview reviewDate,
+      C.6), or None when it has none: the votes cast before it are the ones settled.
+    - `searched`: False when the search failed or ran over its limit (4.1.3, table 4.9: "not
+      searched"); `last_searched_at`: when the search ran, set by the pipeline from the
+      service's clock, None when it was not searched.
+    """
+
+    found: bool
+    applies: bool
+    stance: str | None
+    claim_hash: str | None
+    claim_text: str | None
+    rating_text: str | None
+    mapped_score: int | None
+    publisher: str | None
+    review_url: str | None
+    review_date: str | None
+    searched: bool = True
+    last_searched_at: str | None = None
+
+
+# The five scores of the rating table (B.10); a rating outside it maps to None.
+MAPPED_SCORES = (10, 25, 50, 75, 90)
+
+
 @dataclass
 class AuthorRecord:
     """The author's record as the contract has it (AuthorRecord in openapi.yaml), built by the
@@ -156,7 +196,10 @@ class Gate(Protocol):
 class FactChecks(Protocol):
     """F4, factcheck/: the Google Fact Check Tools lookup. Budget: N seconds (external)."""
 
-    def lookup(self, post: ReadPost) -> dict | None: ...
+    def lookup(self, post: ReadPost) -> FactCheckResult | None:
+        """What a search for the post's claim found, or None when it found nothing. The module
+        leaves `searched` and `last_searched_at` at their defaults: the pipeline sets them."""
+        ...
 
 
 class FactCheckCache(Protocol):

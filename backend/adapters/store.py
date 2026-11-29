@@ -98,6 +98,10 @@ class PostRecord:
     # `failed_model_version`; at 3 the post answers check_failed until the model version changes.
     check_failures: int = 0
     failed_model_version: str | None = None
+    # Table 4.3, 4.2.2: the claim_hash of the verdict whose settlement this post has written, in
+    # the transaction that wrote the verdict; a second pass over the same verdict finds it and
+    # settles nothing (I7). None until a verdict is settled.
+    settled_fact_check: str | None = None
 
 
 @dataclass
@@ -122,7 +126,12 @@ class CheckRecord:
 class VoteRecord:
     """votes/{post_id}__{uid}; an anonymised vote gets a random key and no uid (FR-HS-5).
 
-    `weight` and `reputation_at_cast` are whole thousandths (4.1.5): 200 is a weight of 0.2."""
+    `weight` and `reputation_at_cast` are whole thousandths (4.1.5): 200 is a weight of 0.2.
+
+    `settled` is the vote's result once a verdict is settled (table 4.3, C.6): `right` when the
+    vote matched the verdict, `wrong` when it did not. None when it was not counted (cast on or
+    after the fact-check's publication day, a verdict with no review date, a mixed rating) or no
+    verdict is settled yet. A correction reverses a settlement by it (4.2.2)."""
 
     post_id: str
     uid: str | None
@@ -132,6 +141,7 @@ class VoteRecord:
     reputation_at_cast: int = 500
     anonymised: bool = False
     before_verdict: bool = True
+    settled: str | None = None
 
 
 @dataclass
@@ -377,21 +387,26 @@ POST_PARTS: dict[str, dict[str, object]] = {
     ),
     "gate": _always("status", "reason", "overridden"),
     "machine": _always("m", "c", "s", "author", "website_rating"),
-    "fact_check": _always(
-        "found",
-        "applies",
-        "stance",
-        "claim_text",
-        "rating_text",
-        "mapped_score",
-        "publisher",
-        "review_url",
-        "review_date",
-        "next_recheck_at",
-        "recheck_until",
-        "searched",
-        "last_searched_at",
-    ),
+    "fact_check": {
+        **_always(
+            "found",
+            "applies",
+            "stance",
+            "claim_text",
+            "rating_text",
+            "mapped_score",
+            "publisher",
+            "review_url",
+            "review_date",
+            "next_recheck_at",
+            "recheck_until",
+            "searched",
+            "last_searched_at",
+        ),
+        # The fact-check module's hash of the claim reviewed (figure 4.3), added after the first
+        # release; the post's settled_fact_check names a settled verdict by it.
+        "claim_hash": None,
+    },
     "score": _always(
         "trust_index",
         "band",
@@ -414,6 +429,9 @@ POST_PARTS: dict[str, dict[str, object]] = {
         "label",
     ),
 }
+# The fields of those objects that the store keeps and the API never returns: the contract's
+# FactCheck has no claim_hash.
+STORE_ONLY: dict[str, set[str]] = {"fact_check": {"claim_hash"}}
 # The author's record inside `machine`, and one of the reasons in `items`.
 AUTHOR_FIELDS = _always("handle", "reputation", "true_count", "false_count")
 REASON_FIELDS = _always("factor", "effect", "label")
@@ -480,6 +498,11 @@ class Transaction(Protocol):
     def get_vote(self, post_id: str, uid: str) -> VoteRecord | None: ...
     def put_vote(self, vote: VoteRecord) -> None: ...
     def delete_vote(self, post_id: str, uid: str) -> None: ...
+    def votes_of_post(self, post_id: str) -> list[VoteRecord]:
+        """A post's votes, earliest first (index post_id + cast_at); in a transaction, a query
+        whose documents join the transaction's reads."""
+        ...
+
     def get_user(self, uid: str) -> UserRecord | Tombstone | None: ...
     def put_user(self, user: UserRecord) -> None: ...
     def put_tombstone(self, tombstone: Tombstone) -> None: ...
@@ -510,7 +533,6 @@ class Store(Transaction, Protocol):
 
     def transaction(self, fn: Callable[[Transaction], T]) -> T: ...
     def entries_of(self, post_id: str) -> list[HistoryEntry]: ...
-    def votes_of_post(self, post_id: str) -> list[VoteRecord]: ...
     def votes_of(self, uid: str) -> list[VoteRecord]: ...
     def posts_needing_votes(self, limit: int) -> list[PostRecord]: ...
     def posts_due_for_recheck(self, day: str, limit: int) -> list[PostRecord]: ...

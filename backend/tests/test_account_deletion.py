@@ -180,7 +180,7 @@ def test_a_release_on_a_later_day_appends_a_votes_entry():
 
 
 def test_after_the_deletion_the_same_post_counts_one_vote_not_two():
-    """C.1 line 1003: the person signs up again and votes on the post they had voted on; with the
+    """Table 4.11: the person signs up again and votes on the post they had voted on; with the
     first vote taken out, one vote is counted."""
     client, verifier, _ = make()
     post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]

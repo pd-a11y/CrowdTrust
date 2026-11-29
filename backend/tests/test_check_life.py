@@ -1,10 +1,11 @@
 """The life of one check (4.2.2, C.6): the registration on the post, the run that writes nothing,
 the closing transaction that writes only while the post still points to its check, the stage a
-poller sees from the clock (4.1.3, B.3), and the reads and writes each path costs (lines 277 and
-1684 of the design)."""
+poller sees from the clock (4.1.3, B.3), and the reads and writes each path costs (4.1.4 and C.1
+of the design)."""
 
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
@@ -25,9 +26,12 @@ from .conftest import (
     count_documents,
     make_store,
     schema_errors,
+    settled,
 )
 from .test_robustness import (
     BUSES,
+    FOUND_FALSE,
+    SCHED,
     FakeFactChecks,
     FakeGate,
     FakeMachine,
@@ -272,12 +276,13 @@ def test_a_poll_shows_the_stage_the_clock_gives_then_failed_past_the_lease_then_
     assert mine["real_votes"] == 1 and anyone["real_votes"] is None
 
 
-# ------------------------------------------------------------------ reads and writes (277, 1684)
+# ------------------------------------------------------------------ reads and writes (4.1.4, C.1)
 
 
 class CountingStore(MemoryStore):
     """Counts the reads and writes of documents, in and outside transactions (figure 4.5). The
-    rate limits are counted apart, as the design does."""
+    rate limits are counted apart, as the design does. A post's votes, read by one query, count
+    as one read named `votes_of_post` (it returns as many documents as the post has votes)."""
 
     def __init__(self):
         super().__init__()
@@ -289,8 +294,9 @@ class CountingStore(MemoryStore):
 
     def __getattribute__(self, name):
         attribute = super().__getattribute__(name)
-        if name.startswith(("get_", "put_", "append_", "delete_")) and callable(attribute):
-            kind = "reads" if name.startswith("get_") else "writes"
+        reads = name.startswith("get_") or name == "votes_of_post"
+        if (reads or name.startswith(("put_", "append_", "delete_"))) and callable(attribute):
+            kind = "reads" if reads else "writes"
 
             def counted(*args, **kwargs):
                 super(CountingStore, self).__getattribute__(kind).append(name)
@@ -360,6 +366,63 @@ def test_the_reads_and_writes_of_a_check_can_be_counted():
     store.reset()
     assert client.post("/checks", json={"url": BUSES}).json()["from_cache"] is True
     assert store.reads == ["get_post"] and store.writes == []
+
+
+def test_a_first_check_that_finds_a_verdict_closes_with_four_writes():
+    """Line 1684: the close writes at most four documents, the check, the post, the history entry
+    and, when a new verdict is found, the author's record (its settlement, I7). It reads the
+    author once more than a close without a verdict, inside the transaction, since the counts it
+    raises must be the ones it read."""
+    store = CountingStore()
+    client = make(store=store, facts=FakeFactChecks(found=FOUND_FALSE))
+    store.reset()
+    assert client.post("/checks", json={"url": BUSES}).status_code == 200
+    # The registration, the author for the score, then the close.
+    assert store.reads == ["get_post", "get_author", "get_post", "get_author"]
+    registration, close = store.writes[:2], store.writes[2:]
+    assert registration == ["put_check", "put_post"]
+    assert close == ["append_history", "put_author", "put_post", "put_check"]
+    store.reset()
+    assert client.post("/checks", json={"url": BUSES}).json()["from_cache"] is True
+    assert store.reads == ["get_post"] and store.writes == []
+
+
+def test_a_recheck_that_finds_a_verdict_settles_n_voters_in_its_transaction():
+    """A verdict found by a recheck on a post with N counted voters reads the post, the tail
+    entry, the votes (one query) and N accounts and the author; it writes at most two entries
+    (the open votes entry closed, the verdict's added), N votes, N accounts, the author and the
+    post (4.2.2, C.6). The job's lease is counted apart."""
+    store, clock = CountingStore(), Clock()
+    client = settled(make(store=store, clock=clock, facts=FakeFactChecks("error")))
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    url = f"/posts/{post_id}/vote"
+    assert client.post(url, json={"vote": "real"}, headers=auth("tok-alice")).status_code == 200
+    clock.advance(60)
+    assert client.post(url, json={"vote": "fake"}, headers=auth("tok-bob")).status_code == 200
+    assert store.get_entry(post_id, 2).entry_hash is None  # the day's open votes entry
+    service = client.app.state.service
+    service.pipeline.fact_checks.mode = "ok"
+    service.pipeline.fact_checks.found = replace(FOUND_FALSE, review_date="2026-11-08")
+    clock.advance(24 * 3600)
+    store.reset()
+    assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 1
+    reads = [name for name in store.reads if "registration" not in name]
+    writes = [name for name in store.writes if "registration" not in name]
+    assert reads == ["get_post", "get_entry", "votes_of_post", "get_user", "get_user", "get_author"]
+    assert writes == [
+        "put_entry",
+        "append_history",
+        "put_vote",
+        "put_user",
+        "put_vote",
+        "put_user",
+        "put_author",
+        "put_post",
+    ]
+    assert {v.uid: v.settled for v in store.votes_of_post(post_id)} == {
+        "alice": "wrong",
+        "bob": "right",
+    }
 
 
 # ------------------------------------------------------------------ table 4.9 and the limit T
@@ -482,7 +545,7 @@ def test_when_t_passes_the_check_is_503_stays_running_and_is_taken_over_after_it
     assert late.status_code == 503 and late.json()["code"] == "service_unavailable"
     assert late.json()["retry_after"] == 5
     check_id = store.get_post(BUSES_ID).running_check_id
-    # Not closed (line 657): the registration stands until its lease ends.
+    # Not closed (4.2.1): the registration stands until its lease ends.
     assert store.get_check(check_id).status == "running"
     assert client.post("/checks", json={"url": BUSES}).status_code == 202
     time.sleep(lease + 0.1)

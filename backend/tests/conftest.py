@@ -47,7 +47,11 @@ def make_store():
     from backend.adapters.firestore_store import FirestoreStore
 
     project = os.environ.get("GOOGLE_CLOUD_PROJECT", "demo-crowdtrust")
-    return FirestoreStore(project=project, prefix=f"t{uuid.uuid4().hex[:10]}_")
+    return FirestoreStore(
+        project=project,
+        prefix=f"t{uuid.uuid4().hex[:10]}_",
+        timeout_s=Settings().store_timeout_s,
+    )
 
 
 def still_clock():

@@ -117,6 +117,12 @@ class Settings:
     task_lease_s: float = 900.0
     # UC-09: posts rechecked per run, oldest due first; the rest wait for the next run.
     recheck_batch: int = field(default_factory=lambda: _int("RECHECK_BATCH", 200))
+    # 4.2.3: a recheck run takes no new post once this long has passed since it started (10
+    # minutes); the rest wait for the next run, as the posts over K do.
+    recheck_max_seconds: int = field(default_factory=lambda: _int("RECHECK_MAX_SECONDS", 600))
+
+    # Table 4.9: the limit on one Firestore operation; past it the operation is StoreUnavailable.
+    store_timeout_s: float = 5.0
 
     # 4.2.3, table 4.9: what a 503 asks the client to wait, in seconds.
     store_retry_after_s: int = 1

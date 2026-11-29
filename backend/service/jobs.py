@@ -51,17 +51,21 @@ class Jobs(UseCase):
 
     def recheck(self) -> tuple[int, int, dict]:
         """UC-09: posts without a verdict are searched again, oldest due first, `recheck_batch` at
-        most per run.
+        most per run and for `recheck_max_seconds` at most (4.2.3: K = 200 posts or 10 minutes);
+        a post not reached waits for the next run, and the summary counts it as left.
 
-        A lookup that fails leaves the post not searched; five failures in a row end the run. A
-        verdict that applies sets the Trust Index through the rating table (FR-FC-3) and updates
-        the author's and the voters' reputation, counting only votes cast before it (FR-CR-4,
-        FR-CR-5).
+        A lookup that fails changes nothing the last lookup found and leaves the post due the
+        next day, like one that found nothing, so the same day's runs do not call a failing API for
+        it again (table 4.9); five failures in a row end the run. A verdict that applies sets the
+        Trust Index through the rating table (FR-FC-3) and updates the author's and the voters'
+        reputation, counting only votes cast before it (FR-CR-4, FR-CR-5).
         """
-        due = self.store.posts_due_for_recheck(day_of(self.now()), self.settings.recheck_batch)
+        started = self.now()
+        until = started + timedelta(seconds=self.settings.recheck_max_seconds)
+        due = self.store.posts_due_for_recheck(day_of(started), self.settings.recheck_batch)
         processed = failed = in_a_row = 0
         for record in due:
-            if in_a_row >= RECHECK_FAILURES_IN_A_ROW:
+            if in_a_row >= RECHECK_FAILURES_IN_A_ROW or self.now() >= until:
                 break
             post = record.post
             read = ReadPost(
@@ -73,25 +77,20 @@ class Jobs(UseCase):
                 post["text"],
             )
             try:
-                found = self.pipeline.lookup(read)
+                found, searched = self.pipeline.lookup(read), True
             except (StepTimeout, StepFailed):
-                failed += 1
-                in_a_row += 1
-                continue
-            in_a_row = 0
+                found, searched = None, False
 
-            def apply(tx: Transaction, post_id=post["post_id"], found=found):
+            def apply(tx: Transaction, post_id=post["post_id"], found=found, searched=searched):
                 record = tx.get_post(post_id)
                 if record is None:
                     return None
-                fc = {
-                    **record.fact_check,
-                    "searched": True,
-                    "last_searched_at": iso(self.now()),
-                    **(found or {}),
-                }
+                fc = dict(record.fact_check)
+                if searched:
+                    fc.update(searched=True, last_searched_at=iso(self.now()), **(found or {}))
                 applies = bool(fc.get("applies")) and fc.get("mapped_score") is not None
                 if not applies:
+                    # No verdict, or no answer: the post is due again tomorrow (table 4.9).
                     fc["next_recheck_at"] = iso(self.now() + timedelta(days=1))
                 record.fact_check = fc
                 seq = record.history_seq
@@ -103,7 +102,10 @@ class Jobs(UseCase):
             verdict_record = self.store.transaction(apply)
             if verdict_record is not None:
                 self._reputation_after_verdict(verdict_record)
-            processed += 1
+            if searched:
+                processed, in_a_row = processed + 1, 0
+            else:
+                failed, in_a_row = failed + 1, in_a_row + 1
         left = max(0, len(due) - processed - failed)
         return processed, failed + left, {}
 

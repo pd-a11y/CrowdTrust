@@ -28,7 +28,7 @@ from ..settings import Settings
 from . import errors, models
 from .errors import error_response
 from .rate_limiter import RateLimiter, client_ip
-from .verifier import InvalidToken, SchedulerVerifier, Verifier
+from .verifier import InvalidToken, SchedulerVerifier, Verifier, VerifierUnavailable
 
 log = logging.getLogger(logs.LOGGER)
 
@@ -115,7 +115,10 @@ def create_api(
             )
         raise ServiceError("rate_limited", message, retry_after=refused.retry_after)
 
-    def identity(request: Request) -> Identity | None:
+    def caller(request: Request) -> Identity | None:
+        """The identity in the Bearer token, or None without one. A wrong token is 401; when the
+        identity provider's keys cannot be fetched, VerifierUnavailable goes to the route's
+        dependency, which decides (table 4.9)."""
         header = request.headers.get("Authorization", "")
         if not header:
             return None
@@ -126,7 +129,30 @@ def create_api(
         except InvalidToken as error:
             raise ServiceError("unauthorized", "The ID token is not valid.") from error
 
-    def signed_in(who: Annotated[Identity | None, Depends(identity)]) -> Identity:
+    def keys_unavailable(route: str) -> None:
+        service.metrics.event("external_failure", dependency="auth", kind="keys", route=route)
+
+    def identity(request: Request) -> Identity | None:
+        """An optional token: without the provider's keys the call goes on as signed out, so no
+        personal field is returned (table 4.9)."""
+        try:
+            return caller(request)
+        except VerifierUnavailable:
+            keys_unavailable("optional")
+            return None
+
+    def signed_in(request: Request) -> Identity:
+        """A required token: without the provider's keys the answer is 503 with retry_after, and
+        the client keeps the user signed in and tries again (table 4.9)."""
+        try:
+            who = caller(request)
+        except VerifierUnavailable as error:
+            keys_unavailable("required")
+            raise ServiceError(
+                "service_unavailable",
+                "Sign-in cannot be checked right now.",
+                retry_after=settings.service_retry_after_s,
+            ) from error
         if who is None:
             raise ServiceError("unauthorized", "Sign in first.")
         return who

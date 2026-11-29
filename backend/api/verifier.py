@@ -22,7 +22,12 @@ PARTICIPANT = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 
 class InvalidToken(Exception):
-    pass
+    """The token is wrong, expired or revoked: the caller must sign in again."""
+
+
+class VerifierUnavailable(Exception):
+    """The identity provider's public keys could not be fetched, so no token can be verified for
+    now (table 4.9): the token may well be good, and the caller is not signed out."""
 
 
 def participant_of(claims: dict) -> str | None:
@@ -66,6 +71,10 @@ class FirebaseVerifier:
         auth, app = self._firebase()
         try:
             claims = auth.verify_id_token(token, app=app)
+        except auth.CertificateFetchError as error:
+            # Raised for a transport error or an answer other than 200 from Google's key URL,
+            # once the cached keys have expired (firebase_admin._token_gen).
+            raise VerifierUnavailable(str(error)) from error
         except Exception as error:
             raise InvalidToken(str(error)) from error
         return Identity(

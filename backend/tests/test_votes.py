@@ -160,11 +160,25 @@ def test_me_reports_google_details_only_for_google(client):
 
 def test_needs_votes_lists_uncertain_posts_fewest_votes_first(client):
     a = checked(client)
-    b = client.post("/checks", json={"text": "The ferry runs every 15 minutes."}).json()["post_id"]
+    b = client.post("/checks", json={"url": BUSES.replace("1845", "18451")}).json()["post_id"]
     client.post(f"/posts/{a}/vote", json={"vote": "real"}, headers=auth("tok-bob"))
     posts = client.get("/needs-votes", headers=auth("tok-alice")).json()["posts"]
     assert [p["post_id"] for p in posts] == [b, a]
     assert client.get("/needs-votes").status_code == 401
+
+
+def test_needs_votes_never_lists_pasted_text(client):
+    """4.1.3: pasted text may hold a third party's personal data, so it is not listed, however
+    uncertain; an uncertain post read from X is."""
+    x_post = checked(client)
+    body = {"text": "The ferry runs every 15 minutes."}
+    pasted = client.post("/checks", json=body).json()["result"]
+    assert pasted["score"]["band"] == "uncertain" and pasted["post"]["read_via"] == "pasted"
+    assert client.get(f"/posts/{x_post}").json()["score"]["band"] == "uncertain"
+    posts = client.get("/needs-votes", headers=auth("tok-alice")).json()["posts"]
+    assert [p["post_id"] for p in posts] == [x_post]
+    store = client.app.state.service.store
+    assert store.get_post(pasted["post"]["post_id"]).needs_votes is False
 
 
 class TenthsCrowd(CrowdModule):

@@ -106,10 +106,12 @@ def test_a_vote_on_a_closed_post_stays_anonymous_and_the_post_does_not_move():
     """4.1.4, FR-HS-5: on a post whose voting has closed the vote is written again without the
     account; the totals, the score and the history stay, so past scores still match it."""
     facts = FakeFactChecks("error")
-    client, verifier, _ = make(facts=facts)
+    client, verifier, clock = make(facts=facts)
     post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
     vote(client, post_id, "tok-alice")
     facts.mode, facts.found = "ok", FOUND_FALSE
+    # A failed lookup is tried again the next day (table 4.9).
+    clock.now = START + timedelta(days=1)
     assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 1
     store = store_of(client)
     before = store.get_post(post_id)
@@ -292,7 +294,7 @@ def test_a_verdict_settled_while_the_account_is_being_deleted_leaves_the_tombsto
     reputation to change: it is not written over, the other voter is settled, and the retry keeps
     the vote anonymously, the post being closed by then."""
     facts = FakeFactChecks("error")
-    client, _, _ = make(facts=facts)
+    client, _, clock = make(facts=facts)
     post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
     vote(client, post_id, "tok-bob", "fake")
     vote(client, post_id, "tok-alice", "fake")
@@ -309,6 +311,8 @@ def test_a_verdict_settled_while_the_account_is_being_deleted_leaves_the_tombsto
     assert isinstance(tombstone, Tombstone) and len(store.votes_of("alice")) == 1
 
     facts.mode, facts.found = "ok", FOUND_FALSE
+    # A failed lookup is tried again the next day (table 4.9).
+    clock.now = START + timedelta(days=1)
     assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 1
     assert store.get_user("alice") == tombstone
     bob = store.get_user("bob")

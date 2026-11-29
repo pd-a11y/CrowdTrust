@@ -259,8 +259,9 @@ export interface paths {
         /**
          * Posts that need votes
          * @description Uncertain posts (Trust Index 30–69) with few votes, fewest first, for signed-in users (FR-OP-2).
-         *     Posts with a published fact-check are not listed. Returns only fields shown before voting, so
-         *     no vote counts (FR-VT-5).
+         *     Posts with a published fact-check are not listed, and neither is text that was pasted or taken
+         *     from the page: only posts read from X, since pasted content may hold a third party's personal
+         *     data. Returns only fields shown before voting, so no vote counts (FR-VT-5).
          */
         get: operations["listNeedsVotes"];
         put?: never;
@@ -405,6 +406,10 @@ export interface paths {
          *     for fact-checks on posts that had none, for 30 days after their first check (FR-FC-5). A new verdict that applies
          *     sets the Trust Index and updates the author's and the voters' reputation; only votes cast
          *     before the verdict was published count (FR-CR-4, FR-CR-5).
+         *
+         *     A run takes at most 200 posts, the oldest due first, and no new post once 10 minutes have
+         *     passed (system design 4.2.3). The posts it did not reach wait for the next run; a post whose
+         *     lookup failed is due again the next day (table 4.9). Both are counted in `failed`.
          */
         post: operations["runDailyRecheck"];
         delete?: never;

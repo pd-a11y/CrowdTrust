@@ -8,6 +8,7 @@ The dependencies are fakes with a mode each; the budgets are shrunk through Sett
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -47,6 +48,20 @@ FAST = Settings(
 )
 HANG = 1.0  # far over every budget above; a test waits for none of it
 SLOW = 0.15  # under a budget of 2 s, long enough for other requests to find the check running
+
+
+class Clock:
+    """The service's clock, moved by the test. 12:00 in Kuala Lumpur, so a day later is another
+    Malaysian day."""
+
+    def __init__(self):
+        self.now = datetime(2026, 10, 12, 4, 0, tzinfo=UTC)
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, **delta):
+        self.now += timedelta(**delta)
 
 
 class Mode:
@@ -155,6 +170,7 @@ def make(settings=FAST, store=None, verifier=None, **deps):
         store=store or make_store(),
         pipeline=pipeline,
         scheduler=FakeScheduler(),
+        clock=deps.get("clock"),
     )
     client = TestClient(app, raise_server_exceptions=False)
     # In maintenance every public route answers 503, the consent too.
@@ -540,11 +556,15 @@ def test_internal_routes_take_only_the_schedulers_token():
 
 
 def test_the_recheck_searches_again_what_was_not_searched_and_applies_a_verdict():
-    facts = FakeFactChecks("hang")
-    client, _ = make(fact_checks=facts)
+    facts, clock = FakeFactChecks("hang"), Clock()
+    client, _ = make(fact_checks=facts, clock=clock)
     post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
     assert client.get(f"/posts/{post_id}").json()["fact_check"]["searched"] is False
     facts.mode, facts.found = "ok", FOUND_FALSE
+    # Table 4.9: a failed lookup is tried again the next day, not at the run of the same day.
+    assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 0
+    assert facts.calls == 1
+    clock.advance(days=1)
     summary = client.post("/internal/recheck", headers=SCHED).json()
     assert (summary["processed"], summary["failed"]) == (1, 0)
     result = client.get(f"/posts/{post_id}").json()
@@ -556,24 +576,114 @@ def test_the_recheck_searches_again_what_was_not_searched_and_applies_a_verdict(
 
 
 def test_a_recheck_run_stops_after_five_failures_in_a_row_and_counts_the_rest():
-    # Seven posts whose lookup failed at the first check: not searched, so all due at the next run.
-    facts = FakeFactChecks("error")
-    client, _ = make(Settings(**{**FAST.__dict__, "recheck_batch": 200}), fact_checks=facts)
+    # Seven posts whose lookup failed at the first check: not searched, so all due the next day.
+    facts, clock = FakeFactChecks("error"), Clock()
+    settings = Settings(**{**FAST.__dict__, "recheck_batch": 200})
+    client, _ = make(settings, fact_checks=facts, clock=clock)
     for n in range(7):
         client.post("/checks", json={"text": f"Claim number {n}."})
+    clock.advance(days=1)
     before = facts.calls
     summary = client.post("/internal/recheck", headers=SCHED).json()
     assert summary["processed"] == 0 and summary["failed"] == 7
     assert facts.calls - before == 5
+    # Table 4.9: the five that failed are due the next day; the two not reached are still due, and
+    # the next run of the same day takes only them.
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert (summary["processed"], summary["failed"]) == (0, 2)
+    assert facts.calls - before == 7
+    # Nothing is due any more today: a failing API is not called again by the same day's runs.
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert (summary["processed"], summary["failed"]) == (0, 0)
+    assert facts.calls - before == 7
+    clock.advance(days=1)
+    facts.mode = "ok"
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert (summary["processed"], summary["failed"]) == (7, 0)
+
+
+def test_a_recheck_that_fails_keeps_what_the_last_lookup_found_and_is_due_the_next_day():
+    """Table 4.9: a lookup that fails during a recheck leaves the post as the last lookup left it
+    (searched, with the time of that lookup) and moves only its next recheck to the next day."""
+    facts, clock = FakeFactChecks(), Clock()
+    client, _ = make(fact_checks=facts, clock=clock)
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    searched = client.get(f"/posts/{post_id}").json()
+    assert searched["fact_check"]["searched"] is True
+    history = client.get(f"/posts/{post_id}/history").json()
+    clock.advance(days=1)
+    facts.mode = "error"
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert (summary["processed"], summary["failed"]) == (0, 1)
+    after = client.get(f"/posts/{post_id}").json()
+    assert after["fact_check"]["searched"] is True
+    assert after["fact_check"]["last_searched_at"] == searched["fact_check"]["last_searched_at"]
+    assert after["fact_check"]["next_recheck_at"] == "2026-10-14T04:00:00Z"
+    assert after["score"]["trust_index"] == searched["score"]["trust_index"]
+    assert client.get(f"/posts/{post_id}/history").json() == history
+    calls = facts.calls
+    # Two hours later, the same day: nothing is due, and the API is not called.
+    clock.advance(hours=2)
+    assert client.post("/internal/recheck", headers=SCHED).json()["failed"] == 0
+    assert facts.calls == calls
+    clock.advance(days=1)
+    facts.mode = "ok"
+    assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 1
+
+
+def test_a_post_scored_from_the_page_text_is_not_listed_as_needing_votes():
+    """4.1.3: text taken from the page, like pasted text, may hold a third party's personal data;
+    only a post read from X is listed."""
+    client, _ = make(reader=FakeReader("hang"))
+    body = {"url": BUSES, "page_text": "Text the page shows."}
+    result = client.post("/checks", json=body).json()["result"]
+    assert result["post"]["read_via"] == "page_text" and result["score"]["band"] == "uncertain"
+    assert client.get("/needs-votes", headers=auth("tok-alice")).json()["posts"] == []
+
+
+class SlowLookups(FakeFactChecks):
+    """Each lookup moves the service's clock by `minutes`, as a slow fact-check API would."""
+
+    def __init__(self, clock, minutes):
+        super().__init__("error")
+        self.clock, self.minutes = clock, minutes
+
+    def lookup(self, post):
+        if self.mode == "ok":
+            self.clock.advance(minutes=self.minutes)
+        return super().lookup(post)
+
+
+def test_a_recheck_run_stops_after_ten_minutes_and_the_next_run_takes_the_rest():
+    """4.2.3: a run takes posts for 10 minutes at most; the rest wait for the next run, counted
+    as left, as the posts over K are."""
+    clock = Clock()
+    facts = SlowLookups(clock, minutes=6)
+    client, _ = make(fact_checks=facts, clock=clock)
+    assert client.app.state.service.settings.recheck_max_seconds == 600
+    for n in range(4):
+        client.post("/checks", json={"text": f"Claim number {n}."})
+    clock.advance(days=1)
+    facts.mode = "ok"
+    before = facts.calls
+    # Six minutes after the first post, twelve after the second: the run stops there.
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert (summary["processed"], summary["failed"]) == (2, 2)
+    assert facts.calls - before == 2
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert (summary["processed"], summary["failed"]) == (2, 0)
+    assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 0
 
 
 def test_a_second_run_of_a_job_while_one_holds_the_lease_is_409():
-    facts = FakeFactChecks("error")  # the first lookup fails: the post is due at the next run
+    facts, clock = FakeFactChecks("error"), Clock()  # the lookup fails: due the next day
     client, _ = make(
         Settings(firebase_project_id="test", external_timeout_s=2.0, task_lease_s=5.0),
         fact_checks=facts,
+        clock=clock,
     )
     client.post("/checks", json={"url": BUSES})
+    clock.advance(days=1)
     # The run now holds the lease for HANG (1 s, under the 2 s budget): longer than a contender's
     # retry pause on the emulator, so the second trigger finds the registration whichever side
     # of the first one's commit its read falls on.

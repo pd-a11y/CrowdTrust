@@ -356,7 +356,7 @@ export interface paths {
          * Health
          * @description Cloud Run's startup probe and Cloud Monitoring's uptime check (system design 4.1.9, 4.2.5). It answers
          *     200 once the model is loaded, with `status` `maintenance` while MAINTENANCE_MODE holds the public
-         *     routes at 503, and 503 `service_unavailable` while the model is still loading, so an instance that is
+         *     and the internal routes at 503, and 503 `service_unavailable` while the model is still loading, so an instance that is
          *     starting gets no traffic. No sign-in, no rate limit, nothing personal. The path is not `/healthz`:
          *     Cloud Run reserves some paths that end in `z`.
          */
@@ -1515,6 +1515,7 @@ export interface operations {
             200: components["responses"]["RunDone"];
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["AlreadyRunning"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     runChainBatch: {
@@ -1532,6 +1533,7 @@ export interface operations {
             200: components["responses"]["RunDone"];
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["AlreadyRunning"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     runChainDaily: {
@@ -1552,6 +1554,7 @@ export interface operations {
             200: components["responses"]["RunDone"];
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["AlreadyRunning"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
 }

@@ -580,7 +580,7 @@ def test_t_covers_the_rate_limit_and_nothing_is_registered_once_it_has_passed():
     assert late.json()["code"] == "service_unavailable" and late.json()["retry_after"] == 5
     assert store.get_post(BUSES_ID) is None and count_documents(store, "checks") == 0
     assert reader.calls == 0
-    assert client.app.state.service.metrics.snapshot()["check_failed:timeout"] == 1
+    assert client.app.state.service.metrics.snapshot()["check_attempt_failed:timeout"] == 1
 
 
 # ------------------------------------------------------------------ check_failed (B.2)

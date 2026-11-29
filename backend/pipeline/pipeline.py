@@ -9,10 +9,11 @@ is also cut to what is left of the request's limit T (4.2.1), when the service p
 """
 
 import threading
+import time
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 
-from ..metrics import Metrics
+from ..metrics import Metrics, record_call
 from ..settings import Settings
 from ..times import iso
 from .budget import Budgets, Deadline, StepFailed, StepTimeout
@@ -41,6 +42,12 @@ from .stubs import StubFactChecks, StubGate, StubMachine, StubReader
 
 def failure_kind(error: Exception) -> str:
     return "timeout" if isinstance(error, StepTimeout) else "error"
+
+
+def answered(error: StepFailed) -> bool:
+    """Whether the reader's failure is X's answer about the post (private, deleted), not X
+    failing: such a call answered, and the request line records no error for it."""
+    return isinstance(error.cause, Unreadable)
 
 
 @dataclass
@@ -112,11 +119,21 @@ def _is_day(value: object) -> bool:
     return True
 
 
-class ScoreUnavailable(Exception):
+class StepUnavailable(Exception):
+    """A step a check cannot do without did not answer. `kind` is how: `timeout` or `error`. The
+    service counts the failed attempt under the post's id (table 4.10), which the pipeline does
+    not know."""
+
+    def __init__(self, kind: str = "error"):
+        super().__init__(kind)
+        self.kind = kind
+
+
+class ScoreUnavailable(StepUnavailable):
     """The machine score did not arrive: a check cannot end without one."""
 
 
-class GateUnavailable(Exception):
+class GateUnavailable(StepUnavailable):
     """The relevance gate failed or ran over its limit: no result can be given (table 4.9)."""
 
 
@@ -141,9 +158,12 @@ def _capped(seconds: float, deadline: Deadline | None) -> float:
     return seconds if deadline is None else deadline.cap(seconds)
 
 
-def _missed(error: Exception, deadline: Deadline | None) -> None:
-    """A wait that ran out because T passed is the request's limit, not the step's failure."""
-    if isinstance(error, StepTimeout) and deadline is not None and deadline.passed():
+def _missed(error: Exception, deadline: Deadline | None, cut: bool) -> None:
+    """A wait that ran out because T passed is the request's limit, not the step's failure. `cut`
+    says the step waited under what was left of T, shorter than its own limit: such a wait running
+    out is T running out, whatever the clock reads a moment later (a coarse clock can still read
+    a few milliseconds before T then, and the timeout would be taken for the step's own)."""
+    if isinstance(error, StepTimeout) and deadline is not None and (cut or deadline.passed()):
         raise DeadlinePassed() from error
 
 
@@ -170,19 +190,24 @@ class Pipeline:
         """
         if request.text is not None:
             return ReadPost("text", "pasted", None, None, None, request.text.strip())
+        started = time.monotonic()
+        own = self.settings.external_timeout_s
+        limit = _capped(own, deadline)
         try:
-            return self.budgets.run(
-                "reader",
-                lambda: self.reader.read(request.url),
-                _capped(self.settings.external_timeout_s, deadline),
-            )
+            read = self.budgets.run("reader", lambda: self.reader.read(request.url), limit)
         except StepFailed as error:
-            if isinstance(error.cause, Unreadable):
+            if answered(error):
+                record_call("oembed", started)
                 raise Unreadable(error.cause.reason) from error
+            record_call("oembed", started, "error")
             self.metrics.event("external_failure", dependency="oembed", kind="error")
         except StepTimeout as error:
-            _missed(error, deadline)
+            record_call("oembed", started, "timeout")
+            _missed(error, deadline, limit < own)
             self.metrics.event("external_failure", dependency="oembed", kind="timeout")
+        else:
+            record_call("oembed", started)
+            return read
         raise Unreadable("unavailable")
 
     def run(
@@ -209,40 +234,48 @@ class Pipeline:
 
         # The lookup and the model run side by side, so step 5 takes the longer of the two
         # (4.2.4): one limit of N seconds, taken once before both start.
-        both = Deadline(_capped(self.settings.external_timeout_s, deadline))
+        own = self.settings.external_timeout_s
+        both = Deadline(_capped(own, deadline))
+        cut = both.seconds < own
+        # The lookup's duration counts from here: it starts with the model and is waited for
+        # after it, so it is at most the longer of the two.
+        lookup_started = time.monotonic()
         facts_future = self.budgets.submit(lambda: self._fact_check(post))
         machine_future = self.budgets.submit(lambda: self._machine(post, author))
         try:
             machine = self.budgets.wait("machine", machine_future, both.left())
         except (StepTimeout, StepFailed) as error:
-            _missed(error, deadline)
+            _missed(error, deadline, cut)
             # A score cannot be missing: the check fails and the client tries again. Its reasons
             # come with it, so they cannot fail on their own (4.1.5).
-            self.metrics.event("check_failed", step="machine", kind=failure_kind(error))
-            raise ScoreUnavailable() from error
+            raise ScoreUnavailable(failure_kind(error)) from error
 
         try:
             found = self.budgets.wait("fact_checks", facts_future, both.left())
+            record_call("fact_check_tools", lookup_started)
             fact_check = self._searched(found, now)
         except (StepTimeout, StepFailed) as error:
-            _missed(error, deadline)
+            record_call("fact_check_tools", lookup_started, failure_kind(error))
+            _missed(error, deadline, cut)
             # Only the fact-check evidence is lost: the post keeps its blended score and is searched
-            # again tomorrow.
+            # again tomorrow. The service counts the degraded check once it is stored.
             self._lookup_failed(error)
-            self.metrics.event("degraded_check", kind="searched_false")
             fact_check = not_searched()
         return Outcome(gate, machine, fact_check)
 
     def lookup(self, post: ReadPost, now: datetime | None = None) -> FactCheckResult:
         """A recheck's search (UC-09) under its budget: always a record, with `searched` False
         when the lookup failed, ran over its limit or broke the record's rules (each counted)."""
+        started = time.monotonic()
         try:
             found = self.budgets.run(
                 "fact_checks", lambda: self._fact_check(post), self.settings.external_timeout_s
             )
         except (StepTimeout, StepFailed) as error:
+            record_call("fact_check_tools", started, failure_kind(error))
             self._lookup_failed(error)
             return not_searched()
+        record_call("fact_check_tools", started)
         return self._searched(found, now)
 
     def _fact_check(self, post: ReadPost) -> FactCheckResult | None:
@@ -344,13 +377,13 @@ class Pipeline:
         a pass: a pass would store a result no gate judged, marked overridden for every visitor,
         though nobody chose "Check anyway".
         """
-        limit = _capped(self.settings.gate_timeout_s, deadline)
+        own = self.settings.gate_timeout_s
+        limit = _capped(own, deadline)
         try:
             return self.budgets.run("gate", lambda: self.gate.check(text), limit)
         except (StepTimeout, StepFailed) as error:
-            _missed(error, deadline)
-            self.metrics.event("check_failed", step="gate", kind=failure_kind(error))
-            raise GateUnavailable() from error
+            _missed(error, deadline, limit < own)
+            raise GateUnavailable(failure_kind(error)) from error
 
     def _machine(self, read: ReadPost, author: AuthorRecord | None) -> MachineResult:
         """Step 5b: the machine score.

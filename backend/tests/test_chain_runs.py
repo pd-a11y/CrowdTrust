@@ -4,11 +4,16 @@ confirmations; the receipt's wait; a run stopped anywhere and run again sends ev
 day's root exactly once (4.3); a lease taken over stops the run; and one anchor and one
 DayRecorded per day, back-filled in date order."""
 
+from datetime import UTC, datetime
+
 import pytest
 
 from backend.adapters.chain import ChainError, FakeChain, Receipt
+from backend.adapters.store import DayAnchor, HistoryEntry
 from backend.pipeline.audit import leaf_hash, merkle_root
+from backend.pipeline.chain_recorder import ready_at
 from backend.pipeline.verify import check_days, passed
+from backend.times import iso
 
 from .conftest import auth
 from .test_chain import (
@@ -599,30 +604,172 @@ def test_a_vote_entry_closed_by_the_daily_run_goes_with_the_next_batch_run():
     assert votes["chain_status"] == "on_chain"
 
 
-def test_each_batch_run_logs_the_backlog_and_the_oldest_entrys_age(monkeypatch):
-    """Table 4.10: the entries waiting for the chain and the age of the oldest, every batch run."""
+def test_both_chain_summaries_carry_the_backlog_at_the_end_of_the_run():
+    """Table 4.10: the entries waiting for the chain and how long the oldest of them has waited
+    since it was closed, measured when the run ends."""
     clock = Clock()
-    client = make(FakeChain(), clock)
-    for text in (None, "Claim one.", "Claim two."):
+    client = make(FakeChain("drop"), clock)
+    checked(client)
+    clock.advance(minutes=5)
+    for text in ("Claim one.", "Claim two."):
         checked(client, text)
-    clock.advance(minutes=10)
-    metrics, logged = client.app.state.service.metrics, []
+    clock.advance(minutes=5)
+    summary = run(client, "batch")
+    # Two were sent and are not mined: all three still wait, the first one for ten minutes and
+    # the others for five. The age is the oldest one's.
+    assert (summary["processed"], summary["pending"], summary["oldest_pending_seconds"]) == (
+        2,
+        3,
+        600,
+    )
+    clock.advance(minutes=5)
+    summary = run(client, "daily")
+    assert (summary["pending"], summary["oldest_pending_seconds"]) == (3, 900)
+    assert "due_left" not in summary
+
+
+def test_a_votes_entry_has_waited_since_it_was_closed_not_since_its_last_vote():
+    """Table 4.10: a votes entry can be sent only once it is closed, here by the daily run at
+    00:10, so its wait counts from then, not from its last vote at 18:00 the day before."""
+    chain, clock = FakeChain(), Clock()
+    client = make(chain, clock)
+    post_id = checked(client)
+    client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    run(client, "batch")
+    confirm(chain, AT)
+    assert run(client, "batch")["pending"] == 0
+    clock.advance(hours=6, minutes=10)  # 00:10 in Kuala Lumpur, the next day
+    summary = run(client, "daily")
+    assert (summary["pending"], summary["oldest_pending_seconds"]) == (1, 0)
+    votes = client.app.state.service.store.get_entry(post_id, 2)
+    assert (votes.cause, votes.closed_at) == ("votes", iso(clock.now))
+    assert votes.at < votes.closed_at
+    clock.advance(minutes=30)
+    # Sent by this run and not mined yet: it has waited the half hour since it was closed.
+    summary = run(client, "batch")
+    assert (summary["pending"], summary["oldest_pending_seconds"]) == (1, 1800)
+
+
+def test_the_wait_of_an_entry_counts_from_its_closing_and_from_its_time_without_one():
+    entry = HistoryEntry("x:1", 2, "2026-10-12T06:00:00Z", "2026-10-12", 50, 51, "votes")
+    assert ready_at(entry) == datetime(2026, 10, 12, 6, 0, tzinfo=UTC)
+    entry.closed_at = "2026-10-12T09:00:00Z"
+    assert ready_at(entry) == datetime(2026, 10, 12, 9, 0, tzinfo=UTC)
+
+
+class Wallet(FakeChain):
+    """A fake chain whose balance the test sets; None makes the read fail."""
+
+    def __init__(self, balance):
+        super().__init__()
+        self.balance = balance
+
+    def balance_wei(self):
+        if self.balance is None:
+            raise ChainError("the RPC provider did not answer")
+        return self.balance
+
+
+def logged(monkeypatch, client, name):
+    """The fields of every `name` event the service logs from now on."""
+    metrics, found = client.app.state.service.metrics, []
     original = metrics.event
 
-    def event(name, **fields):
-        logged.append((name, fields))
-        original(name, **fields)
+    def event(event_name, **fields):
+        if event_name == name:
+            found.append(fields)
+        original(event_name, **fields)
 
     monkeypatch.setattr(metrics, "event", event)
+    return found
+
+
+ETH = 10**18
+
+
+def anchored(store, day, balance_wei):
+    """A day's anchor already recorded, with the balance its daily run read."""
+    store.put_anchor(
+        DayAnchor(
+            day=day,
+            leaves_before=0,
+            entry_count=0,
+            merkle_root="00" * 32,
+            subtree_hashes=[],
+            tx_hash="0x" + "ab" * 32,
+            recorded_at="2026-11-01T00:00:00Z",
+            balance_wei=None if balance_wei is None else str(balance_wei),
+        )
+    )
+
+
+@pytest.mark.parametrize("job", ["batch", "daily"])
+def test_every_chain_run_carries_the_balance_it_read_at_its_start(monkeypatch, job):
+    client = make(Wallet(ETH))
+    low = logged(monkeypatch, client, "chain_balance_low")
+    summary = run(client, job)
+    assert (summary["balance_wei"], summary["balance_days_left"]) == (str(ETH), None)
+    assert low == []
+
+
+@pytest.mark.parametrize("job", ["batch", "daily"])
+def test_a_balance_that_cannot_be_read_is_null_and_a_failure_of_the_chain(monkeypatch, job):
+    client = make(Wallet(None))
+    failures = logged(monkeypatch, client, "external_failure")
+    summary = run(client, job)
+    assert (summary["balance_wei"], summary["balance_days_left"]) == (None, None)
+    assert failures == [{"dependency": "chain", "kind": "error"}]
+
+
+def test_a_balance_below_the_threshold_warns_once(monkeypatch):
+    client = make(Wallet(ETH // 100))  # 0.01 ETH, under 0.05
+    low = logged(monkeypatch, client, "chain_balance_low")
     run(client, "batch")
-    backlog = [fields for name, fields in logged if name == "chain_backlog"]
-    assert backlog == [{"backlog": 3, "oldest_pending_s": 600}]
-    clock.advance(minutes=5)
-    run(client, "batch")
-    assert [f for n, f in logged if n == "chain_backlog"][-1] == {
-        "backlog": 3,
-        "oldest_pending_s": 900,
-    }
+    assert low == [{"reason": "threshold", "balance_wei": str(ETH // 100)}]
+
+
+def test_the_days_left_come_from_the_anchor_a_week_before_the_newest(monkeypatch):
+    """Table 4.10: 0.2 ETH a week ago and 0.1 ETH now is 0.1 ETH a week, so 7 days are left, fewer
+    than 14: a warning, though the balance is over 0.05 ETH."""
+    chain = Wallet(ETH // 10)
+    client = make(chain)
+    store = client.app.state.service.store
+    anchored(store, "2026-10-30", ETH // 5)
+    anchored(store, "2026-11-06", ETH // 8)
+    low = logged(monkeypatch, client, "chain_balance_low")
+    summary = run(client, "batch")
+    assert summary["balance_days_left"] == 7.0
+    assert low == [{"reason": "runway", "balance_wei": str(ETH // 10), "balance_days_left": 7.0}]
+    # Spending a twentieth of that leaves 140 days: no warning.
+    anchored(store, "2026-10-30", ETH // 10 + ETH // 200)
+    summary = run(client, "batch")
+    assert summary["balance_days_left"] == 140.0 and len(low) == 1
+
+
+@pytest.mark.parametrize(
+    "week_before", [ETH // 20, ETH // 10, None], ids=["top-up", "same", "none"]
+)
+def test_no_days_left_after_a_top_up_or_without_last_weeks_balance(monkeypatch, week_before):
+    client = make(Wallet(ETH // 10))
+    store = client.app.state.service.store
+    anchored(store, "2026-10-30", week_before)
+    anchored(store, "2026-11-06", ETH // 8)
+    low = logged(monkeypatch, client, "chain_balance_low")
+    assert run(client, "batch")["balance_days_left"] is None
+    assert low == []
+
+
+def test_the_daily_run_keeps_the_balance_it_read_on_the_days_anchor():
+    chain, clock = Wallet(ETH // 3), Clock()
+    client = make(chain, clock)
+    checked(client)
+    clock.advance(days=1)
+    run(client, "daily")
+    assert client.app.state.service.store.get_anchor(DAY_1).balance_wei == str(ETH // 3)
+    chain.balance = None
+    clock.advance(days=1)
+    run(client, "daily")
+    assert client.app.state.service.store.get_anchor(DAY_2).balance_wei is None
 
 
 def test_the_registration_keeps_the_slot_and_has_no_expiry():
@@ -678,20 +825,23 @@ class CountingChainStore(CountingStore):
 
 
 def test_the_reads_and_writes_of_a_batch_run_and_a_daily_run():
-    """Beside table 4.8. A batch run that sends n entries, confirmed within its wait: 2n + 9
-    reads and n + 5 writes. A daily run with one day to anchor, V vote entries to close and L
-    leaves: 3V + L + 17 reads and V + 8 writes (each closing transaction and the anchor's own
-    read the registration first, C.7)."""
+    """Beside table 4.8. A batch run that sends n entries, confirmed within its wait, before any
+    day is anchored: 2n + 12 reads and n + 5 writes. A daily run with one day to anchor, V vote
+    entries to close and L leaves: 3V + L + 21 reads and V + 8 writes (each closing transaction
+    and the anchor's own read the registration first, C.7). Of those reads, table 4.10's figures
+    take the newest anchor and the one a week before it (the wallet's days left; a batch run
+    before the first anchor reads only the first) and, at the end, a page of the pending entries
+    and their count (the backlog)."""
     chain, clock, store = FakeChain(), Clock(), CountingChainStore()
     client = make(chain, clock, store, sleep=lambda s: chain.mine(AT), chain_receipt_wait_s=180)
     first = checked(client)
     checked(client, "Buses are free from Monday.")
     store.reset()
     assert run(client, "batch")["processed"] == 2
-    assert (len(store.reads), len(store.writes)) == (2 * 2 + 9, 2 + 5)
+    assert (len(store.reads), len(store.writes)) == (2 * 2 + 12, 2 + 5)
     store.reset()
     assert run(client, "batch")["processed"] == 0
-    assert (len(store.reads), len(store.writes)) == (6, 2)
+    assert (len(store.reads), len(store.writes)) == (9, 2)
 
     clock.advance(days=1)
     run(client, "daily")  # day 1, so that day 2 has an anchor before it
@@ -702,4 +852,4 @@ def test_the_reads_and_writes_of_a_batch_run_and_a_daily_run():
     store.reset()
     assert run(client, "daily")["processed"] == 1
     v, leaves = 1, 2  # the vote entry, closed by the run, and the day's first score
-    assert (len(store.reads), len(store.writes)) == (3 * v + leaves + 17, v + 8)
+    assert (len(store.reads), len(store.writes)) == (3 * v + leaves + 21, v + 8)

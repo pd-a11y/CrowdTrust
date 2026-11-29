@@ -421,6 +421,11 @@ def test_a_verdict_equal_to_the_index_closes_the_open_entry_in_its_transaction()
     assert closed["entry_hash"] is not None, "closed by the verdict, before the daily task"
     fields = audit_fields({**closed, "real_votes": 1, "fake_votes": 1}, body["post_key"])
     assert entry_hash(fields) == closed["entry_hash"]
+    # It waits for the chain from the verdict's moment, a day after its last vote (table 4.10),
+    # and the route returns nothing of that.
+    stored = client.app.state.service.store.get_entry(post_id, 2)
+    assert stored.closed_at == iso(clock.now) and stored.at < stored.closed_at
+    assert "closed_at" not in closed
     record = client.app.state.service.store.get_post(post_id)
     assert record.score["basis"] == "fact_check" and record.voting_open is False
 

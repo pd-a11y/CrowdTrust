@@ -1,4 +1,4 @@
-"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.7)."""
+"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.8)."""
 
 from typing import Literal, Self
 
@@ -274,6 +274,9 @@ class NeedsVotesList(Model):
 
 
 class RunSummary(Model):
+    """What one scheduled run did; the fields after `merkle_root` are table 4.10's, each present
+    only for the jobs it applies to."""
+
     job: Literal["recheck", "chain_batch", "chain_daily"]
     started_at: str
     finished_at: str
@@ -281,6 +284,11 @@ class RunSummary(Model):
     failed: int = Field(ge=0)
     tx_hashes: list[str] | None = None
     merkle_root: str | None = None
+    pending: int | None = Field(default=None, ge=0)
+    oldest_pending_seconds: int | None = Field(default=None, ge=0)
+    due_left: int | None = Field(default=None, ge=0)
+    balance_wei: str | None = Field(default=None, pattern=r"^[0-9]+$")
+    balance_days_left: float | None = None
 
 
 class ExplanationWord(Model):

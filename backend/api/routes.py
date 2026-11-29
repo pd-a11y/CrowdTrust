@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, Path, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
-from .. import logs
+from .. import logs, metrics
 from ..pipeline.budget import Deadline
 from ..pipeline.interfaces import CheckRequest
 from ..service.errors import ServiceError
@@ -34,6 +34,8 @@ log = logging.getLogger(logs.LOGGER)
 
 # 4.1.3: the client's version goes to the log line; a longer header is cut, not refused.
 CLIENT_VERSION_LOGGED = 64
+# FR-HS-9: what the catch-all handler (api/errors.py) answers for an exception a route raised.
+UNHANDLED_STATUS = 503
 
 
 def create_api(
@@ -45,7 +47,7 @@ def create_api(
 ) -> FastAPI:
     """The verifier is needed only with the public routes, the scheduler's only with the internal
     ones."""
-    app = FastAPI(title="CrowdTrust API", version="1.7.0")
+    app = FastAPI(title="CrowdTrust API", version="1.8.0")
     app.state.service = service
 
     # A middleware added later runs outside the ones added before it: the log line is outermost,
@@ -81,38 +83,44 @@ def create_api(
 
     @app.middleware("http")
     async def log_request(request: Request, call_next):
-        """One JSON log line per request (4.1.7), with the client's version when the request names
-        it (4.1.3)."""
+        """One JSON log line per request (4.1.7, 4.2.5), also for a request whose handler raised:
+        the catch-all handler that answers it 503 sits outside this middleware, so the line is
+        written here with that status and the exception goes on to it."""
         started = time.monotonic()
-        response = await call_next(request)
-        trace = request.headers.get("X-Cloud-Trace-Context", "").split("/")[0]
-        line = {
-            "request_id": trace or uuid.uuid4().hex[:16],
-            "method": request.method,
-            "path": request.url.path,
-            "status": response.status_code,
-            "ms": round((time.monotonic() - started) * 1000),
-        }
-        client_version = request.headers.get("X-Client-Version")
-        if client_version is not None:
-            line["client_version"] = client_version[:CLIENT_VERSION_LOGGED]
-        log.info(json.dumps(line))
+        record, token = metrics.start_request()
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.info(json.dumps(request_line(request, UNHANDLED_STATUS, started, record)))
+            raise
+        finally:
+            metrics.end_request(token)
+        log.info(json.dumps(request_line(request, response.status_code, started, record)))
         return response
 
     # Figure 4.1: the API layer limits (FR-VT-4, 4.1.7), before the service is called.
     def rate_limit(
-        key: str, per_minute: int, per_day: int | None, message: str, daily_503: bool = False
+        limit: str,
+        key: str,
+        per_minute: int,
+        per_day: int | None,
+        message: str,
+        daily_503: bool = False,
     ) -> None:
-        """429 rate_limited with retry_after; over the daily limit D of the checks, 503 (C.2)."""
+        """429 rate_limited with retry_after; over the daily limit D of the checks, 503 (C.2).
+        Each refusal is an event of table 4.10 named by its `limit` (checks, votes, feedback,
+        reports) and window, never by its key, which holds an IP address or an account."""
         refused = limits.hit(key, per_minute, per_day)
         if refused is None:
             return
         if daily_503 and refused.window == "day":
+            service.metrics.event("checks_daily_limit")
             raise ServiceError(
                 "service_unavailable",
                 "The day's checks from this address are used up.",
                 retry_after=refused.retry_after,
             )
+        service.metrics.event("rate_limited", limit=limit, window=refused.window)
         raise ServiceError("rate_limited", message, retry_after=refused.retry_after)
 
     def caller(request: Request) -> Identity | None:
@@ -124,10 +132,23 @@ def create_api(
             return None
         if not header.startswith("Bearer "):
             raise ServiceError("unauthorized", "Use a Bearer token.")
+        return verified(header.removeprefix("Bearer ").strip())
+
+    def verified(token: str) -> Identity:
+        """The token checked by Firebase Authentication, one external call of the request line
+        (4.2.5): a token it refuses is an answer, not a failure; keys it cannot fetch are the
+        error class `keys`."""
+        started = time.monotonic()
         try:
-            return verifier.verify(header.removeprefix("Bearer ").strip())
+            who = verifier.verify(token)
         except InvalidToken as error:
+            metrics.record_call("auth", started)
             raise ServiceError("unauthorized", "The ID token is not valid.") from error
+        except VerifierUnavailable:
+            metrics.record_call("auth", started, "keys")
+            raise
+        metrics.record_call("auth", started)
+        return who
 
     def keys_unavailable(route: str) -> None:
         service.metrics.event("external_failure", dependency="auth", kind="keys", route=route)
@@ -179,6 +200,32 @@ def create_api(
     return app
 
 
+def request_line(
+    request: Request, status: int, started: float, record: metrics.RequestRecord
+) -> dict:
+    """The fields of the request line (4.2.5, C.8): the request id, the method, the path, the
+    status and the duration; the client's version when the request names it (4.1.3); the post id
+    of a check; and the external calls, one item per dependency, left out when there was none.
+    Never an IP address, an email or a post's text."""
+    trace = request.headers.get("X-Cloud-Trace-Context", "").split("/")[0]
+    line = {
+        "request_id": trace or uuid.uuid4().hex[:16],
+        "method": request.method,
+        "path": request.url.path,
+        "status": status,
+        "ms": round((time.monotonic() - started) * 1000),
+    }
+    client_version = request.headers.get("X-Client-Version")
+    if client_version is not None:
+        line["client_version"] = client_version[:CLIENT_VERSION_LOGGED]
+    if record.post_id is not None:
+        line["post_id"] = record.post_id
+    calls = record.calls()
+    if calls:
+        line["calls"] = calls
+    return line
+
+
 def health_route(app: FastAPI, service: Service, settings: Settings) -> None:
     """GET /health, on both services: the startup probe of each (C.4)."""
 
@@ -204,7 +251,7 @@ def public_routes(
         # 4.1.7: the checks and the word-level explanation (B.6) share one key per IP.
         key = f"checks__{client_ip(request)}"
         per_minute, per_day = settings.checks_per_minute, settings.checks_per_day
-        rate_limit(key, per_minute, per_day, "Too many checks.", daily_503=True)
+        rate_limit("checks", key, per_minute, per_day, "Too many checks.", daily_503=True)
 
     @app.post("/checks", response_model=models.Check, response_model_exclude_unset=True)
     def create_check(
@@ -240,7 +287,7 @@ def public_routes(
     @app.post("/posts/{post_id}/vote", response_model=models.VoteResult)
     def vote(post_id: str, body: models.VoteRequest, who: Required):
         per_minute, per_day = settings.votes_per_minute, settings.votes_per_day
-        rate_limit(f"votes__{who.uid}", per_minute, per_day, "Too many votes.")
+        rate_limit("votes", f"votes__{who.uid}", per_minute, per_day, "Too many votes.")
         return service.vote(post_id, body.vote, who)
 
     @app.get("/posts/{post_id}/explanation", response_model=models.Explanation)
@@ -254,14 +301,16 @@ def public_routes(
         # so not counted.
         if who is not None:
             per_minute = settings.feedback_per_minute
-            rate_limit(f"feedback__{who.uid}", per_minute, None, "Too many answers.")
+            key = f"feedback__{who.uid}"
+            rate_limit("feedback", key, per_minute, None, "Too many answers.")
         service.rate_explanation(post_id, body.helpful, who)
         return Response(status_code=204)
 
     @app.post("/posts/{post_id}/reports", status_code=204)
     def report_problem(post_id: str, body: models.ReportRequest, who: Optional, request: Request):
         per_minute, per_day = settings.reports_per_minute, settings.reports_per_day
-        rate_limit(f"reports__{client_ip(request)}", per_minute, per_day, "Too many reports.")
+        key = f"reports__{client_ip(request)}"
+        rate_limit("reports", key, per_minute, per_day, "Too many reports.")
         service.report_problem(post_id, body.option, body.note)
         return Response(status_code=204)
 

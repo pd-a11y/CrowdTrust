@@ -150,6 +150,7 @@ def test_after_a_correction_the_score_is_the_blended_index_and_the_settlement_is
         "before": 10,
         "after": record.score["trust_index"],
         "votes_reversed": 2,
+        "votes_voided": 0,
         "author_reversed": True,
         "voting_reopens_on": "2026-10-14",
     }

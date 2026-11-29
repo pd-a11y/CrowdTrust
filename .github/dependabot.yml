@@ -5,6 +5,14 @@
 # The minor and patch updates of one place come together, in one pull request, so that a week
 # brings a handful of pull requests and not one per package. A major update is not in the group:
 # it comes on its own, to be read on its own.
+#
+# Two major updates are not offered at all to the front-end packages, because they cannot be
+# taken by themselves:
+# - typescript: the linter (typescript-eslint) and the contract's type generator
+#   (openapi-typescript) each accept TypeScript up to a version of their own. With a newer one
+#   the package cannot even be installed. Raise TypeScript by hand, together with them.
+# - @types/node: the types follow the Node version the project runs (CI's node-version), so
+#   they change when that does.
 version: 2
 updates:
   - package-ecosystem: pip
@@ -23,6 +31,11 @@ updates:
       minor-and-patch:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /extension
     schedule:
@@ -31,6 +44,11 @@ updates:
       minor-and-patch:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

@@ -49,6 +49,10 @@ jobs:
           fetch-depth: 2
       - name: Which jobs this change needs
         id: areas
+        # The shell is named for its `pipefail`: the rule's script runs inside a pipe, and a
+        # script that breaks must fail this job, not pass with no answer. The jobs that wait
+        # for the answer run all the same.
+        shell: bash
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}

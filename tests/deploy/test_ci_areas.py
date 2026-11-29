@@ -2,11 +2,14 @@
 depend on its answer): a change of the backend's side alone skips the two front-end jobs, a change
 of the front end's sources alone skips the backend's tests and the image, and anything else runs
 everything. The tests also hold the two lists to the repository, so that the rule cannot skip a
-job that reads what changed."""
+job that reads what changed, and they run the workflow's step against git repositories made for
+the purpose, as the runner would."""
 
 import importlib.util
+import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
@@ -225,6 +228,8 @@ def test_hygiene_answers_before_its_own_checks_and_from_the_changes_base():
     checkout, answer, *checks = job["steps"]
     assert checkout["uses"].startswith("actions/checkout@") and checkout["with"]["fetch-depth"] == 2
     assert answer["id"] == "areas"
+    # The rule's script runs inside a pipe; only a named shell fails the step when it breaks.
+    assert answer["shell"] == "bash"
     run = answer["run"]
     # A pull request is read against the first parent of its merge commit, a push against the
     # commit before it; both names of a renamed file are listed.
@@ -241,3 +246,234 @@ def test_hygiene_answers_before_its_own_checks_and_from_the_changes_base():
     # Its own checks come after, so the answer exists also when one of them fails.
     assert any("check_repo.py" in str(step.get("run", "")) for step in checks)
     assert any("infra/config.py check" in str(step.get("run", "")) for step in checks)
+
+
+# ---------------------------------------------------------------- the step, run against git
+
+
+BASH, GIT = shutil.which("bash"), shutil.which("git")
+# On Windows the first bash on PATH may be the launcher of the Linux subsystem, which does not see
+# these paths: skipped there.
+runs_the_step = pytest.mark.skipif(
+    GIT is None or BASH is None or "system32" in BASH.lower(),
+    reason="needs git and a POSIX bash on PATH",
+)
+ANSWER = {
+    BOTH: "backend=true\nfrontend=true\n",
+    BACKEND: "backend=true\nfrontend=false\n",
+    FRONTEND: "backend=false\nfrontend=true\n",
+}
+# How the runner starts the script of a `run` step, by the shell the step names (None: no shell
+# named).
+SHELL_FLAGS = {None: ["-e"], "bash": ["--noprofile", "--norc", "-eo", "pipefail"]}
+
+
+class Hub:
+    """The repository as GitHub holds it, a clone to commit in, and the runner's part of a run:
+    its checkout of the one commit, as deep as the workflow asks, and the step's script, taken
+    from the workflow and started as the runner starts it."""
+
+    def __init__(self, tmp: pathlib.Path):
+        self.tmp, self.origin, self.clone, self.count = tmp, tmp / "origin.git", tmp / "clone", 0
+        job = workflow()["jobs"]["hygiene"]
+        checkout, answer, *_ = job["steps"]
+        # The step's own `shell` is the one that counts: nothing above it sets a default.
+        assert "defaults" not in job and "defaults" not in workflow()
+        self.flags = SHELL_FLAGS[answer.get("shell")]
+        self.depth = checkout["with"]["fetch-depth"]
+        self.script = tmp / "step.sh"
+        self.script.write_text(answer["run"], encoding="utf-8", newline="\n")
+        # The runner has a `python3`; here it is the interpreter of these tests.
+        tools = tmp / "bin"
+        tools.mkdir()
+        python = f'#!/usr/bin/env bash\nexec "{pathlib.Path(sys.executable).as_posix()}" "$@"\n'
+        (tools / "python3").write_text(python, encoding="utf-8", newline="\n")
+        (tools / "python3").chmod(0o755)
+        # No setting of this machine's git, and no repository git was started from, reaches these.
+        (tmp / "gitconfig").write_text("", encoding="utf-8")
+        self.env = {
+            **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "GIT_CONFIG_GLOBAL": str(tmp / "gitconfig"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+        self.git(tmp, "init", "--quiet", "--bare", str(self.origin))
+        # GitHub hands out a commit that a ref reaches when it is asked for by its id.
+        self.git(self.origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+        self.git(tmp, "init", "--quiet", str(self.clone))
+        self.git(self.clone, "remote", "add", "origin", str(self.origin))
+        rule = self.clone / SCRIPT.relative_to(ROOT)
+        rule.parent.mkdir(parents=True)
+        shutil.copy(SCRIPT, rule)
+        self.base = self.commit(
+            {"backend/a.py": "a", "backend/moved.py": "moved", "web/src/a.ts": "a"}
+        )
+        # What main gained after `base`: a change of the front end.
+        self.later = self.commit({"web/src/a.ts": "later"})
+
+    def git(
+        self, where: pathlib.Path, *args: str, check: bool = True
+    ) -> subprocess.CompletedProcess:
+        done = subprocess.run(
+            [GIT, *args], cwd=where, env=self.env, capture_output=True, text=True, timeout=120
+        )
+        assert done.returncode == 0 or not check, done.stderr
+        return done
+
+    def commit(self, files: dict[str, str | None], on: str | None = None) -> str:
+        """A commit that writes `files` (None removes one), on top of `on` or of the last one."""
+        if on:
+            self.git(self.clone, "checkout", "--quiet", "--detach", on)
+        for name, text in files.items():
+            path = self.clone / name
+            if text is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+        self.git(self.clone, "add", "--all")
+        self.git(self.clone, "commit", "--quiet", "--message", "a change")
+        return self.tip()
+
+    def tip(self) -> str:
+        return self.git(self.clone, "rev-parse", "HEAD").stdout.strip()
+
+    def merged(self, head: str, into: str) -> str:
+        """The merge commit GitHub makes of a pull request: `head` merged into the base's tip,
+        which is the merge's first parent."""
+        self.git(self.clone, "checkout", "--quiet", "--detach", into)
+        self.git(self.clone, "merge", "--quiet", "--no-ff", "--message", "merge", head)
+        return self.tip()
+
+    def checkout(self, commit: str) -> pathlib.Path:
+        """What actions/checkout leaves: the one commit, fetched as deep as the workflow asks."""
+        self.count += 1
+        ref, there = f"refs/runs/{self.count}", self.tmp / f"run-{self.count}"
+        self.git(self.clone, "push", "--quiet", "origin", f"{commit}:{ref}")
+        self.git(self.tmp, "init", "--quiet", str(there))
+        self.git(there, "remote", "add", "origin", str(self.origin))
+        self.git(there, "fetch", "--quiet", "--no-tags", f"--depth={self.depth}", "origin", ref)
+        self.git(there, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+        return there
+
+    def holds(self, there: pathlib.Path, commit: str) -> bool:
+        found = self.git(there, "cat-file", "-e", f"{commit}^{{commit}}", check=False)
+        return found.returncode == 0
+
+    def step(self, there: pathlib.Path, event: str, before: str = "") -> tuple[int, str]:
+        """The step in the checkout `there`: its exit code and what it added to the job's
+        output."""
+        self.count += 1
+        output = self.tmp / f"output-{self.count}"
+        output.write_text("", encoding="utf-8")
+        env = {**self.env, "EVENT": event, "BEFORE": before, "GITHUB_OUTPUT": output.as_posix()}
+        done = subprocess.run(
+            [BASH, *self.flags, self.script.as_posix()],
+            cwd=there,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        return done.returncode, output.read_text(encoding="utf-8")
+
+    def run(self, there: pathlib.Path, event: str, before: str = "") -> str:
+        """The step's answer, from a step that succeeded."""
+        code, answer = self.step(there, event, before)
+        assert code == 0
+        return answer
+
+
+@pytest.fixture(scope="module")
+def hub(tmp_path_factory) -> Hub:
+    return Hub(tmp_path_factory.mktemp("hub"))
+
+
+@runs_the_step
+@pytest.mark.parametrize(
+    "files, expected", [({"backend/a.py": "b"}, BACKEND), ({"web/src/a.ts": "b"}, FRONTEND)]
+)
+def test_the_step_reads_a_pull_request_against_the_base_it_is_merged_into(hub, files, expected):
+    head = hub.commit(files, on=hub.base)
+    there = hub.checkout(hub.merged(head, into=hub.base))
+    assert hub.run(there, "pull_request") == ANSWER[expected]
+
+
+@runs_the_step
+def test_the_step_reads_every_commit_of_a_pull_request(hub):
+    """Not the last commit alone: the backend's change is one commit before it."""
+    first = hub.commit({"backend/a.py": "c"}, on=hub.base)
+    head = hub.commit({"web/src/a.ts": "c"}, on=first)
+    there = hub.checkout(hub.merged(head, into=hub.base))
+    assert hub.run(there, "pull_request") == ANSWER[BOTH]
+
+
+@runs_the_step
+def test_the_step_does_not_count_what_main_gained_after_the_branch_was_cut(hub):
+    """Main's own change of the front end is not the pull request's."""
+    head = hub.commit({"backend/a.py": "d"}, on=hub.base)
+    there = hub.checkout(hub.merged(head, into=hub.later))
+    assert hub.run(there, "pull_request") == ANSWER[BACKEND]
+
+
+@runs_the_step
+def test_the_step_lists_a_moved_file_under_both_of_its_names(hub):
+    """Read as a rename, a file moved out of the backend would show only where it went, and the
+    backend's jobs would be skipped."""
+    head = hub.commit({"backend/moved.py": None, "web/src/moved.ts": "moved"}, on=hub.base)
+    there = hub.checkout(hub.merged(head, into=hub.base))
+    assert hub.run(there, "pull_request") == ANSWER[BOTH]
+
+
+@runs_the_step
+@pytest.mark.parametrize(
+    "changes, expected, base_in_checkout",
+    [
+        (["backend/a.py"], BACKEND, True),
+        # Three commits pushed at once: the commit before them lies past the depth of the
+        # checkout, and the step fetches it. Without it, every job would run.
+        (["web/src/a.ts"] * 3, FRONTEND, False),
+        # Every commit of the push counts, not the last alone.
+        (["backend/a.py", "web/src/a.ts"], BOTH, False),
+    ],
+)
+def test_the_step_reads_a_push_against_the_commit_before_it(
+    hub, changes, expected, base_in_checkout
+):
+    head = before = hub.later
+    for number, name in enumerate(changes):
+        head = hub.commit({name: f"pushed {number}"}, on=head)
+    there = hub.checkout(head)
+    assert hub.holds(there, before) is base_in_checkout
+    assert hub.run(there, "push", before) == ANSWER[expected]
+
+
+@runs_the_step
+@pytest.mark.parametrize(
+    "event, before",
+    [
+        ("workflow_dispatch", ""),  # a run started by hand
+        ("push", "0" * 40),  # the first push of a branch
+        ("push", "1234567890" * 4),  # a commit the repository no longer has
+        ("push", ""),
+    ],
+)
+def test_the_step_runs_everything_when_there_is_no_base_to_read_against(hub, event, before):
+    """The change is of the front end alone, so an answer read against anything would say so."""
+    there = hub.checkout(hub.commit({"web/src/a.ts": "e"}, on=hub.later))
+    assert hub.run(there, event, before) == ANSWER[BOTH]
+
+
+@runs_the_step
+def test_a_rule_that_breaks_fails_the_step_and_skips_no_job(hub):
+    """The rule's script runs inside a pipe. Its failure fails the step, so it is seen, and
+    leaves no answer, so the jobs that wait run."""
+    rule = SCRIPT.relative_to(ROOT).as_posix()
+    head = hub.commit({rule: "raise SystemExit(3)\n", "backend/a.py": "f"}, on=hub.base)
+    code, answer = hub.step(hub.checkout(hub.merged(head, into=hub.base)), "pull_request")
+    assert code != 0
+    assert "false" not in answer

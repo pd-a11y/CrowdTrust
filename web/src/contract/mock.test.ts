@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
-import Ajv2020 from 'ajv/dist/2020';
 import { createApi } from '@shared/api/client';
 import * as f from '../../../shared/mock/fixtures.ts';
 import { server, textPostId } from '../../../shared/mock/server.ts';
@@ -41,7 +40,7 @@ test('every response matches the spec', async () => {
   expect(validate('VoteList', await signedIn().listMyVotes())).toEqual([]);
   expect(validate('NeedsVotesList', await signedIn().listNeedsVotes())).toEqual([]);
   await anon().helpful(f.ids.b, true);
-  await anon().report(f.ids.b, { problem: 'link', details: 'The fact-check link gives a 404.' });
+  await anon().report(f.ids.b, { option: 'broken_link', note: 'The fact-check link gives a 404.' });
 });
 
 test('a deleted post’s link is a 422 with reason deleted (04)', async () => {
@@ -63,7 +62,7 @@ test('a short link or a link to another site is a 422 with reason unsupported_li
 
 test('every request body matches the spec', () => {
   for (const { path, body } of sent.filter((s) => s.body)) {
-    const schema = path === '/checks' ? 'CheckRequest' : path.endsWith('/helpful') ? 'HelpfulRequest' : path.endsWith('/report') ? 'ReportRequest' : 'VoteRequest';
+    const schema = path === '/checks' ? 'CheckRequest' : path.endsWith('/feedback') ? 'FeedbackRequest' : path.endsWith('/reports') ? 'ReportRequest' : 'VoteRequest';
     expect(validate(schema, body)).toEqual([]);
   }
 });
@@ -139,29 +138,13 @@ describe('scenarios', () => {
   });
 });
 
-describe('Which words mattered (system design B.6, ahead of contract v1.4)', () => {
-  /** The answer of GET /posts/{post_id}/explanation as appendix B.6 gives it; contract v1.4 has no schema for it yet. */
-  const shape = new Ajv2020({ strict: false, allErrors: true }).compile({
-    type: 'object',
-    additionalProperties: false,
-    required: ['status', 'words', 'model_version', 'text_sha256'],
-    properties: {
-      status: { enum: ['ready', 'unavailable'] },
-      words: {
-        type: 'array',
-        maxItems: 10,
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['word', 'direction', 'weight'],
-          properties: { word: { type: 'string', minLength: 1 }, direction: { enum: ['real', 'fake'] }, weight: { type: 'number', minimum: 0, maximum: 1 } },
-        },
-      },
-      model_version: { type: 'string', minLength: 1 },
-      text_sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' },
-    },
-  });
-  const errorsOf = (value: unknown) => (shape(value) ? [] : (shape.errors ?? []).map((e) => `${e.instancePath} ${e.message}`));
+describe('Which words mattered (system design B.6)', () => {
+  /** The answer of GET /posts/{post_id}/explanation, against the contract's Explanation (v1.5), with no other field. */
+  const FIELDS = ['model_version', 'status', 'text_sha256', 'words'];
+  const errorsOf = (value: unknown) => {
+    const extra = Object.keys(value as object).filter((key) => !FIELDS.includes(key));
+    return [...validate('Explanation', value), ...extra.map((key) => `/${key} is not in the contract`)];
+  };
   const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
   const raw = async (postId: string) => fetch(`${base}/posts/${encodeURIComponent(postId)}/explanation`);
 

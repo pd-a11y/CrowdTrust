@@ -10,7 +10,9 @@ reaches the database.
 
 Collections (prefixed in tests, so each test has its own): posts, votes, users, authors, history,
 checks (which also holds the registrations of running checks and jobs, `running__<key>`, with a
-TTL on `expires_at`).
+TTL on `expires_at`), day_anchors, chain_batches, feedback and reports (with a TTL on
+`expires_at`). A document is read through `record_from`, so one written by an older or a newer
+version of the service still reads (4.1.4).
 """
 
 import random
@@ -24,11 +26,16 @@ from typing import TypeVar
 from .store import (
     REGISTRATION,
     AuthorRecord,
+    FeedbackRecord,
     PostRecord,
+    ReportRecord,
     StoreUnavailable,
     UserRecord,
     VoteRecord,
+    feedback_key,
     history_key,
+    record_from,
+    report_key,
     vote_key,
 )
 
@@ -70,6 +77,10 @@ DIRECT = (
     "put_day_anchor",
     "get_chain_batch",
     "put_chain_batch",
+    "get_feedback",
+    "put_feedback",
+    "get_report",
+    "put_report",
 )
 
 
@@ -131,14 +142,14 @@ class _Access:
 
     def get_post(self, post_id):
         data = self._get("posts", post_id)
-        return PostRecord(**data) if data else None
+        return record_from(PostRecord, data) if data else None
 
     def put_post(self, record):
         self._set("posts", record.post["post_id"], asdict(record))
 
     def get_vote(self, post_id, uid):
         data = self._get("votes", vote_key(post_id, uid))
-        return VoteRecord(**data) if data else None
+        return record_from(VoteRecord, data) if data else None
 
     def put_vote(self, vote):
         if vote.uid:
@@ -149,7 +160,7 @@ class _Access:
 
     def get_user(self, uid):
         data = self._get("users", uid)
-        return UserRecord(**data) if data else None
+        return record_from(UserRecord, data) if data else None
 
     def put_user(self, user):
         self._set("users", user.uid, asdict(user))
@@ -159,7 +170,7 @@ class _Access:
 
     def get_author(self, handle):
         data = self._get("authors", handle)
-        return AuthorRecord(**data) if data else None
+        return record_from(AuthorRecord, data) if data else None
 
     def put_author(self, author):
         self._set("authors", author.handle, asdict(author))
@@ -196,6 +207,21 @@ class _Access:
 
     def put_chain_batch(self, batch):
         self._set("chain_batches", batch["batch_id"], batch)
+
+    def get_feedback(self, post_id, participant_id):
+        data = self._get("feedback", feedback_key(post_id, participant_id))
+        return record_from(FeedbackRecord, data) if data else None
+
+    def put_feedback(self, feedback):
+        key = feedback_key(feedback.post_id, feedback.participant_id)
+        self._set("feedback", key, asdict(feedback))
+
+    def get_report(self, post_id, option, note):
+        data = self._get("reports", report_key(post_id, option, note))
+        return record_from(ReportRecord, data) if data else None
+
+    def put_report(self, report):
+        self._set("reports", report_key(report.post_id, report.option, report.note), asdict(report))
 
 
 class FirestoreStore:
@@ -272,11 +298,11 @@ class FirestoreStore:
 
     def votes_of_post(self, post_id):
         query = self._col("votes").where(filter=self._field("post_id", "==", post_id))
-        return [VoteRecord(**_from_doc(d.to_dict())) for d in self._stream(query)]
+        return [record_from(VoteRecord, _from_doc(d.to_dict())) for d in self._stream(query)]
 
     def votes_of_user(self, uid):
         query = self._col("votes").where(filter=self._field("uid", "==", uid))
-        return [VoteRecord(**_from_doc(d.to_dict())) for d in self._stream(query)]
+        return [record_from(VoteRecord, _from_doc(d.to_dict())) for d in self._stream(query)]
 
     def anonymise_votes(self, uid):
         """FR-HS-5: each vote is rewritten under a random key without the account, in its own
@@ -284,7 +310,7 @@ class FirestoreStore:
         """
         docs = self._stream(self._col("votes").where(filter=self._field("uid", "==", uid)))
         for doc in docs:
-            vote = VoteRecord(**_from_doc(doc.to_dict()))
+            vote = record_from(VoteRecord, _from_doc(doc.to_dict()))
 
             def rewrite(tx, doc_id=doc.id, vote=vote):
                 tx.put_vote(VoteRecord(**{**asdict(vote), "uid": None, "anonymised": True}))
@@ -301,7 +327,7 @@ class FirestoreStore:
             .order_by("post.first_checked_at")
             .limit(limit)
         )
-        return [PostRecord(**_from_doc(d.to_dict())) for d in self._stream(query)]
+        return [record_from(PostRecord, _from_doc(d.to_dict())) for d in self._stream(query)]
 
     def posts_due_for_recheck(self, today, limit):
         query = (
@@ -310,7 +336,7 @@ class FirestoreStore:
             .order_by("recheck_due")
             .limit(limit)
         )
-        posts = [PostRecord(**_from_doc(d.to_dict())) for d in self._stream(query)]
+        posts = [record_from(PostRecord, _from_doc(d.to_dict())) for d in self._stream(query)]
         return [p for p in posts if (p.recheck_due or "") <= today]
 
     def pending_history(self, causes):
@@ -358,4 +384,7 @@ class FirestoreStore:
         return found[0] if found else None
 
     def all_posts(self):
-        return [PostRecord(**_from_doc(d.to_dict())) for d in self._stream(self._col("posts"))]
+        return [
+            record_from(PostRecord, _from_doc(d.to_dict()))
+            for d in self._stream(self._col("posts"))
+        ]

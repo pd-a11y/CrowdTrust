@@ -1,19 +1,29 @@
 """«for tests» MemoryStore (figure 4.5): the Store interface in one process, for development and
-the tests, held to the same contract tests as FirestoreStore (4.3)."""
+the tests, held to the same contract tests as FirestoreStore (4.3).
+
+Like Firestore, it keeps documents, not objects: a record is written as the dictionary of its
+fields and read back through `record_from`, so a document that lacks a field or has one the record
+does not know reads the same way in both stores."""
 
 import copy
 import secrets
 import threading
 from collections.abc import Callable
+from dataclasses import asdict
 from typing import TypeVar
 
 from .store import (
     AuthorRecord,
+    FeedbackRecord,
     PostRecord,
+    ReportRecord,
     Transaction,
     UserRecord,
     VoteRecord,
+    feedback_key,
     history_key,
+    record_from,
+    report_key,
     vote_key,
 )
 
@@ -47,18 +57,21 @@ class _MemoryTransaction:
 
 
 class MemoryStore:
-    """Every collection as a dict; a transaction runs under the store's lock and writes last."""
+    """Every collection as a dict of documents; a transaction runs under the store's lock and
+    writes last."""
 
     def __init__(self):
-        self.posts: dict[str, PostRecord] = {}
-        self.votes: dict[str, VoteRecord] = {}
-        self.users: dict[str, UserRecord] = {}
-        self.authors: dict[str, AuthorRecord] = {}
+        self.posts: dict[str, dict] = {}
+        self.votes: dict[str, dict] = {}
+        self.users: dict[str, dict] = {}
+        self.authors: dict[str, dict] = {}
         self.history: dict[str, dict] = {}
         self.checks: dict[str, dict] = {}
         self.registrations: dict[str, dict] = {}
         self.day_anchors: dict[str, dict] = {}
         self.chain_batches: dict[str, dict] = {}
+        self.feedback: dict[str, dict] = {}
+        self.reports: dict[str, dict] = {}
         self._lock = threading.RLock()
 
     def run(self, fn: Callable[[Transaction], T]) -> T:
@@ -68,43 +81,45 @@ class MemoryStore:
             transaction.commit()
             return result
 
+    @staticmethod
+    def _read(cls: type[T], data: dict | None) -> T | None:
+        return record_from(cls, copy.deepcopy(data)) if data is not None else None
+
     # ---- posts
 
     def get_post(self, post_id: str) -> PostRecord | None:
         with self._lock:
-            record = self.posts.get(post_id)
-            return copy.deepcopy(record) if record else None
+            return self._read(PostRecord, self.posts.get(post_id))
 
     def put_post(self, record: PostRecord) -> None:
         with self._lock:
-            self.posts[record.post["post_id"]] = copy.deepcopy(record)
+            self.posts[record.post["post_id"]] = asdict(record)
 
     def all_posts(self) -> list[PostRecord]:
         with self._lock:
-            return [copy.deepcopy(r) for r in self.posts.values()]
+            return [self._read(PostRecord, d) for d in self.posts.values()]
 
     def posts_needing_votes(self, limit: int) -> list[PostRecord]:
         with self._lock:
-            posts = [r for r in self.posts.values() if r.needs_votes]
+            posts = [self._read(PostRecord, d) for d in self.posts.values() if d.get("needs_votes")]
             posts.sort(key=lambda r: ((r.crowd or {}).get("n_eff", 0), r.post["first_checked_at"]))
-            return [copy.deepcopy(r) for r in posts[:limit]]
+            return posts[:limit]
 
     def posts_due_for_recheck(self, today: str, limit: int) -> list[PostRecord]:
         with self._lock:
             posts = [
-                r
-                for r in self.posts.values()
-                if r.recheck_active and (r.recheck_due or "") <= today
+                self._read(PostRecord, d)
+                for d in self.posts.values()
+                if d.get("recheck_active") and (d.get("recheck_due") or "") <= today
             ]
             posts.sort(key=lambda r: r.recheck_due or "")
-            return [copy.deepcopy(r) for r in posts[:limit]]
+            return posts[:limit]
 
     # ---- votes
 
     def get_vote(self, post_id: str, uid: str) -> VoteRecord | None:
         with self._lock:
-            vote = self.votes.get(vote_key(post_id, uid))
-            return copy.deepcopy(vote) if vote else None
+            return self._read(VoteRecord, self.votes.get(vote_key(post_id, uid)))
 
     def put_vote(self, vote: VoteRecord) -> None:
         with self._lock:
@@ -113,37 +128,39 @@ class MemoryStore:
                 if vote.uid
                 else f"{vote.post_id}__deleted_{secrets.token_hex(8)}"
             )
-            self.votes[key] = copy.deepcopy(vote)
+            self.votes[key] = asdict(vote)
 
     def votes_of_post(self, post_id: str) -> list[VoteRecord]:
         with self._lock:
-            return [copy.deepcopy(v) for v in self.votes.values() if v.post_id == post_id]
+            return [
+                self._read(VoteRecord, d) for d in self.votes.values() if d["post_id"] == post_id
+            ]
 
     def votes_of_user(self, uid: str) -> list[VoteRecord]:
         with self._lock:
-            return [copy.deepcopy(v) for v in self.votes.values() if v.uid == uid]
+            return [self._read(VoteRecord, d) for d in self.votes.values() if d["uid"] == uid]
 
     def anonymise_votes(self, uid: str) -> int:
         """FR-HS-5: the votes stay, under random keys and without the account; the totals on the
         posts do not move.
         """
         with self._lock:
-            own = [(k, v) for k, v in self.votes.items() if v.uid == uid]
+            own = [(k, d) for k, d in self.votes.items() if d["uid"] == uid]
             for key, vote in own:
                 del self.votes[key]
-                self.put_vote(VoteRecord(**{**vote.__dict__, "uid": None, "anonymised": True}))
+                anonymous = self._read(VoteRecord, {**vote, "uid": None, "anonymised": True})
+                self.put_vote(anonymous)
             return len(own)
 
     # ---- users and authors
 
     def get_user(self, uid: str) -> UserRecord | None:
         with self._lock:
-            user = self.users.get(uid)
-            return copy.deepcopy(user) if user else None
+            return self._read(UserRecord, self.users.get(uid))
 
     def put_user(self, user: UserRecord) -> None:
         with self._lock:
-            self.users[user.uid] = copy.deepcopy(user)
+            self.users[user.uid] = asdict(user)
 
     def delete_user(self, uid: str) -> None:
         with self._lock:
@@ -151,12 +168,33 @@ class MemoryStore:
 
     def get_author(self, handle: str) -> AuthorRecord | None:
         with self._lock:
-            author = self.authors.get(handle)
-            return copy.deepcopy(author) if author else None
+            return self._read(AuthorRecord, self.authors.get(handle))
 
     def put_author(self, author: AuthorRecord) -> None:
         with self._lock:
-            self.authors[author.handle] = copy.deepcopy(author)
+            self.authors[author.handle] = asdict(author)
+
+    # ---- feedback and reports (FR-CL-7, FR-CL-8)
+
+    def get_feedback(self, post_id: str, participant_id: str) -> FeedbackRecord | None:
+        with self._lock:
+            return self._read(
+                FeedbackRecord, self.feedback.get(feedback_key(post_id, participant_id))
+            )
+
+    def put_feedback(self, feedback: FeedbackRecord) -> None:
+        with self._lock:
+            self.feedback[feedback_key(feedback.post_id, feedback.participant_id)] = asdict(
+                feedback
+            )
+
+    def get_report(self, post_id: str, option: str, note: str) -> ReportRecord | None:
+        with self._lock:
+            return self._read(ReportRecord, self.reports.get(report_key(post_id, option, note)))
+
+    def put_report(self, report: ReportRecord) -> None:
+        with self._lock:
+            self.reports[report_key(report.post_id, report.option, report.note)] = asdict(report)
 
     # ---- history
 

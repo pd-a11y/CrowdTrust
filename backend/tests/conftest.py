@@ -26,6 +26,8 @@ USERS = {
     "tok-alice": Identity("alice", "alice@example.com", True, True, "Alice", None),
     "tok-bob": Identity("bob", "bob@example.com", True, False),
     "tok-unverified": Identity("carol", "carol@example.com", False, False),
+    # A user-test account: its token carries the participant number (4.1.7).
+    "tok-participant": Identity("dave", "dave@example.com", True, False, participant="P07"),
 }
 
 

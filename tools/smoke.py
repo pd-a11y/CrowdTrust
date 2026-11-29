@@ -4,7 +4,7 @@ running instance, with no key and no token:
     python tools/smoke.py --url https://smoke---crowdtrust-api-123456.asia-southeast1.run.app \\
         [--origin https://crowdtrust.web.app] [--version stub-0] [--timeout 10] [--retries 10]
 
-Four requests. GET /healthz answers 200 with status ok and the model loaded (and the expected
+Four requests. GET /health answers 200 with status ok and the model loaded (and the expected
 version, when given); it is retried while the address is still being routed. GET /audit/<yesterday>
 answers 200 or 404, never 503, which shows the instance reaches Firestore as its service account.
 A preflight from the given origin gets the CORS header (the allowed origins are configured). An
@@ -70,7 +70,7 @@ def run(
     status, _, data = 0, {}, b""
     for attempt in range(retries + 1):
         try:
-            status, _, data = fetch("GET", base + "/healthz", {})
+            status, _, data = fetch("GET", base + "/health", {})
         except OSError as error:
             status, data = 0, str(error).encode()
         if status == 200:
@@ -84,7 +84,7 @@ def run(
         and health.get("model_loaded") is True
         and (not version or health.get("version") == version)
     )
-    results.append(("GET /healthz", ok, f"{status} {data[:200]!r}"))
+    results.append(("GET /health", ok, f"{status} {data[:200]!r}"))
 
     day = yesterday(now)
     try:
@@ -120,9 +120,9 @@ def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
     parser = argparse.ArgumentParser(description="Smoke test of a running CrowdTrust API.")
     parser.add_argument("--url", required=True, help="the instance's address")
     parser.add_argument("--origin", default="", help="an allowed origin, to check CORS")
-    parser.add_argument("--version", default="", help="the model version /healthz must report")
+    parser.add_argument("--version", default="", help="the model version /health must report")
     parser.add_argument("--timeout", type=float, default=10.0, help="seconds per request")
-    parser.add_argument("--retries", type=int, default=10, help="retries of /healthz, 3 s apart")
+    parser.add_argument("--retries", type=int, default=10, help="retries of /health, 3 s apart")
     args = parser.parse_args(argv)
     results = run(args.url, fetch or http(args.timeout), args.origin, args.version, args.retries)
     for step, ok, detail in results:

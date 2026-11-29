@@ -6,14 +6,15 @@ This is the skeleton of milestone 007 in the system design (chapter 4): the serv
 
 ## What runs
 
-- Public API: checks, posts, history, votes, feedback, account and needs votes. `adapters/store.py` defines the store's interface; `adapters/memory_store.MemoryStore` (development, tests) and `adapters/firestore_store.FirestoreStore` (hosted) implement it, and the same tests run on both.
+- Public API: checks, posts, history, votes, feedback and reports, the word-level explanation, account and needs votes. `adapters/store.py` defines the store's interface; `adapters/memory_store.MemoryStore` (development, tests) and `adapters/firestore_store.FirestoreStore` (hosted) implement it, and the same tests run on both.
 - Every history entry has a canonical form and a hash chained to the previous one (4.1.8, table 4.7). `GET /posts/{id}/history` returns the fields to recompute them and the post's pseudonym `post_key`; `GET /audit/{day}` returns the leaves a day added to the Merkle log and the day's root (FR-HS-6, FR-HS-7).
 - Every vote and account call verifies a Firebase ID token (FR-VT-1, NFR-SC-1). No key file: only `FIREBASE_PROJECT_ID` is needed. The three internal routes take only Cloud Scheduler's OIDC token (NFR-SC-5).
 - The crowd's numbers are hidden on the server until the user votes or voting closes (FR-VT-5).
 - One vote per post, a weight cap for new accounts and rate limits (FR-VT-2, -3, -4). The limits are per instance.
 - Votes are blended into the Trust Index with `crowd.blend` (F6).
-- Was this explanation helpful? and Report a problem (FR-CL-7, FR-CL-8) are counted and kept per post, with no account or IP address (NFR-PR-1); neither touches a score.
-- `GET /healthz` is the startup probe and the uptime check; `MAINTENANCE_MODE=true` holds every public route at 503 with `Retry-After: 300` and lets the internal routes and the health check through (4.2.5).
+- Was this explanation helpful? (FR-CL-7) is stored only while the study switch is on (`STUDY=true`, 4.1.6) and only for a test account whose ID token carries the custom claim `participant`: one document per post and participant number, `feedback/{post_id}__{participant}`, replaced by a later answer, never with a uid; every other answer is answered 204 and writes nothing. Report a problem (FR-CL-8) is one document per post and report, `reports/{post_id}__{digest}` (the SHA-256 of the option and the note): a repeat raises its `count`, and it expires 30 days after the first one (`expires_at`, TTL), with no uid or IP address (tables 4.3, 4.4). Neither touches a score.
+- `GET /posts/{id}/explanation` (B.6) returns the post's saved word-level explanation, or works it out once through `Pipeline.explain` (one at a time per instance, within T = 15 s) and saves it on the post; `unavailable` when the post was scored by another model version or the model offers no word details; 503 with `retry_after` on a failure, and nothing is written.
+- `GET /health` is the startup probe and the uptime check, 503 until the model is loaded; `MAINTENANCE_MODE=true` holds every public route at 503 with `Retry-After: 300` and lets the internal routes and the health check through (4.2.5).
 - Every log line is a JSON object with a `severity` (`logs.py`), so Cloud Logging reads the request line's and the events' fields; `LOG_LEVEL` sets the service's level, libraries log from WARNING. No IP address, email or post text is logged (4.1.7).
 - The address the rate limits count is the last entry of `X-Forwarded-For`, the one Cloud Run appends after whatever the caller sent; a forged prefix changes nothing (4.3.3).
 
@@ -26,7 +27,7 @@ The steps of a check are protocols in `pipeline/interfaces.py`, each with a stub
 | Reading an X post (F3) | `Reader.read` | N = 2 s | With `page_text`: scored as pasted text. Without: 422 `post_unreadable`, `reason` `unavailable` (`private` and `deleted` are normal results) | "X didn't respond. Check again in a moment." |
 | Relevance gate (F4) | `Gate.check` | 0.3 s | Counts as pass; the result is marked `overridden` | "Checked anyway." |
 | Fact-check lookup (F4) | `FactChecks.lookup` | N = 2 s | `fact_check.searched` false, score stays blended, searched again at `next_recheck_at` | "Fact-checks not searched yet. Trying again tomorrow." |
-| Machine score and its reasons (F5) | `MachineScorer.score` | N = 2 s | The check fails: 503 `service_unavailable` with `retry_after` (a score cannot be missing). The reasons come with the score, so they never fail on their own: `reasons_status` is always `ready` | "CrowdTrust is busy right now." |
+| Machine score and its reasons (F5) | `MachineScorer.score` | N = 2 s | The check fails: 503 `service_unavailable` with `retry_after` (a score cannot be missing). The reasons come with the score, so they never fail on their own | "CrowdTrust is busy right now." |
 | Sepolia and the RPC provider (UC-10) | `Chain` | 10 s a call | Never on the waiting path: a batch that fails leaves its entries pending for the next run; a transaction not mined within 30 minutes is replaced with the same nonce and a higher fee | History entry "Pending" |
 | The store | `Store` | — | Never degrades: when Firestore does not answer, or a transaction was aborted five times, `StoreUnavailable` becomes 503 with `Retry-After: 1` | "CrowdTrust is busy right now." |
 
@@ -36,7 +37,7 @@ The lookup and the model run side by side, so step 5 takes the longer of the two
 
 - `MachineScorer.score(post, author)` returns a `MachineResult`: `m`, `c` and `s` (0 to 100, unrounded), `website_rating`, `author` (the record it was given, handed back as is), `items` (the reasons behind M, each a `ReasonItem`: factor, effect in points, label) and `text_sha256`, the SHA-256 of `post.text` as it was passed in. Plain data in and out, no database or network access, an exception on failure.
 - The service reads the author's stored record by key and passes it in the contract's shape, `pipeline.AuthorRecord` (B.10): `handle`, `reputation` from `crowd.reputation` (0 to 1), `true_count` and `false_count`. Pasted text and page text get `None`; an author without a record gets the prior (0.5, zero counts); a removed author (UC-12) gets `reputation` null and zero counts, and the module scores that post as it scores pasted text, with `s` null and a source item of 0. The post keeps the record the service built as `machine.author`, never the module's copy.
-- The reasons are the exact Shapley values of the score's factors, computed in the same step, so a scored post always has them. They add up to M − 50 before rounding. Their factors are the ones the contract (v1.4) can carry from the machine, `source` and `content`, one item each at most; the website (B.9) and the separate item of B.10 wait for the contract to name them.
+- The reasons are the exact Shapley values of the score's factors, computed in the same step, so a scored post always has them. They add up to M − 50 before rounding. Their factors are the ones the contract (v1.5) can carry from the machine, `source` and `content`, one item each at most; the website (B.9) and the separate item of B.10 wait for the contract to name them.
 - Rounding is the service's (B.9), half up, never Python's `round`: M and the blended index once each; the crowd's item is the difference of the two integers; the machine's items share round(M) − 50, each rounded down and the missing points going to the largest fractional parts, equal ones in the order source, content. The post keeps M unrounded (`m_unrounded`), so later votes blend from it.
 - A result that breaks the interface fails the check as a model error does, and nothing is stored, so no post is kept that the API could not return: a `text_sha256` that is not the post text's (objective O3), a factor other than source and content, a factor twice, more items than factors, or items that cannot share round(M) − 50.
 - `text_sha256` stays with the post (`posts.text_sha256`, never in the API), so that a word-level explanation can be matched to the text that was scored (4.1.5).
@@ -113,15 +114,17 @@ docker build -t crowdtrust-api .
 docker run --rm -p 8080:8080 -e CROWDTRUST_STORE=memory crowdtrust-api
 ```
 
-`python tools/smoke.py --url http://localhost:8080` runs the four requests CD sends a new revision before it takes traffic. The weights of `ml/MODEL_MANIFEST.json`, when there is one, are downloaded into `ml/artifacts/` before the build and baked in; the container then reports their version in `/healthz` and in every score.
+`python tools/smoke.py --url http://localhost:8080` runs the four requests CD sends a new revision before it takes traffic. The weights of `ml/MODEL_MANIFEST.json`, when there is one, are downloaded into `ml/artifacts/` before the build and baked in; the container then reports their version in `/health` and in every score.
 
 ### Firestore
 
-`CROWDTRUST_STORE=firestore` selects the hosted store; the project comes from `GOOGLE_CLOUD_PROJECT` and the credentials from the service account the instance runs as. The collections are those of system design 4.1.4 — `posts`, `votes`, `users`, `authors`, `history`, `checks`, `day_anchors` — plus `chain_batches`, the signed transactions the chain jobs settle, with deterministic keys (`votes/{post_id}__{uid}`, `history/{post_id}__{seq}`), the vote totals, the derived query fields (`needs_votes`, `recheck_active`, `recheck_due`) and the fields the API never returns (`k_post`, `text_sha256`, `m_unrounded`) on the post, and the registrations of running checks and jobs in `checks` under `running__<key>`. Three things are deployed with the database, from the repository root:
+`CROWDTRUST_STORE=firestore` selects the hosted store; the project comes from `GOOGLE_CLOUD_PROJECT` and the credentials from the service account the instance runs as. The collections are those of system design 4.1.4 — `posts`, `votes`, `users`, `authors`, `history`, `checks`, `day_anchors`, `feedback`, `reports` — plus `chain_batches`, the signed transactions the chain jobs settle, with deterministic keys (`votes/{post_id}__{uid}`, `history/{post_id}__{seq}`, `feedback/{post_id}__{participant}`, `reports/{post_id}__{digest}`), the vote totals, the derived query fields (`needs_votes`, `recheck_active`, `recheck_due`) and the fields the API never returns (`k_post`, `text_sha256`, `m_unrounded`) on the post, with the saved `word_explanation`, and the registrations of running checks and jobs in `checks` under `running__<key>`. Three things are deployed with the database, from the repository root:
 
 - the rules in `backend/firestore/firestore.rules`, which deny every client read and write (only the service reaches the database, NFR-SC-3): `firebase deploy --only firestore:rules`
 - the composite indexes in `backend/firestore/firestore.indexes.json`, one per query: `firebase deploy --only firestore:indexes`
-- the TTL policy on `expires_at` in `checks`, which removes finished checks after 7 days and registrations after their lease: `gcloud firestore fields ttls update expires_at --collection-group=checks --enable-ttl`
+- the TTL policy on `expires_at` in `checks`, which removes finished checks after 7 days and registrations after their lease, and in `reports`, 30 days after the first report: `gcloud firestore fields ttls update expires_at --collection-group=checks --enable-ttl`, and the same with `--collection-group=reports`
+
+A document is read through `record_from` (`adapters/store.py`): fields a record does not know are dropped and fields a document lacks take their defaults, so a document written by an older or a newer version still reads (4.1.4: the database is not migrated). `MemoryStore` keeps documents the same way, so the same store tests cover it.
 
 ## Layout: the four layers of figure 4.1
 
@@ -146,13 +149,13 @@ The code is laid out as the system design draws it (chapter 4, figure 4.1): one 
 | «interface» Verifier, «adapter» FirebaseVerifier | `api/verifier.py`, with the scheduler's OIDC check |
 | Request and response models | `api/models.py`: one class per schema in `openapi.yaml` |
 | Service | `service/service.py`: the facade, one method per public operation and per internal job |
-| The five boxes of the service layer | `service/check.py` (Check), `posts.py` (Posts and history), `vote.py` (Vote), `account.py` (Account), `jobs.py` (Internal jobs); `leases.py` is the registration that keeps one check per post and one run per job |
+| The five boxes of the service layer | `service/check.py` (Check), `posts.py` (Posts and history, with feedback and reports), `vote.py` (Vote), `account.py` (Account), `jobs.py` (Internal jobs); `explanation.py` is the word-level explanation (B.6); `leases.py` is the registration that keeps one check per post and one run per job |
 | «stateless» Scoring | `service/scoring.py`: `compose`, `reasons`, `crowd_view`, and the rounding of B.9 |
 | «module» PostId | `service/post_id.py`: `x:<status id>` and `text:<SHA-256>` |
 | «record» Identity | `service/identity.py` |
 | The error codes of the contract | `service/errors.py`: `ServiceError`, a code with no HTTP status |
 | Reader, Gate, FactChecks, MachineScorer, Crowd and their records | `pipeline/interfaces.py`; the stubs are in `pipeline/stubs.py`; `pipeline/crowd_module.py` is `Crowd` over the repository's `crowd/` package |
-| Pipeline | `pipeline/pipeline.py`: `read`, `run`, `lookup`, each step under its time limit (`pipeline/budget.py`) |
+| Pipeline | `pipeline/pipeline.py`: `read`, `run`, `lookup` and `explain`, each step under its time limit (`pipeline/budget.py`) |
 | ChainRecorder | `pipeline/chain_recorder.py`; `pipeline/audit.py` is the audit trail's arithmetic (the canonical form, the hashes, the RFC 6962 Merkle log) and `pipeline/verify.py` the outsider's four-step check |
 | «interface» Store and the records | `adapters/store.py`, with `StoreUnavailable` |
 | «for tests» MemoryStore | `adapters/memory_store.py` |
@@ -180,7 +183,7 @@ A failure on the way is a `ServiceError` with one of the contract's codes, or an
 - `Service` hands each call to one of five use-case classes, one per box of figure 4.1's service layer, so that each box can be read on its own. The figure draws them as one class.
 - `ChainRecorder` has figure 4.4's `post_key`, and its `entry_hash` inside `close`. `record_batch` takes the entries, and `record_day` the day's anchor, which `day_anchor` computes first: a batch is saved with its transaction hash before it is broadcast (4.2.2).
 - `Crowd` has two operations beside the figure's three: `verdict` and `author_after`, the two other functions of `crowd/` that a settlement needs.
-- The `Store` interface keeps the method names it had (`run`, `history_of` and the others), and four of the eleven records are classes so far (`PostRecord`, `VoteRecord`, `UserRecord`, `AuthorRecord`). Figure 4.5's names and the other records come with the storage work.
+- The `Store` interface keeps the method names it had (`run`, `history_of` and the others), and six of the eleven records are classes so far (`PostRecord`, `VoteRecord`, `UserRecord`, `AuthorRecord`, `FeedbackRecord`, `ReportRecord`). Figure 4.5's names and the other records come with the storage work.
 - `Keys` reads the environment variables that Cloud Run fills from Secret Manager when a revision starts (`infra/config.py`).
 
 ## Constants (`settings.py`)

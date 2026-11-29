@@ -67,11 +67,9 @@ const noFactCheck = (recheckUntil: string, searchedAt: string, nextRecheck: stri
   applies: false,
   stance: null,
   claim_text: null,
-  claimant: null,
   rating_text: null,
   mapped_score: null,
-  publisher_name: null,
-  publisher_site: null,
+  publisher: null,
   review_url: null,
   review_date: null,
   next_recheck_at: nextRecheck,
@@ -80,16 +78,14 @@ const noFactCheck = (recheckUntil: string, searchedAt: string, nextRecheck: stri
   last_searched_at: searchedAt,
 });
 
-const appliedFalse = (claim: string, reviewDate: string, url: string, claimant: string, searchedAt: string): FactCheck => ({
+const appliedFalse = (claim: string, reviewDate: string, url: string, searchedAt: string): FactCheck => ({
   found: true,
   applies: true,
   stance: 'supports',
   claim_text: claim,
-  claimant,
   rating_text: 'False',
   mapped_score: 10,
-  publisher_name: 'Sample Fact Desk',
-  publisher_site: 'factdesk.example',
+  publisher: 'Sample Fact Desk',
   review_url: url,
   review_date: reviewDate,
   next_recheck_at: null,
@@ -114,7 +110,7 @@ const hidden = (level: Crowd['weight_level'], reason: Crowd['low_weight_reason']
 /** Fake 0 to 29, Uncertain 30 to 69, Real 70 to 100. */
 const bandOf = (n: number): Band => (n < 30 ? 'fake' : n < 70 ? 'uncertain' : 'real');
 
-/** `blended_band` is ahead of contract v1.4 (system design B.1): the band of the score without its fact-check. */
+/** `blended_band` (system design B.1) is the band of the score without its fact-check; `params_version` names the scoring parameters. */
 const score = (trust: number, band: Band, blended: number, day: string): Score => ({
   trust_index: trust,
   band,
@@ -123,6 +119,7 @@ const score = (trust: number, band: Band, blended: number, day: string): Score =
   blended_band: bandOf(blended),
   updated_at: `${day}T12:00:00Z`,
   model_version: '4i4o-2026-10',
+  params_version: 'params-0',
 });
 
 const bSource = { factor: 'source', effect: -6, label: 'Fact-checkers rated 1 of the author’s posts true and 2 false.' } as const;
@@ -158,7 +155,6 @@ export const b12 = (signedIn = false): Result => ({
   machine: bMachine,
   fact_check: noFactCheck('2026-11-11', '2026-10-12T12:00:00Z'),
   crowd: hidden('low', 'no_votes', signedIn),
-  reasons_status: 'ready',
 });
 
 /**
@@ -193,11 +189,9 @@ export const b13Related = (): Result => ({
     found: true,
     stance: 'unclear',
     claim_text: 'City buses will be free for students from November',
-    claimant: 'sample_student_news',
     rating_text: 'Mostly false',
     mapped_score: 25,
-    publisher_name: 'Sample Fact Desk',
-    publisher_site: 'factdesk.example',
+    publisher: 'Sample Fact Desk',
     review_url: 'https://factdesk.example/checks/student-buses',
     review_date: '2026-10-03',
   },
@@ -219,9 +213,8 @@ export const b14 = (): Result => ({
   score: score(10, 'fake', 51, '2026-10-14'),
   reasons: { baseline: 50, items: [bSource, bContent, bCrowd] },
   machine: bMachine,
-  fact_check: appliedFalse('The council is making all city buses free on weekends from November', '2026-10-14', 'https://factdesk.example/checks/city-buses', 'sample_city_news', '2026-10-14T12:00:00Z'),
+  fact_check: appliedFalse('The council is making all city buses free on weekends from November', '2026-10-14', 'https://factdesk.example/checks/city-buses', '2026-10-14T12:00:00Z'),
   crowd: { ...bVoted, cannot_vote_reason: 'verdict_published' },
-  reasons_status: 'ready',
 });
 
 /** Sample A, after the 13 Oct recheck (07, 07d, 25d, 25e). */
@@ -238,7 +231,7 @@ export const a13 = (): Result => ({
     ],
   },
   machine: { m: 24, c: 31, s: 16, author: { handle: 'sample_health_tips', reputation: 0.17, true_count: 0, false_count: 4 }, website_rating: null },
-  fact_check: appliedFalse('Lemon water cures diabetes', '2026-09-28', 'https://factdesk.example/checks/lemon-water', 'sample_health_tips', '2026-10-13T12:00:00Z'),
+  fact_check: appliedFalse('Lemon water cures diabetes', '2026-09-28', 'https://factdesk.example/checks/lemon-water', '2026-10-13T12:00:00Z'),
   crowd: {
     weight_level: 'medium',
     low_weight_reason: null,
@@ -251,7 +244,6 @@ export const a13 = (): Result => ({
     can_vote: false,
     cannot_vote_reason: 'verdict_published',
   },
-  reasons_status: 'ready',
 });
 
 /** Sample C: no checkable claim (05). */
@@ -263,7 +255,6 @@ export const c13 = (): Result => ({
   machine: null,
   fact_check: null,
   crowd: null,
-  reasons_status: 'ready',
 });
 
 /** Sample C after Check anyway (05b). */
@@ -281,7 +272,6 @@ export const c13Anyway = (): Result => ({
   machine: { m: 52, c: 52, s: 50, author: { handle: 'sample_reader', reputation: 0.5, true_count: 0, false_count: 0 }, website_rating: null },
   fact_check: noFactCheck('2026-11-12', '2026-10-13T12:00:00Z'),
   crowd: hidden('low', 'no_votes', false),
-  reasons_status: 'ready',
 });
 
 /** Sample D: voters at medium weight, before you vote (10). */
@@ -299,7 +289,6 @@ export const d13 = (): Result => ({
   machine: { m: 51, c: 47, s: 56, author: { handle: 'sample_ferry_news', reputation: 0.75, true_count: 2, false_count: 0 }, website_rating: null },
   fact_check: noFactCheck('2026-11-12', '2026-10-13T12:00:00Z'),
   crowd: hidden('medium', null, false),
-  reasons_status: 'ready',
 });
 
 /** Sample D earlier on 13 Oct, while its voters were divided, before you vote (10b). */
@@ -335,13 +324,12 @@ export const pasted13 = (): Result => ({
   machine: { m: 54, c: 54, s: null, author: null, website_rating: null },
   fact_check: noFactCheck('2026-11-12', '2026-10-13T12:00:00Z'),
   crowd: hidden('low', 'no_votes', false),
-  reasons_status: 'ready',
 });
 
 const word = (text: string, direction: ExplanationWord['direction'], weight: number): ExplanationWord => ({ word: text, direction, weight });
 
 /**
- * Which words mattered (system design 4.1.5 and appendix B.6, ahead of contract v1.4): the words the service gives for each sample's
+ * Which words mattered (system design 4.1.5 and appendix B.6): the words the service gives for each sample's
  * text, largest weight first and the largest at 1, each word as written in its post. Sample B's wording, which is also
  * the pasted sample's, gives 16f's (22j on the website): council, confirmed and today read more like true posts, all and
  * free more like false ones, with the weights that give the bars as drawn (100, 76 and 44%; 60 and 32%). The package

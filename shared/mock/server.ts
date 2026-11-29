@@ -212,8 +212,8 @@ export const server = createServer(async (req, res) => {
       return h ? send(res, 200, h) : error(res, 404, 'not_found');
     }
     case 'GET /posts/{id}/explanation': {
-      // Which words mattered, ahead of contract v1.4 (system design B.6): no sign-in. The words of the text that
-      // was scored, with that score's model version and the text's SHA-256; a text outside the samples has none.
+      // Which words mattered (system design B.6): no sign-in. The words of the text that was scored, with that
+      // score's model version and the text's SHA-256; a text outside the samples has none.
       if (scenario === 'words_busy') return error(res, 503, 'service_unavailable', { retry_after: 2 });
       if (scenario === 'words_rate_limited') return error(res, 429, 'rate_limited', { retry_after: 60 });
       const result = [stored(postId, signedIn), checked.get(postId)].find((r) => r?.score);
@@ -232,11 +232,14 @@ export const server = createServer(async (req, res) => {
       const voted = f.b13Voted();
       return send(res, 200, { ...voted, post_id: postId, vote, crowd: { ...voted.crowd, user_vote: vote } });
     }
-    case 'POST /posts/{id}/helpful':
-    case 'POST /posts/{id}/report': {
+    case 'POST /posts/{id}/feedback':
+    case 'POST /posts/{id}/reports': {
       if (!stored(postId, signedIn)) return error(res, 404, 'not_found');
       const body = (await readJson(req)) as Record<string, unknown> | undefined;
-      const valid = route.endsWith('/helpful') ? typeof body?.helpful === 'boolean' : ['fact_check', 'link', 'other'].includes(String(body?.problem));
+      const note = body?.note;
+      const valid = route.endsWith('/feedback')
+        ? typeof body?.helpful === 'boolean'
+        : ['different_claim', 'broken_link', 'other'].includes(String(body?.option)) && (note === undefined || (typeof note === 'string' && note.length <= 500));
       return valid ? send(res, 204) : error(res, 400, 'invalid_request');
     }
     case 'GET /me':

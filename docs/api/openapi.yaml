@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.4.0
+  version: 1.5.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
-    API v1: eleven public paths for the Chrome extension and the web version, which both use this one
+    API v1: twelve public paths for the Chrome extension and the web version, which both use this one
     API (FR-CL-4), a health check, and three internal routes that only Cloud Scheduler calls.
 
     This file is the contract. Every API change starts here, then the code (NFR-MT-1).
@@ -17,8 +17,11 @@ info:
       shares, `n_eff` and the crowd's reason item come back after that user has voted or once voting
       has closed.
     - Degradation is expressed in the API, never hidden (system design 4.2.3): `fact_check.searched`,
-      `reasons_status` and the `unavailable` reason of `post_unreadable`. Clients choose what to show
-      from these values.
+      the `no_votes` value of `crowd.low_weight_reason` and the `unavailable` reason of
+      `post_unreadable`. Clients choose what to show from these values. Reasons are computed with the
+      score and returned with it, so they have no state of their own (system design 4.1.3).
+    - Every request may carry the header `X-Client-Version`, the client's version; the server writes
+      it to the request's log line and nothing else (system design 4.1.3).
     - Post IDs are `x:<status id>` for X posts and `text:<SHA-256 of the normalised text>` for pasted
       text. The `PostId` schema gives the exact rule.
     - Scores are integers from 0 to 100. Times are UTC in ISO 8601.
@@ -62,6 +65,8 @@ paths:
       security:
         - {}
         - firebaseIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/ClientVersion'
       requestBody:
         required: true
         content:
@@ -106,7 +111,16 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '422':
-          $ref: '#/components/responses/PostUnreadable'
+          description: >-
+            The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond
+            (`reason` is `unavailable`); the web version asks the user to paste the text, or to try again.
+            Or the post cannot be checked under the running model version (`check_failed`, system design
+            B.2), which is not worth retrying until the model version changes. This version of the server
+            does not return `check_failed` yet.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -124,6 +138,7 @@ paths:
         - firebaseIdToken: []
       parameters:
         - $ref: '#/components/parameters/CheckId'
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
           description: The check.
@@ -150,6 +165,7 @@ paths:
         - firebaseIdToken: []
       parameters:
         - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
           description: The post's latest result.
@@ -179,6 +195,7 @@ paths:
         - {}
       parameters:
         - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
           description: The history.
@@ -209,6 +226,7 @@ paths:
         - firebaseIdToken: []
       parameters:
         - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientVersion'
       requestBody:
         required: true
         content:
@@ -243,34 +261,38 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
-  /posts/{post_id}/helpful:
+  /posts/{post_id}/feedback:
     post:
       tags: [posts]
       operationId: rateExplanation
       summary: Was this explanation helpful?
       description: |
-        The answer to the question under a result's explanation (FR-CL-7). It is kept only as an
-        evaluation measure, as two counts per post, with no account, IP address or time of day
-        (NFR-PR-1), and it never changes a score. The client keeps the reader's own answer, so a
-        second choice replaces the first on the panel; the server counts every answer it receives,
-        so the counts read as a tendency, not a tally.
+        The answer to the question under a result's explanation (FR-CL-7). It is an evaluation measure
+        of the user tests only and never changes a score. It is kept only while the server's study
+        switch is on, and only for a signed-in account whose ID token carries a participant number (the
+        custom claim `participant`): one answer per post and participant, by participant number and
+        never by account (NFR-PR-1), replaced when the same participant answers again, and kept until
+        the project ends. Every other answer gets 204 too, and nothing is written, so the client sees
+        the same response either way.
 
-        Limits: 30 answers per minute per IP. Kept until the project ends.
+        Limits: 10 answers per minute per account. An answer without an ID token is not counted: it is
+        never written.
       x-requirements: [FR-CL-7, NFR-PR-1]
       security:
         - {}
         - firebaseIdToken: []
       parameters:
         - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientVersion'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/HelpfulRequest'
+              $ref: '#/components/schemas/FeedbackRequest'
       responses:
         '204':
-          description: The answer is counted.
+          description: The answer was received.
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -278,24 +300,27 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
-  /posts/{post_id}/report:
+  /posts/{post_id}/reports:
     post:
       tags: [posts]
       operationId: reportProblem
       summary: Report a problem with a result
       description: |
         Report a problem from the Menu, or from the website's result page (FR-CL-8): the fact-check
-        is about a different claim, a link doesn't work, or something else, with optional details.
-        Reports go to the team (UC-14) and never change a score. Kept with the post ID, the choice,
-        the details and the time, with no account or IP address, for 90 days.
+        is about a different claim, a link doesn't work, or something else, with an optional note.
+        Reports go to the team (UC-14) and never change a score. One document per post and report:
+        the same option and note sent again only raise its count. Kept with the post ID, the option,
+        the note, the count and the time of the first report, with no account or IP address, for 30
+        days after the first report (system design, tables 4.3 and 4.4).
 
-        Limits: 10 reports per minute per IP.
+        Limits: 10 reports per minute and 100 per day per IP address.
       x-requirements: [FR-CL-8, UC-14, NFR-PR-1]
       security:
         - {}
         - firebaseIdToken: []
       parameters:
         - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientVersion'
       requestBody:
         required: true
         content:
@@ -311,6 +336,45 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+
+  /posts/{post_id}/explanation:
+    get:
+      tags: [posts]
+      operationId: getExplanation
+      summary: The words that mattered most in a post's text
+      description: |
+        Which words mattered: an optional feature beyond the requirements (system design 4.1.5, B.6).
+        No sign-in needed. A post whose explanation was saved gets it at once. Otherwise it is worked
+        out within this request, saved on the post and returned; checks are not affected.
+
+        `unavailable`, with no words, when the post was scored by another model version than the one
+        running, or when the model offers no word details; nothing is computed or saved. A
+        computation that fails, runs over the time limit T = 15 seconds, or meets another
+        explanation being worked out on the same instance is answered 503 with `retry_after`, and
+        nothing is saved.
+
+        404 for a post with no result, or one that was never scored (the gate stopped it).
+
+        Limit: shared with checks, 30 a minute per IP address (FR-VT-4).
+      x-requirements: [FR-VT-4]
+      security:
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/PostId'
+        - $ref: '#/components/parameters/ClientVersion'
+      responses:
+        '200':
+          description: The post's word-level explanation, or `unavailable`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Explanation'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /needs-votes:
     get:
@@ -333,6 +397,7 @@ paths:
             minimum: 1
             maximum: 50
             default: 20
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
           description: The posts, fewest votes first.
@@ -351,6 +416,8 @@ paths:
       x-requirements: [NFR-PR-1, NFR-SC-1]
       security:
         - firebaseIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
           description: The account.
@@ -368,6 +435,8 @@ paths:
       x-requirements: [FR-VT-6, FR-HS-5, NFR-SC-1]
       security:
         - firebaseIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '204':
           description: The account is deleted.
@@ -382,6 +451,8 @@ paths:
       x-requirements: [FR-VT-6, NFR-SC-1]
       security:
         - firebaseIdToken: []
+      parameters:
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
           description: The user's votes, newest first.
@@ -408,6 +479,7 @@ paths:
         - {}
       parameters:
         - $ref: '#/components/parameters/Day'
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
           description: The day's leaves and anchor.
@@ -418,7 +490,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
-  /healthz:
+  /health:
     get:
       tags: [ops]
       operationId: health
@@ -426,17 +498,23 @@ paths:
       description: |
         Cloud Run's startup probe and Cloud Monitoring's uptime check (system design 4.1.9, 4.2.5). It answers
         200 once the model is loaded, with `status` `maintenance` while MAINTENANCE_MODE holds the public
-        routes at 503. No sign-in, no rate limit, nothing personal.
+        routes at 503, and 503 `service_unavailable` while the model is still loading, so an instance that is
+        starting gets no traffic. No sign-in, no rate limit, nothing personal. The path is not `/healthz`:
+        Cloud Run reserves some paths that end in `z`.
       x-requirements: [NFR-PF-5]
       security:
         - {}
+      parameters:
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
-          description: The service is up.
+          description: The service is up and its model is loaded.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /internal/recheck:
     post:
@@ -444,14 +522,16 @@ paths:
       operationId: runDailyRecheck
       summary: Daily fact-check recheck
       description: |
-        Cloud Scheduler calls this once a day (UC-09). It searches again for fact-checks on
-        posts that had none, for 30 days after their first check (FR-FC-5). A new verdict that applies
+        Cloud Scheduler calls this every 2 hours (UC-09); a post is due once a day. It searches again
+        for fact-checks on posts that had none, for 30 days after their first check (FR-FC-5). A new verdict that applies
         sets the Trust Index and updates the author's and the voters' reputation; only votes cast
         before the verdict was published count (FR-CR-4, FR-CR-5).
       x-internal: true
       x-requirements: [FR-FC-5, FR-CR-4, FR-CR-5, NFR-SC-5]
       security:
         - schedulerOidc: []
+      parameters:
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
           $ref: '#/components/responses/RunDone'
@@ -476,6 +556,8 @@ paths:
       x-requirements: [FR-HS-6, FR-HS-8, NFR-PF-6, NFR-SC-5, NFR-SC-6, NFR-PR-6]
       security:
         - schedulerOidc: []
+      parameters:
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
           $ref: '#/components/responses/RunDone'
@@ -507,6 +589,7 @@ paths:
           schema:
             type: string
             pattern: '^\d{4}-\d{2}-\d{2}$'
+        - $ref: '#/components/parameters/ClientVersion'
       responses:
         '200':
           $ref: '#/components/responses/RunDone'
@@ -528,6 +611,16 @@ components:
       description: Google-signed OIDC token that Cloud Scheduler attaches, with this service's URL as the audience. Only the scheduler's service account is accepted (NFR-SC-5).
 
   parameters:
+    ClientVersion:
+      name: X-Client-Version
+      in: header
+      required: false
+      description: >-
+        The client's version, such as the extension's or the website's release (system design 4.1.3). The
+        server writes it to the request's log line, so the logs can be told apart by client version, and
+        uses it for nothing else.
+      schema:
+        type: string
     Day:
       name: day
       in: path
@@ -560,14 +653,6 @@ components:
   responses:
     BadRequest:
       description: The request is malformed (`invalid_request`).
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-    PostUnreadable:
-      description: >-
-        The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond
-        (`reason` is `unavailable`). The web version asks the user to paste the text, or to try again.
       content:
         application/json:
           schema:
@@ -731,8 +816,10 @@ components:
       type: object
       description: |
         Everything the panel shows for one post. When the gate stops a check, `score`, `reasons`,
-        `machine`, `fact_check` and `crowd` are null.
-      required: [post, gate, score, reasons, machine, fact_check, crowd, reasons_status]
+        `machine`, `fact_check` and `crowd` are null. The reasons are computed with the score and come
+        with it (system design 4.1.3). The word-level explanation is not part of the result: it has a
+        route of its own, `GET /posts/{post_id}/explanation`.
+      required: [post, gate, score, reasons, machine, fact_check, crowd]
       properties:
         post:
           $ref: '#/components/schemas/Post'
@@ -758,15 +845,6 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Crowd'
             - type: 'null'
-        reasons_status:
-          type: string
-          enum: [ready, pending, unavailable]
-          description: |
-            `ready` when `reasons` is complete. `pending` when the score came back before its reasons, because
-            the explanation ran over its budget and finishes in the background: `reasons` is null and the client
-            asks again every 2 seconds for up to 30 seconds (FR-MS-5, system design 4.2.3). `unavailable` when
-            the reasons could not be worked out for this check; the score is not affected. When the gate stops
-            a check it is `ready`.
 
     Post:
       type: object
@@ -814,7 +892,7 @@ components:
 
     Score:
       type: object
-      required: [trust_index, band, basis, blended_index, updated_at, model_version]
+      required: [trust_index, band, basis, blended_index, blended_band, updated_at, model_version, params_version]
       properties:
         trust_index:
           $ref: '#/components/schemas/Score100'
@@ -830,11 +908,23 @@ components:
           allOf:
             - $ref: '#/components/schemas/Score100'
           description: The machine score blended with the crowd. It is computed even when a fact-check applies, and equals `trust_index` when the basis is `blended`.
+        blended_band:
+          type: string
+          enum: [fake, uncertain, real]
+          description: The band of `blended_index`, with the same thresholds as `band` (system design B.1), as in "Without the fact-check, it would be 51 (Uncertain)."
         updated_at:
           type: string
           format: date-time
         model_version:
           type: string
+          description: The model that produced the score (4.1.9).
+        params_version:
+          type: string
+          description: |
+            The set of scoring parameters in force when the score was made (system design B.1): the crowd
+            weight's pseudo-count k, the new-account vote cap, the fact-check rating table and the website
+            rating table. When they change, the same votes give another score; the version says which set an
+            old score in the history was made with.
 
     Reasons:
       type: object
@@ -917,7 +1007,7 @@ components:
     FactCheck:
       type: object
       description: Published fact-checks from the Google Fact Check Tools API (FR-FC-1).
-      required: [found, applies, stance, claim_text, claimant, rating_text, mapped_score, publisher_name, publisher_site, review_url, review_date, next_recheck_at, recheck_until, searched, last_searched_at]
+      required: [found, applies, stance, claim_text, rating_text, mapped_score, publisher, review_url, review_date, next_recheck_at, recheck_until, searched, last_searched_at]
       properties:
         found:
           type: boolean
@@ -930,8 +1020,7 @@ components:
           description: How the post relates to the checked claim.
         claim_text:
           type: [string, 'null']
-        claimant:
-          type: [string, 'null']
+          description: The claim the fact-check reviewed, as the fact-checker wrote it.
         rating_text:
           type: [string, 'null']
           description: The fact-checker's rating, word for word.
@@ -941,10 +1030,9 @@ components:
           description: |-
             The rating mapped through the rating table: a keyword table that maps each rating wording to 10, 25, 50, 75 or 90,
             for example False 10, Mostly false 25 and True 90. Null when the rating is not in the table; the post then keeps its own score.
-        publisher_name:
+        publisher:
           type: [string, 'null']
-        publisher_site:
-          type: [string, 'null']
+          description: The fact-checker's name.
         review_url:
           type: [string, 'null']
           format: uri
@@ -1062,7 +1150,11 @@ components:
           $ref: '#/components/schemas/Score100'
         cause:
           type: string
-          enum: [first_check, fact_check, votes]
+          enum: [first_check, fact_check, votes, correction]
+          description: |
+            `first_check`, `fact_check` (a verdict that applies), `votes`, or `correction`: a wrongly matched
+            fact-check corrected (system design B.8). This version of the server does not write `correction`
+            yet.
         machine:
           $ref: '#/components/schemas/Score100'
         prev_hash:
@@ -1096,8 +1188,9 @@ components:
           enum: [real, fake]
       additionalProperties: false
 
-    HelpfulRequest:
+    FeedbackRequest:
       type: object
+      description: Only the answer. The participant number comes from the ID token, never from the body (system design 4.1.7).
       required: [helpful]
       properties:
         helpful:
@@ -1107,16 +1200,16 @@ components:
 
     ReportRequest:
       type: object
-      required: [problem]
+      required: [option]
       properties:
-        problem:
+        option:
           type: string
-          enum: [fact_check, link, other]
-          description: "`fact_check`: the fact-check is about a different claim; `link`: a link doesn't work; `other`: something else."
-        details:
+          enum: [different_claim, broken_link, other]
+          description: "`different_claim`: the fact-check is about a different claim; `broken_link`: a link doesn't work; `other`: something else."
+        note:
           type: string
-          maxLength: 1000
-          description: Optional free text from the reader.
+          maxLength: 500
+          description: Optional free text from the reader, at most 500 characters.
       additionalProperties: false
 
     VoteResult:
@@ -1227,6 +1320,46 @@ components:
           type: string
           enum: [fake, uncertain, real]
 
+    Explanation:
+      type: object
+      description: |
+        Which words mattered (system design B.6, B.11). `ready`: the words of the post's text that moved its
+        content score most. `unavailable`: no words, and none were computed. `model_version` and
+        `text_sha256` name the model and the SHA-256 of the text the explanation is of, which are those of
+        the post's score.
+      required: [status, words, model_version, text_sha256]
+      properties:
+        status:
+          type: string
+          enum: [ready, unavailable]
+        words:
+          type: array
+          maxItems: 10
+          description: At most 10 words, at most 5 in each direction. Empty when `unavailable`.
+          items:
+            $ref: '#/components/schemas/ExplanationWord'
+        model_version:
+          type: string
+        text_sha256:
+          $ref: '#/components/schemas/Hex64'
+
+    ExplanationWord:
+      type: object
+      required: [word, direction, weight]
+      properties:
+        word:
+          type: string
+          minLength: 1
+        direction:
+          type: string
+          enum: [real, fake]
+          description: The side the word pushes the content score towards.
+        weight:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Relative to the other words, 0 to 1. Not points, so it never adds up with the reasons.
+
     Health:
       type: object
       required: [status, version, model_loaded]
@@ -1330,7 +1463,7 @@ components:
       properties:
         code:
           type: string
-          enum: [invalid_request, post_unreadable, not_found, unauthorized, email_not_verified, already_voted, voting_closed, rate_limited, service_unavailable, already_running]
+          enum: [invalid_request, post_unreadable, check_failed, not_found, unauthorized, email_not_verified, already_voted, voting_closed, rate_limited, service_unavailable, already_running]
         message:
           type: string
           description: One English sentence for logs; clients show their own text for each code.
@@ -1373,8 +1506,10 @@ components:
             band: fake
             basis: fact_check
             blended_index: 51
+            blended_band: uncertain
             updated_at: '2026-10-14T09:15:00Z'
             model_version: 4i4o-2026-10
+            params_version: params-0
           reasons:
             baseline: 50
             items:
@@ -1402,11 +1537,9 @@ components:
             applies: true
             stance: supports
             claim_text: The council is making all city buses free on weekends from November.
-            claimant: sample_city_news
             rating_text: 'False'
             mapped_score: 10
-            publisher_name: Sample Fact Desk
-            publisher_site: factdesk.example
+            publisher: Sample Fact Desk
             review_url: https://factdesk.example/checks/city-buses
             review_date: '2026-10-14'
             next_recheck_at: null
@@ -1424,7 +1557,6 @@ components:
             user_vote: null
             can_vote: false
             cannot_vote_reason: verdict_published
-          reasons_status: ready
     CheckRunning:
       summary: Another request is already checking the same post
       value:

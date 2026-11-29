@@ -125,11 +125,9 @@ FOUND_FALSE = {
     "applies": True,
     "stance": "supports",
     "claim_text": "Buses are free",
-    "claimant": "sample_city_news",
     "rating_text": "False",
     "mapped_score": 10,
-    "publisher_name": "Sample Fact Desk",
-    "publisher_site": "factdesk.example",
+    "publisher": "Sample Fact Desk",
     "review_url": "https://factdesk.example/checks/buses",
     "review_date": "2026-10-14",
     "next_recheck_at": None,
@@ -206,7 +204,7 @@ def test_a_failing_dependency_degrades_as_table_4_9_says(
     result = data["result"]
     assert schema_errors("Result", result) == []
     # Reasons have no degradation of their own (4.1.5): a scored post always has them.
-    assert result["reasons_status"] == "ready"
+    assert "reasons_status" not in result
     reasons = result["reasons"]
     total = reasons["baseline"] + sum(i["effect"] for i in reasons["items"])
     assert total == result["score"]["blended_index"]
@@ -377,12 +375,32 @@ def test_replaying_a_request_leaves_the_store_as_it_was():
 # internal routes
 
 
-def test_healthz_answers_without_sign_in_and_validates():
+def test_health_answers_without_sign_in_and_validates():
     client, _ = make()
-    response = client.get("/healthz")
+    response = client.get("/health")
     assert response.status_code == 200
     assert schema_errors("Health", response.json()) == []
     assert response.json()["status"] == "ok" and response.json()["model_loaded"] is True
+
+
+def test_health_is_503_with_the_error_schema_until_the_model_is_loaded():
+    """4.1.9: the startup probe gets 200 only once the model is loaded."""
+
+    class Loading(FakeMachine):
+        loaded = False
+
+        def ready(self):
+            return self.loaded
+
+    machine = Loading()
+    client, _ = make(machine=machine)
+    response = client.get("/health")
+    assert response.status_code == 503 and schema_errors("Error", response.json()) == []
+    assert response.json()["code"] == "service_unavailable"
+    assert response.headers["Retry-After"] == str(response.json()["retry_after"])
+    machine.loaded = True
+    assert client.get("/health").status_code == 200
+    assert client.get("/health").json()["model_loaded"] is True
 
 
 def test_maintenance_mode_holds_the_public_routes_at_503_and_lets_the_rest_through():
@@ -390,7 +408,7 @@ def test_maintenance_mode_holds_the_public_routes_at_503_and_lets_the_rest_throu
     held = client.post("/checks", json={"url": BUSES})
     assert held.status_code == 503 and held.headers["Retry-After"] == "300"
     assert held.json()["code"] == "service_unavailable" and held.json()["retry_after"] == 300
-    assert client.get("/healthz").json()["status"] == "maintenance"
+    assert client.get("/health").json()["status"] == "maintenance"
     run = client.post("/internal/recheck", headers=SCHED)
     assert run.status_code == 200 and run.json()["job"] == "recheck"
 

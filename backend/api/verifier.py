@@ -17,6 +17,16 @@ class InvalidToken(Exception):
     pass
 
 
+def participant_of(claims: dict) -> str | None:
+    """The user-test participant number, from the custom claim `participant` that the test
+    accounts carry (4.1.7): a string or a whole number; anything else, or none, is no
+    participant."""
+    value = claims.get("participant")
+    if isinstance(value, bool) or not isinstance(value, str | int):
+        return None
+    return str(value).strip() or None
+
+
 class Verifier(Protocol):
     def verify(self, token: str) -> Identity: ...
     def delete_user(self, uid: str) -> None: ...
@@ -51,6 +61,7 @@ class FirebaseVerifier:
             google=claims.get("firebase", {}).get("sign_in_provider") == "google.com",
             name=claims.get("name"),
             picture=claims.get("picture"),
+            participant=participant_of(claims),
         )
 
     def delete_user(self, uid: str) -> None:

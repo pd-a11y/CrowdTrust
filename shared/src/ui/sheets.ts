@@ -67,11 +67,11 @@ const ERRORS: Record<AuthErrorCode, string> = {
   link_expired: 'This link no longer works.',
 };
 
-/** The choices of Report a problem, in order; `id` is what the markup carries, `problem` what is kept. */
-const PROBLEMS: { id: string; problem: Problem; text: string }[] = [
-  { id: 'factcheck', problem: 'fact_check', text: 'The fact-check is about a different claim' },
-  { id: 'link', problem: 'link', text: 'A link doesn’t work' },
-  { id: 'other', problem: 'other', text: 'Something else' },
+/** The choices of Report a problem, in order; `id` is what the markup carries, `option` what the API keeps (v1.5). */
+const PROBLEMS: { id: string; option: Problem; text: string }[] = [
+  { id: 'factcheck', option: 'different_claim', text: 'The fact-check is about a different claim' },
+  { id: 'link', option: 'broken_link', text: 'A link doesn’t work' },
+  { id: 'other', option: 'other', text: 'Something else' },
 ];
 
 const prevent = (fn: () => void) => (e: Event) => {
@@ -245,7 +245,7 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
         secondary('Cancel', on.close),
       );
     case 'report': {
-      const choices = PROBLEMS.filter((p) => sheet.factCheck || p.problem !== 'fact_check');
+      const choices = PROBLEMS.filter((p) => sheet.factCheck || p.option !== 'different_claim');
       const form = h(
         'form',
         { class: 'ct-report' },
@@ -272,8 +272,8 @@ export function renderSheet(sheet: Sheet, on: SheetHandlers, links: SheetLinks, 
         e.preventDefault();
         const chosen = form.querySelector<HTMLInputElement>('input[name="problem"]:checked')?.value;
         on.sendReport({
-          problem: PROBLEMS.find((p) => p.id === chosen)?.problem ?? 'other',
-          details: (form.querySelector<HTMLTextAreaElement>('[name="details"]')?.value ?? '').trim(),
+          option: PROBLEMS.find((p) => p.id === chosen)?.option ?? 'other',
+          note: (form.querySelector<HTMLTextAreaElement>('[name="details"]')?.value ?? '').trim(),
         });
       });
       return dialog('Report a problem', 'close', form);

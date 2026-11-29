@@ -1,20 +1,20 @@
 """Posts and history (figure 4.1, service layer): the stored result as a viewer sees it, the
-append-only history and the day's audit, feedback, and the scoring transaction step that every
-change of a score goes through."""
+append-only history and the day's audit, feedback and reports, and the scoring transaction step
+that every change of a score goes through."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from ..adapters.store import PostRecord, Transaction, VoteRecord
+from ..adapters.store import FeedbackRecord, PostRecord, ReportRecord, Transaction, VoteRecord
 from ..pipeline.audit import VERSION, ZERO
-from ..times import day_of, iso
+from ..times import day_of, iso, stamp
 from .account import Accounts
 from .base import Deps, UseCase
 from .errors import ServiceError
 from .identity import Identity
 from .scoring import Scoring, band
 
-# FR-CL-8: reports kept per post; older ones give way.
-MAX_REPORTS = 100
+# Table 4.4: a report is kept for 30 days after it was first sent.
+REPORT_KEEP_DAYS = 30
 
 
 class Posts(UseCase):
@@ -31,7 +31,6 @@ class Posts(UseCase):
             "machine": record.machine,
             "fact_check": record.fact_check,
             "crowd": None,
-            "reasons_status": record.reasons_status,
         }
         if record.score is None:
             return result
@@ -126,28 +125,33 @@ class Posts(UseCase):
 
     # ------------------------------------------------------------------ feedback (FR-CL-7, FR-CL-8)
 
-    def rate_explanation(self, post_id: str, helpful: bool) -> None:
-        """Was this explanation helpful? Two counts per post, nothing about who answered."""
+    def rate_explanation(self, post_id: str, helpful: bool, identity: Identity | None) -> None:
+        """Was this explanation helpful? Stored only while the study switch is on, and only for a
+        participant: one answer per post and participant number, replaced by a later one, never
+        under the account (FR-CL-7, 4.1.6, C.1). Anything else writes nothing, and the caller is
+        answered the same way."""
+        self.existing(post_id)
+        if not self.settings.study or identity is None or identity.participant is None:
+            return
+        self.store.put_feedback(
+            FeedbackRecord(post_id, identity.participant, helpful, iso(self.now()))
+        )
+
+    def report_problem(self, post_id: str, option: str, note: str) -> None:
+        """Report a problem, kept for the team (UC-14) with no account or IP: one document per post
+        and report, whose count a repeat raises; it expires 30 days after the first one (table 4.3,
+        table 4.4, C.1)."""
+        now = self.now()
 
         def txn(tx: Transaction):
-            record = tx.get_post(post_id)
-            if record is None:
+            if tx.get_post(post_id) is None:
                 raise ServiceError("not_found", "No such post.")
-            record.helpful["helpful" if helpful else "not_helpful"] += 1
-            tx.put_post(record)
-
-        self.store.run(txn)
-
-    def report_problem(self, post_id: str, problem: str, details: str) -> None:
-        """Report a problem: kept with the post for the team (UC-14), MAX_REPORTS at most."""
-
-        def txn(tx: Transaction):
-            record = tx.get_post(post_id)
-            if record is None:
-                raise ServiceError("not_found", "No such post.")
-            record.reports.append({"problem": problem, "details": details, "at": iso(self.now())})
-            del record.reports[:-MAX_REPORTS]
-            tx.put_post(record)
+            report = tx.get_report(post_id, option, note)
+            if report is None:
+                expires = stamp(now + timedelta(days=REPORT_KEEP_DAYS))
+                report = ReportRecord(post_id, option, note, 0, iso(now), expires)
+            report.count += 1
+            tx.put_report(report)
 
         self.store.run(txn)
 
@@ -186,6 +190,7 @@ class Posts(UseCase):
             **score,
             "updated_at": iso(now),
             "model_version": self.settings.model_version,
+            "params_version": self.settings.params_version,
         }
         record.crowd = Scoring.crowd(mix, m, blended, record.real_votes, record.fake_votes)
         record.voting_open = not applies

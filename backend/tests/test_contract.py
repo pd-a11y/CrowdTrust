@@ -45,7 +45,12 @@ def test_every_response_matches_its_schema(client):
         == []
     )
     assert schema_errors("Check", client.get(f"/checks/{check.json()['check_id']}").json()) == []
-    assert schema_errors("Health", client.get("/healthz").json()) == []
+    assert schema_errors("Health", client.get("/health").json()) == []
+    explanation = client.get(f"/posts/{post_id}/explanation")
+    assert explanation.status_code == 200, explanation.text
+    assert schema_errors("Explanation", explanation.json()) == []
+    score = client.get(f"/posts/{post_id}").json()["score"]
+    assert score["blended_band"] == "uncertain" and score["params_version"] == "params-0"
     today = day_of(datetime.now(UTC))
     scheduler = {"Authorization": "Bearer sched-ok"}
     daily = client.post(f"/internal/chain/daily?day={today}", headers=scheduler)
@@ -64,5 +69,45 @@ def test_errors_match_the_error_schema(client):
         client.get("/nowhere"),
         client.get("/audit/yesterday"),
         client.get("/audit/2026-01-01"),
+        client.get("/posts/x%3A1/explanation"),
+        client.post("/posts/x%3A1/feedback", json={"helpful": True}),
+        client.post("/posts/x%3A1/reports", json={"option": "other", "note": "x" * 501}),
+        client.put("/checks", json={"url": BUSES}),
+        client.delete("/posts/x%3A1"),
     ):
         assert schema_errors("Error", response.json()) == [], response.text
+
+
+def test_a_method_a_path_does_not_have_is_400_invalid_request_with_the_error_schema(client):
+    """4.1.3: every non-2xx answer is the Error object; a request outside the contract is
+    invalid_request (table B-2), never Starlette's {"detail": ...}."""
+    for response in (client.put("/checks", json={}), client.post("/me"), client.get("/checks")):
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "invalid_request"
+        assert "detail" not in response.json()
+        assert schema_errors("Error", response.json()) == []
+
+
+def test_the_contract_version_is_the_apps():
+    assert create_app(verifier=FakeVerifier()).version == SPEC["info"]["version"] == "1.5.0"
+
+
+def test_a_preflight_asking_for_x_client_version_is_allowed():
+    """4.1.3: the clients send X-Client-Version; the browser asks first."""
+    from fastapi.testclient import TestClient
+
+    from backend.settings import Settings
+
+    origin = "https://crowdtrust.example"
+    app = create_app(Settings(allowed_origins=[origin]), verifier=FakeVerifier())
+    response = TestClient(app).options(
+        "/checks",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type,x-client-version",
+        },
+    )
+    assert response.status_code == 200, response.text
+    allowed = response.headers["access-control-allow-headers"].lower()
+    assert "x-client-version" in allowed

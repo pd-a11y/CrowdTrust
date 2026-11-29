@@ -137,7 +137,8 @@ def test_the_cd_workflow_runs_the_seven_steps_from_the_configuration():
         "fetch_models.py",
         'docker build --build-arg "GIT_SHA=$GITHUB_SHA"',
         "deploy --only firestore",
-        "fields ttls update expires_at --collection-group checks",
+        "for group in checks reports",
+        'fields ttls update expires_at --collection-group "$group"',
         "python infra/config.py runtime-yaml",
         "--startup-probe",
         '--set-secrets "$SECRET_BINDINGS"',
@@ -243,15 +244,15 @@ BUSY = (503, {}, json.dumps({"code": "service_unavailable", "retry_after": 1}).e
 ORIGIN = "https://crowdtrust.web.app"
 
 
-def fake_api(answers: dict[str, tuple] | None = None, healthz_failures: int = 0):
+def fake_api(answers: dict[str, tuple] | None = None, health_failures: int = 0):
     answers = answers or {}
     calls: list[tuple[str, str]] = []
-    state = {"failures": healthz_failures}
+    state = {"failures": health_failures}
 
     def fetch(method: str, url: str, headers: dict[str, str]):
         path = url.split("run.app", 1)[-1]
         calls.append((method, path))
-        if path == "/healthz":
+        if path == "/health":
             if state["failures"] > 0:
                 state["failures"] -= 1
                 return BUSY
@@ -283,10 +284,10 @@ def test_a_healthy_revision_passes_every_step(capsys):
 
 
 def test_the_health_check_is_retried_while_the_address_is_routed():
-    fetch = fake_api(healthz_failures=2)
+    fetch = fake_api(health_failures=2)
     results = run(fetch, retries=3)
     assert results[0][1] is True
-    assert fetch.calls.count(("GET", "/healthz")) == 3
+    assert fetch.calls.count(("GET", "/health")) == 3
 
 
 def test_a_revision_that_cannot_reach_the_store_fails():
@@ -302,13 +303,13 @@ def test_a_missing_cors_header_or_a_wrong_version_or_model_fails():
         {},
         json.dumps({"status": "ok", "version": "stub-0", "model_loaded": False}).encode(),
     )
-    assert run(fake_api({"/healthz": unready}), retries=0)[0][1] is False
+    assert run(fake_api({"/health": unready}), retries=0)[0][1] is False
     other = (
         200,
         {},
         json.dumps({"status": "ok", "version": "other", "model_loaded": True}).encode(),
     )
-    assert run(fake_api({"/healthz": other}), retries=0)[0][1] is False
+    assert run(fake_api({"/health": other}), retries=0)[0][1] is False
 
 
 def test_yesterday_is_the_malaysian_one():

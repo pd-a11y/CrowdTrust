@@ -34,13 +34,14 @@ def create_api(
     scheduler: SchedulerVerifier,
     settings: Settings,
 ) -> FastAPI:
-    app = FastAPI(title="CrowdTrust API", version="1.4.0")
+    app = FastAPI(title="CrowdTrust API", version="1.5.0")
     app.state.service = service
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
         allow_methods=["GET", "POST", "DELETE"],
-        allow_headers=["Authorization", "Content-Type"],
+        # 4.1.3: the clients send their version in X-Client-Version.
+        allow_headers=["Authorization", "Content-Type", "X-Client-Version"],
         expose_headers=["Location", "Retry-After"],
     )
 
@@ -49,11 +50,11 @@ def create_api(
     @app.middleware("http")
     async def guard_and_log(request: Request, call_next):
         """Maintenance mode (4.2.5) in front of the public routes, and one JSON log line per request
-        (4.1.7).
+        (4.1.7), with the client's version when the request names it (4.1.3).
         """
         started = time.monotonic()
         path = request.url.path
-        public = not path.startswith("/internal") and path != "/healthz"
+        public = not path.startswith("/internal") and path != "/health"
         if settings.maintenance_mode and public and request.method != "OPTIONS":
             service.metrics.event("maintenance_503")
             response = error_response(
@@ -66,17 +67,17 @@ def create_api(
         else:
             response = await call_next(request)
         trace = request.headers.get("X-Cloud-Trace-Context", "").split("/")[0]
-        log.info(
-            json.dumps(
-                {
-                    "request_id": trace or uuid.uuid4().hex[:16],
-                    "method": request.method,
-                    "path": path,
-                    "status": response.status_code,
-                    "ms": round((time.monotonic() - started) * 1000),
-                }
-            )
-        )
+        line = {
+            "request_id": trace or uuid.uuid4().hex[:16],
+            "method": request.method,
+            "path": path,
+            "status": response.status_code,
+            "ms": round((time.monotonic() - started) * 1000),
+        }
+        client_version = request.headers.get("X-Client-Version")
+        if client_version is not None:
+            line["client_version"] = client_version
+        log.info(json.dumps(line))
         return response
 
     # Figure 4.1: the API layer limits (FR-VT-4), before the service is called; one limiter per app.
@@ -117,17 +118,27 @@ def create_api(
     Required = Annotated[Identity, Depends(signed_in)]
     Scheduled = Annotated[None, Depends(scheduled)]
 
-    public_routes(app, service, rate_limit, Optional, Required)
+    public_routes(app, service, settings, rate_limit, Optional, Required)
     internal_routes(app, service, Scheduled)
     return app
 
 
-def public_routes(app: FastAPI, service: Service, rate_limit, Optional, Required) -> None:
+def public_routes(
+    app: FastAPI, service: Service, settings: Settings, rate_limit, Optional, Required
+) -> None:
     """The routes of the public service (4.1.3)."""
 
-    @app.get("/healthz", response_model=models.Health)
-    def healthz():
-        return service.health()
+    @app.get("/health", response_model=models.Health)
+    def health():
+        """4.1.9: 503 until the model is loaded, so the startup probe holds the instance back."""
+        state = service.health()
+        if not state["model_loaded"]:
+            raise ServiceError(
+                "service_unavailable",
+                "The model is still loading.",
+                retry_after=settings.service_retry_after_s,
+            )
+        return state
 
     @app.post("/checks", response_model=models.Check, response_model_exclude_unset=True)
     def create_check(
@@ -167,18 +178,28 @@ def public_routes(app: FastAPI, service: Service, rate_limit, Optional, Required
             rate_limit(key, count, window, "Too many votes.")
         return service.vote(post_id, body.vote, who)
 
-    @app.post("/posts/{post_id}/helpful", status_code=204)
-    def rate_explanation(
-        post_id: str, body: models.HelpfulRequest, who: Optional, request: Request
-    ):
-        rate_limit(f"helpful:{client_ip(request)}", 30, 60, "Too many answers.")
-        service.rate_explanation(post_id, body.helpful)
+    @app.get("/posts/{post_id}/explanation", response_model=models.Explanation)
+    def explanation(post_id: str, request: Request):
+        # B.6: the explanation shares the checks' limit per IP.
+        rate_limit(f"checks:{client_ip(request)}", 30, 60, "Too many checks.")
+        return service.explanation(post_id)
+
+    @app.post("/posts/{post_id}/feedback", status_code=204)
+    def rate_explanation(post_id: str, body: models.FeedbackRequest, who: Optional):
+        # 4.1.7: counted per account; an answer without a token is never written, so not counted.
+        if who is not None:
+            rate_limit(f"feedback:{who.uid}", 10, 60, "Too many answers.")
+        service.rate_explanation(post_id, body.helpful, who)
         return Response(status_code=204)
 
-    @app.post("/posts/{post_id}/report", status_code=204)
+    @app.post("/posts/{post_id}/reports", status_code=204)
     def report_problem(post_id: str, body: models.ReportRequest, who: Optional, request: Request):
-        rate_limit(f"reports:{client_ip(request)}", 10, 60, "Too many reports.")
-        service.report_problem(post_id, body.problem, body.details)
+        for key, count, window in (
+            (f"reports:min:{client_ip(request)}", 10, 60),
+            (f"reports:day:{client_ip(request)}", 100, 86400),
+        ):
+            rate_limit(key, count, window, "Too many reports.")
+        service.report_problem(post_id, body.option, body.note)
         return Response(status_code=204)
 
     @app.get("/me", response_model=models.User)

@@ -18,7 +18,7 @@ The extension and the website show the same result panel, call the same API and 
 
 | Folder | Contents |
 |---|---|
-| `api/` | The API client, polling a running check, errors, the generated types, and in `types.ts` the values Chapter 4 adds ahead of the contract (`blended_band`, `check_failed`, the `correction` cause, the word details' answer, which `explanation()` asks for) |
+| `api/` | The API client, polling a running check, errors, the generated types, and in `types.ts` their names as the client uses them (contract v1.5: `blended_band`, `check_failed`, the `correction` cause, the word details' answer, which `explanation()` asks for) |
 | `auth/` | `AuthPort`, the vote flow (sheets, consent, pending vote, the Menu, Report a problem), the Firebase adapter's shared half and the fake sign-in used by tests and the mock |
 | `feedback.ts` | Where Was this explanation helpful? (FR-CL-7) and Report a problem (FR-CL-8) go: a port; `apiFeedback` sends them to the API and keeps the reader's own answer on the device, so the thumb stays pressed; `localFeedback` is device-only, for a host without the API |
 | `model/` | Input parsing, the copy rules computed on the client (band lines, the calibration note, signed values, dates) and what this version knows of the API's values: a result it can't draw gives 20e, an unknown detail is left out; in `words.ts`, the words of an answer it can show, their groups and bars |
@@ -33,7 +33,7 @@ Which words mattered is split as the package says (`ui/README.md`, Using it in t
 
 ## `mock/`
 
-`node shared/mock/server.ts` (or `npm run mock` in `web/`) serves the paths in `openapi.yaml` on `http://localhost:4010` from `fixtures.ts`, the package's sample data with one timeline per post. The fixtures run ahead of contract v1.4 where Chapter 4 does (`blended_band` on every score; `check_failed`; `GET /posts/{post_id}/explanation`), and still validate against it (`web/src/contract/`). A feedback or report body the spec doesn't allow gets 400.
+`node shared/mock/server.ts` (or `npm run mock` in `web/`) serves the paths in `openapi.yaml` on `http://localhost:4010` from `fixtures.ts`, the package's sample data with one timeline per post. The fixtures follow contract v1.5 (`blended_band` and `params_version` on every score; `check_failed`; `GET /posts/{post_id}/explanation`) and validate against it (`web/src/contract/`). A feedback or report body the spec doesn't allow gets 400.
 
 `GET /posts/{post_id}/explanation` (B.6) answers with the words of the text that was scored, its score's `model_version` and the text's SHA-256. Sample B's wording, and so the pasted sample, gives 16f's words (22j on the website); Samples A, C (after Check anyway) and D have words made up the same way (`fixtures.words`); any other text is `unavailable`. A post with no result, or none with a score, is a 404. The first ask for a post since the scenario was picked takes `MOCK_DELAY_MS`, as a check does, so 16e and 22i can be seen; later asks read what was saved.
 

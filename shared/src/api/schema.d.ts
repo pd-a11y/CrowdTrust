@@ -131,7 +131,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/posts/{post_id}/helpful": {
+    "/posts/{post_id}/feedback": {
         parameters: {
             query?: never;
             header?: never;
@@ -142,13 +142,16 @@ export interface paths {
         put?: never;
         /**
          * Was this explanation helpful?
-         * @description The answer to the question under a result's explanation (FR-CL-7). It is kept only as an
-         *     evaluation measure, as two counts per post, with no account, IP address or time of day
-         *     (NFR-PR-1), and it never changes a score. The client keeps the reader's own answer, so a
-         *     second choice replaces the first on the panel; the server counts every answer it receives,
-         *     so the counts read as a tendency, not a tally.
+         * @description The answer to the question under a result's explanation (FR-CL-7). It is an evaluation measure
+         *     of the user tests only and never changes a score. It is kept only while the server's study
+         *     switch is on, and only for a signed-in account whose ID token carries a participant number (the
+         *     custom claim `participant`): one answer per post and participant, by participant number and
+         *     never by account (NFR-PR-1), replaced when the same participant answers again, and kept until
+         *     the project ends. Every other answer gets 204 too, and nothing is written, so the client sees
+         *     the same response either way.
          *
-         *     Limits: 30 answers per minute per IP. Kept until the project ends.
+         *     Limits: 10 answers per minute per account. An answer without an ID token is not counted: it is
+         *     never written.
          */
         post: operations["rateExplanation"];
         delete?: never;
@@ -157,7 +160,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/posts/{post_id}/report": {
+    "/posts/{post_id}/reports": {
         parameters: {
             query?: never;
             header?: never;
@@ -169,13 +172,47 @@ export interface paths {
         /**
          * Report a problem with a result
          * @description Report a problem from the Menu, or from the website's result page (FR-CL-8): the fact-check
-         *     is about a different claim, a link doesn't work, or something else, with optional details.
-         *     Reports go to the team (UC-14) and never change a score. Kept with the post ID, the choice,
-         *     the details and the time, with no account or IP address, for 90 days.
+         *     is about a different claim, a link doesn't work, or something else, with an optional note.
+         *     Reports go to the team (UC-14) and never change a score. One document per post and report:
+         *     the same option and note sent again only raise its count. Kept with the post ID, the option,
+         *     the note, the count and the time of the first report, with no account or IP address, for 30
+         *     days after the first report (system design, tables 4.3 and 4.4).
          *
-         *     Limits: 10 reports per minute per IP.
+         *     Limits: 10 reports per minute and 100 per day per IP address.
          */
         post: operations["reportProblem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/posts/{post_id}/explanation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The words that mattered most in a post's text
+         * @description Which words mattered: an optional feature beyond the requirements (system design 4.1.5, B.6).
+         *     No sign-in needed. A post whose explanation was saved gets it at once. Otherwise it is worked
+         *     out within this request, saved on the post and returned; checks are not affected.
+         *
+         *     `unavailable`, with no words, when the post was scored by another model version than the one
+         *     running, or when the model offers no word details; nothing is computed or saved. A
+         *     computation that fails, runs over the time limit T = 15 seconds, or meets another
+         *     explanation being worked out on the same instance is answered 503 with `retry_after`, and
+         *     nothing is saved.
+         *
+         *     404 for a post with no result, or one that was never scored (the gate stopped it).
+         *
+         *     Limit: shared with checks, 30 a minute per IP address (FR-VT-4).
+         */
+        get: operations["getExplanation"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -266,7 +303,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/healthz": {
+    "/health": {
         parameters: {
             query?: never;
             header?: never;
@@ -277,7 +314,9 @@ export interface paths {
          * Health
          * @description Cloud Run's startup probe and Cloud Monitoring's uptime check (system design 4.1.9, 4.2.5). It answers
          *     200 once the model is loaded, with `status` `maintenance` while MAINTENANCE_MODE holds the public
-         *     routes at 503. No sign-in, no rate limit, nothing personal.
+         *     routes at 503, and 503 `service_unavailable` while the model is still loading, so an instance that is
+         *     starting gets no traffic. No sign-in, no rate limit, nothing personal. The path is not `/healthz`:
+         *     Cloud Run reserves some paths that end in `z`.
          */
         get: operations["health"];
         put?: never;
@@ -299,8 +338,8 @@ export interface paths {
         put?: never;
         /**
          * Daily fact-check recheck
-         * @description Cloud Scheduler calls this once a day (UC-09). It searches again for fact-checks on
-         *     posts that had none, for 30 days after their first check (FR-FC-5). A new verdict that applies
+         * @description Cloud Scheduler calls this every 2 hours (UC-09); a post is due once a day. It searches again
+         *     for fact-checks on posts that had none, for 30 days after their first check (FR-FC-5). A new verdict that applies
          *     sets the Trust Index and updates the author's and the voters' reputation; only votes cast
          *     before the verdict was published count (FR-CR-4, FR-CR-5).
          */
@@ -425,7 +464,9 @@ export interface components {
         };
         /**
          * @description Everything the panel shows for one post. When the gate stops a check, `score`, `reasons`,
-         *     `machine`, `fact_check` and `crowd` are null.
+         *     `machine`, `fact_check` and `crowd` are null. The reasons are computed with the score and come
+         *     with it (system design 4.1.3). The word-level explanation is not part of the result: it has a
+         *     route of its own, `GET /posts/{post_id}/explanation`.
          */
         Result: {
             post: components["schemas"]["Post"];
@@ -435,15 +476,6 @@ export interface components {
             machine: components["schemas"]["Machine"] | null;
             fact_check: components["schemas"]["FactCheck"] | null;
             crowd: components["schemas"]["Crowd"] | null;
-            /**
-             * @description `ready` when `reasons` is complete. `pending` when the score came back before its reasons, because
-             *     the explanation ran over its budget and finishes in the background: `reasons` is null and the client
-             *     asks again every 2 seconds for up to 30 seconds (FR-MS-5, system design 4.2.3). `unavailable` when
-             *     the reasons could not be worked out for this check; the score is not affected. When the gate stops
-             *     a check it is `ready`.
-             * @enum {string}
-             */
-            reasons_status: "ready" | "pending" | "unavailable";
         };
         Post: {
             post_id: components["schemas"]["PostId"];
@@ -490,9 +522,22 @@ export interface components {
             basis: "fact_check" | "blended";
             /** @description The machine score blended with the crowd. It is computed even when a fact-check applies, and equals `trust_index` when the basis is `blended`. */
             blended_index: components["schemas"]["Score100"];
+            /**
+             * @description The band of `blended_index`, with the same thresholds as `band` (system design B.1), as in "Without the fact-check, it would be 51 (Uncertain)."
+             * @enum {string}
+             */
+            blended_band: "fake" | "uncertain" | "real";
             /** Format: date-time */
             updated_at: string;
+            /** @description The model that produced the score (4.1.9). */
             model_version: string;
+            /**
+             * @description The set of scoring parameters in force when the score was made (system design B.1): the crowd
+             *     weight's pseudo-count k, the new-account vote cap, the fact-check rating table and the website
+             *     rating table. When they change, the same votes give another score; the version says which set an
+             *     old score in the history was made with.
+             */
+            params_version: string;
         };
         Reasons: {
             /** @description The starting score the effects are measured from. */
@@ -542,8 +587,8 @@ export interface components {
              * @enum {string|null}
              */
             stance: "supports" | "refutes" | "unclear" | null;
+            /** @description The claim the fact-check reviewed, as the fact-checker wrote it. */
             claim_text: string | null;
-            claimant: string | null;
             /** @description The fact-checker's rating, word for word. */
             rating_text: string | null;
             /**
@@ -552,8 +597,8 @@ export interface components {
              * @enum {integer|null}
              */
             mapped_score: 10 | 25 | 50 | 75 | 90 | null;
-            publisher_name: string | null;
-            publisher_site: string | null;
+            /** @description The fact-checker's name. */
+            publisher: string | null;
             /**
              * Format: uri
              * @description Link to the original fact-check. The panel links to it and does not copy the article (FR-FC-6).
@@ -642,8 +687,13 @@ export interface components {
             /** @description Null for a post's first score. */
             before: number | null;
             after: components["schemas"]["Score100"];
-            /** @enum {string} */
-            cause: "first_check" | "fact_check" | "votes";
+            /**
+             * @description `first_check`, `fact_check` (a verdict that applies), `votes`, or `correction`: a wrongly matched
+             *     fact-check corrected (system design B.8). This version of the server does not write `correction`
+             *     yet.
+             * @enum {string}
+             */
+            cause: "first_check" | "fact_check" | "votes" | "correction";
             machine: components["schemas"]["Score100"];
             prev_hash: components["schemas"]["Hex64"];
             /** @description SHA-256 of the canonical form. Null while the day's votes entry is still open. */
@@ -669,18 +719,19 @@ export interface components {
             /** @enum {string} */
             vote: "real" | "fake";
         };
-        HelpfulRequest: {
+        /** @description Only the answer. The participant number comes from the ID token, never from the body (system design 4.1.7). */
+        FeedbackRequest: {
             /** @description True for Helpful, false for Not helpful. */
             helpful: boolean;
         };
         ReportRequest: {
             /**
-             * @description `fact_check`: the fact-check is about a different claim; `link`: a link doesn't work; `other`: something else.
+             * @description `different_claim`: the fact-check is about a different claim; `broken_link`: a link doesn't work; `other`: something else.
              * @enum {string}
              */
-            problem: "fact_check" | "link" | "other";
-            /** @description Optional free text from the reader. */
-            details?: string;
+            option: "different_claim" | "broken_link" | "other";
+            /** @description Optional free text from the reader, at most 500 characters. */
+            note?: string;
         };
         VoteResult: {
             post_id: components["schemas"]["PostId"];
@@ -739,6 +790,30 @@ export interface components {
             /** @enum {string} */
             band: "fake" | "uncertain" | "real";
         };
+        /**
+         * @description Which words mattered (system design B.6, B.11). `ready`: the words of the post's text that moved its
+         *     content score most. `unavailable`: no words, and none were computed. `model_version` and
+         *     `text_sha256` name the model and the SHA-256 of the text the explanation is of, which are those of
+         *     the post's score.
+         */
+        Explanation: {
+            /** @enum {string} */
+            status: "ready" | "unavailable";
+            /** @description At most 10 words, at most 5 in each direction. Empty when `unavailable`. */
+            words: components["schemas"]["ExplanationWord"][];
+            model_version: string;
+            text_sha256: components["schemas"]["Hex64"];
+        };
+        ExplanationWord: {
+            word: string;
+            /**
+             * @description The side the word pushes the content score towards.
+             * @enum {string}
+             */
+            direction: "real" | "fake";
+            /** @description Relative to the other words, 0 to 1. Not points, so it never adds up with the reasons. */
+            weight: number;
+        };
         Health: {
             /** @enum {string} */
             status: "ok" | "maintenance";
@@ -792,7 +867,7 @@ export interface components {
         };
         Error: {
             /** @enum {string} */
-            code: "invalid_request" | "post_unreadable" | "not_found" | "unauthorized" | "email_not_verified" | "already_voted" | "voting_closed" | "rate_limited" | "service_unavailable" | "already_running";
+            code: "invalid_request" | "post_unreadable" | "check_failed" | "not_found" | "unauthorized" | "email_not_verified" | "already_voted" | "voting_closed" | "rate_limited" | "service_unavailable" | "already_running";
             /** @description One English sentence for logs; clients show their own text for each code. */
             message: string;
             /**
@@ -809,15 +884,6 @@ export interface components {
     responses: {
         /** @description The request is malformed (`invalid_request`). */
         BadRequest: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["Error"];
-            };
-        };
-        /** @description The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond (`reason` is `unavailable`). The web version asks the user to paste the text, or to try again. */
-        PostUnreadable: {
             headers: {
                 [name: string]: unknown;
             };
@@ -883,6 +949,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+        ClientVersion: string;
         /** @description A Malaysian calendar day, `YYYY-MM-DD`. */
         Day: string;
         /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
@@ -901,7 +969,10 @@ export interface operations {
     createCheck: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -933,7 +1004,15 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            422: components["responses"]["PostUnreadable"];
+            /** @description The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond (`reason` is `unavailable`); the web version asks the user to paste the text, or to try again. Or the post cannot be checked under the running model version (`check_failed`, system design B.2), which is not worth retrying until the model version changes. This version of the server does not return `check_failed` yet. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             429: components["responses"]["RateLimited"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -941,7 +1020,10 @@ export interface operations {
     getCheck: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path: {
                 check_id: components["parameters"]["CheckId"];
             };
@@ -964,7 +1046,10 @@ export interface operations {
     getPost: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
                 post_id: components["parameters"]["PostId"];
@@ -988,7 +1073,10 @@ export interface operations {
     getPostHistory: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
                 post_id: components["parameters"]["PostId"];
@@ -1012,7 +1100,10 @@ export interface operations {
     votePost: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
                 post_id: components["parameters"]["PostId"];
@@ -1061,7 +1152,10 @@ export interface operations {
     rateExplanation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
                 post_id: components["parameters"]["PostId"];
@@ -1070,11 +1164,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["HelpfulRequest"];
+                "application/json": components["schemas"]["FeedbackRequest"];
             };
         };
         responses: {
-            /** @description The answer is counted. */
+            /** @description The answer was received. */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -1089,7 +1183,10 @@ export interface operations {
     reportProblem: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path: {
                 /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
                 post_id: components["parameters"]["PostId"];
@@ -1114,12 +1211,44 @@ export interface operations {
             429: components["responses"]["RateLimited"];
         };
     };
+    getExplanation: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
+            path: {
+                /** @description The post ID, URL-encoded (`x:` becomes `x%3A`). */
+                post_id: components["parameters"]["PostId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The post's word-level explanation, or `unavailable`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Explanation"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     listNeedsVotes: {
         parameters: {
             query?: {
                 limit?: number;
             };
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -1140,7 +1269,10 @@ export interface operations {
     getMe: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -1161,7 +1293,10 @@ export interface operations {
     deleteMe: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -1180,7 +1315,10 @@ export interface operations {
     listMyVotes: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -1201,7 +1339,10 @@ export interface operations {
     getAuditDay: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path: {
                 /** @description A Malaysian calendar day, `YYYY-MM-DD`. */
                 day: components["parameters"]["Day"];
@@ -1225,13 +1366,16 @@ export interface operations {
     health: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The service is up. */
+            /** @description The service is up and its model is loaded. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1240,12 +1384,16 @@ export interface operations {
                     "application/json": components["schemas"]["Health"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     runDailyRecheck: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -1259,7 +1407,10 @@ export interface operations {
     runChainBatch: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -1276,7 +1427,10 @@ export interface operations {
                 /** @description The Malaysian calendar day to close and anchor, `YYYY-MM-DD`. Default yesterday. */
                 day?: string;
             };
-            header?: never;
+            header?: {
+                /** @description The client's version, such as the extension's or the website's release (system design 4.1.3). The server writes it to the request's log line, so the logs can be told apart by client version, and uses it for nothing else. */
+                "X-Client-Version"?: components["parameters"]["ClientVersion"];
+            };
             path?: never;
             cookie?: never;
         };

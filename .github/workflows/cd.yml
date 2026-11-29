@@ -80,13 +80,16 @@ jobs:
       - name: Step 4, the database's rules, indexes and TTL policy, from the files in the repository
         run: |
           npx --yes "$FIREBASE_TOOLS" deploy --only firestore --project "$GCP_PROJECT_ID" --non-interactive --force
-          state=$(gcloud firestore fields ttls list --collection-group checks --project "$GCP_PROJECT_ID" \
-            --format 'value(ttlConfig.state)' 2>/dev/null || true)
-          if [ "$state" != "ACTIVE" ] && [ "$state" != "CREATING" ]; then
-            gcloud firestore fields ttls update expires_at --collection-group checks --enable-ttl \
-              --project "$GCP_PROJECT_ID" --quiet
-          fi
-          echo "TTL on checks.expires_at: ${state:-enabled now}"
+          # Table 4.4: finished checks and reports are removed by a TTL policy on expires_at.
+          for group in checks reports; do
+            state=$(gcloud firestore fields ttls list --collection-group "$group" --project "$GCP_PROJECT_ID" \
+              --format 'value(ttlConfig.state)' 2>/dev/null || true)
+            if [ "$state" != "ACTIVE" ] && [ "$state" != "CREATING" ]; then
+              gcloud firestore fields ttls update expires_at --collection-group "$group" --enable-ttl \
+                --project "$GCP_PROJECT_ID" --quiet
+            fi
+            echo "TTL on $group.expires_at: ${state:-enabled now}"
+          done
       - name: The secrets the revision gets, each one that has a version (the HMAC key must)
         run: |
           bindings=""
@@ -115,7 +118,7 @@ jobs:
             --min-instances "$CLOUD_RUN_MIN_INSTANCES" --max-instances "$CLOUD_RUN_MAX_INSTANCES" \
             --cpu-throttling --cpu-boost --execution-environment gen2 --port 8080 \
             --ingress all --allow-unauthenticated \
-            --startup-probe "httpGet.path=/healthz,httpGet.port=8080,initialDelaySeconds=0,periodSeconds=5,failureThreshold=24,timeoutSeconds=5" \
+            --startup-probe "httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,periodSeconds=5,failureThreshold=24,timeoutSeconds=5" \
             --env-vars-file "$RUNNER_TEMP/env.yaml" \
             --set-secrets "$SECRET_BINDINGS" \
             --labels "commit=$SHORT_SHA" \

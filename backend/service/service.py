@@ -20,6 +20,7 @@ from ..settings import Settings
 from .account import Accounts
 from .base import Deps
 from .check import Checks
+from .explanation import Explanations
 from .identity import Identity
 from .jobs import Jobs
 from .leases import Leases
@@ -67,6 +68,7 @@ class Service:
         self.checks = Checks(deps, self.posts, self.leases)
         self.votes = Votes(deps, self.posts, self.accounts)
         self.jobs = Jobs(deps, self.posts, self.leases)
+        self.explanations = Explanations(deps, self.posts)
 
     # ------------------------------------------------------------------ Check
     # register, run the pipeline, store the result, close
@@ -81,7 +83,7 @@ class Service:
         return self.checks.typical_seconds()
 
     # ------------------------------------------------------------------ Posts and history
-    # stored result; append-only history
+    # stored result; append-only history; feedback and reports; the word-level explanation
 
     def get_post(self, post_id: str, identity: Identity | None) -> dict:
         return self.posts.get_post(post_id, identity)
@@ -95,11 +97,14 @@ class Service:
     def needs_votes(self, limit: int) -> dict:
         return self.posts.needs_votes(limit)
 
-    def rate_explanation(self, post_id: str, helpful: bool) -> None:
-        return self.posts.rate_explanation(post_id, helpful)
+    def rate_explanation(self, post_id: str, helpful: bool, identity: Identity | None) -> None:
+        return self.posts.rate_explanation(post_id, helpful, identity)
 
-    def report_problem(self, post_id: str, problem: str, details: str) -> None:
-        return self.posts.report_problem(post_id, problem, details)
+    def report_problem(self, post_id: str, option: str, note: str) -> None:
+        return self.posts.report_problem(post_id, option, note)
+
+    def explanation(self, post_id: str) -> dict:
+        return self.explanations.explanation(post_id)
 
     # ------------------------------------------------------------------ Vote
     # one transaction: vote, new score, today's entry
@@ -134,7 +139,8 @@ class Service:
     # ------------------------------------------------------------------ health
 
     def health(self) -> dict:
-        """GET /healthz: the startup probe and the uptime check (4.1.9, 4.2.5)."""
+        """GET /health: the startup probe and the uptime check (4.1.9, 4.2.5). The API answers 503
+        while `model_loaded` is false, so a starting instance takes no traffic."""
         ready = getattr(self.pipeline.machine, "ready", lambda: True)()
         return {
             "status": "maintenance" if self.settings.maintenance_mode else "ok",

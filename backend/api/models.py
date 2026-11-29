@@ -1,4 +1,4 @@
-"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.8)."""
+"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.9)."""
 
 from typing import Literal, Self
 

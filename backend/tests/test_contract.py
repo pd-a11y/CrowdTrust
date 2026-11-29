@@ -99,7 +99,7 @@ def test_a_method_a_path_does_not_have_is_400_invalid_request_with_the_error_sch
 
 
 def test_the_contract_version_is_the_apps():
-    assert create_app(verifier=FakeVerifier()).version == SPEC["info"]["version"] == "1.8.0"
+    assert create_app(verifier=FakeVerifier()).version == SPEC["info"]["version"] == "1.9.0"
 
 
 def test_a_preflight_asking_for_x_client_version_is_allowed():
@@ -121,3 +121,41 @@ def test_a_preflight_asking_for_x_client_version_is_allowed():
     assert response.status_code == 200, response.text
     allowed = response.headers["access-control-allow-headers"].lower()
     assert "x-client-version" in allowed
+
+
+def test_a_preflight_asking_for_x_client_recognition_failures_is_allowed():
+    """Table 4.10: the clients report the posts they failed to recognise in a header; the browser
+    asks first."""
+    from fastapi.testclient import TestClient
+
+    from backend.settings import Settings
+
+    origin = "https://crowdtrust.example"
+    app = create_app(Settings(allowed_origins=[origin]), verifier=FakeVerifier())
+    response = TestClient(app).options(
+        "/posts/x:1",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "x-client-version,x-client-recognition-failures",
+        },
+    )
+    assert response.status_code == 200, response.text
+    allowed = response.headers["access-control-allow-headers"].lower()
+    assert "x-client-recognition-failures" in allowed
+
+
+def test_every_operation_that_takes_the_clients_version_takes_its_recognition_failures():
+    parameters = SPEC["components"]["parameters"]
+    report = parameters["ClientRecognitionFailures"]
+    assert report["name"] == "X-Client-Recognition-Failures"
+    assert report["in"] == "header" and report["required"] is False
+    assert report["schema"] == {"type": "integer", "minimum": 1, "maximum": 99}
+    version = "#/components/parameters/ClientVersion"
+    failures = "#/components/parameters/ClientRecognitionFailures"
+    operations = [op for item in SPEC["paths"].values() for op in item.values()]
+    with_version = [op for op in operations if {"$ref": version} in op.get("parameters", [])]
+    assert with_version
+    for op in operations:
+        refs = op.get("parameters", [])
+        assert ({"$ref": failures} in refs) == ({"$ref": version} in refs), op["operationId"]

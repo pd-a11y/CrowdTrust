@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.8.0
+  version: 1.9.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: thirteen public paths for the Chrome extension and the web version, which both use this one
@@ -12,7 +12,8 @@ info:
     the day of a correction (system design 4.2.5), and fixed the order of the reasons. Version 1.8
     added the figures table 4.10 takes from the scheduled runs to `RunSummary`: `pending`,
     `oldest_pending_seconds`, `balance_wei` and `balance_days_left` for the chain jobs, `due_left` for
-    the recheck.
+    the recheck. Version 1.9 added the header `X-Client-Recognition-Failures`, the client's report of
+    how often it failed to recognise a post (table 4.10, appendix B.13).
 
     Conventions
     - The backend computes bands, thresholds and reasons. Clients only display them.
@@ -27,6 +28,9 @@ info:
       score and returned with it, so they have no state of their own (system design 4.1.3).
     - Every request may carry the header `X-Client-Version`, the client's version; the server writes
       it to the request's log line and nothing else (system design 4.1.3).
+    - A request may also carry `X-Client-Recognition-Failures`, how many times the client failed to
+      recognise a post since its last answered report; the server logs it as an event and the request
+      is served the same with or without it (system design table 4.10, appendix B.13).
     - Post IDs are `x:<status id>` for X posts and `text:<SHA-256 of the normalised text>` for pasted
       text. The `PostId` schema gives the exact rule.
     - Scores are integers from 0 to 100. Times are UTC in ISO 8601.
@@ -91,6 +95,7 @@ paths:
         - firebaseIdToken: []
       parameters:
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       requestBody:
         required: true
         content:
@@ -170,6 +175,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/CheckId'
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           description: The check.
@@ -197,6 +203,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PostId'
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           description: The post's latest result.
@@ -227,6 +234,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PostId'
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           description: The history.
@@ -263,6 +271,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PostId'
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       requestBody:
         required: true
         content:
@@ -323,6 +332,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PostId'
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       requestBody:
         required: true
         content:
@@ -360,6 +370,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PostId'
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       requestBody:
         required: true
         content:
@@ -402,6 +413,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PostId'
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           description: The post's word-level explanation, or `unavailable`.
@@ -439,6 +451,7 @@ paths:
             maximum: 50
             default: 20
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           description: The posts, fewest votes first.
@@ -459,6 +472,7 @@ paths:
         - firebaseIdToken: []
       parameters:
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           description: The account.
@@ -488,6 +502,7 @@ paths:
         - firebaseIdToken: []
       parameters:
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '204':
           description: The account is deleted.
@@ -513,6 +528,7 @@ paths:
         - firebaseIdToken: []
       parameters:
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       requestBody:
         required: true
         content:
@@ -541,6 +557,7 @@ paths:
         - firebaseIdToken: []
       parameters:
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           description: The user's votes, newest first.
@@ -568,6 +585,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Day'
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           description: The day's leaves and anchor.
@@ -594,6 +612,7 @@ paths:
         - {}
       parameters:
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           description: The service is up and its model is loaded.
@@ -625,6 +644,7 @@ paths:
         - schedulerOidc: []
       parameters:
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           $ref: '#/components/responses/RunDone'
@@ -656,6 +676,7 @@ paths:
         - schedulerOidc: []
       parameters:
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           $ref: '#/components/responses/RunDone'
@@ -694,6 +715,7 @@ paths:
             type: string
             pattern: '^\d{4}-\d{2}-\d{2}$'
         - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/ClientRecognitionFailures'
       responses:
         '200':
           $ref: '#/components/responses/RunDone'
@@ -727,6 +749,22 @@ components:
         client version, and uses it for nothing else.
       schema:
         type: string
+    ClientRecognitionFailures:
+      name: X-Client-Recognition-Failures
+      in: header
+      required: false
+      description: >-
+        How many times the client failed to recognise a post since its last request that carried this
+        header and was answered (system design table 4.10, appendix B.13): a link without a status number
+        leaves the panel at the paste box, and that failure never reaches the server otherwise. The client
+        sends it only when the number is above zero, with nothing else: no page address, no text. The
+        server logs the event `client_recognition_failures` with the count and the client's version. A
+        value that is not a whole number from 1 to 99, or a header sent more than once, is ignored: the
+        request is answered as if the header were absent, never refused.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 99
     Day:
       name: day
       in: path

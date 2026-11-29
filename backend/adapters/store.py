@@ -102,6 +102,14 @@ class PostRecord:
     # the transaction that wrote the verdict; a second pass over the same verdict finds it and
     # settles nothing (I7). None until a verdict is settled.
     settled_fact_check: str | None = None
+    # 4.2.5: the claim_hash of each fact-check an administrator corrected on this post, a match to
+    # the wrong post; a later search that finds one of them stores nothing found. Never returned by
+    # the API.
+    excluded_claims: list[str] = field(default_factory=list)
+    # 4.2.5, I5: the Malaysian day (YYYY-MM-DD) from which the post takes votes again after a
+    # correction, whose transaction closed that day's votes entry. None when no correction ran;
+    # once the day has come it is kept and means nothing more. Never returned by the API.
+    voting_reopens_on: str | None = None
 
 
 @dataclass

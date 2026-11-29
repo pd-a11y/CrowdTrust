@@ -287,7 +287,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: The user already voted on this post (`already_voted`), or voting has closed because a verdict was published (`voting_closed`).
+          description: The user already voted on this post (`already_voted`), or voting has closed because a verdict was published, or until the Malaysian day after a correction (`voting_closed`).
           content:
             application/json:
               schema:
@@ -1225,6 +1225,9 @@ components:
         cannot_vote_reason:
           type: [string, 'null']
           enum: [signed_out, email_not_verified, rate_limited, already_voted, verdict_published, null]
+          description: |
+            Why `can_vote` is false. `verdict_published`: the post takes no votes, because a verdict was
+            published, or until the Malaysian day after a correction.
 
     History:
       type: object
@@ -1274,8 +1277,10 @@ components:
           enum: [first_check, fact_check, votes, correction]
           description: |
             `first_check`, `fact_check` (a verdict that applies), `votes`, or `correction`: a wrongly matched
-            fact-check corrected (system design B.8). This version of the server does not write `correction`
-            yet.
+            fact-check corrected (system design B.8, 4.2.5). A correction entry is written by an administrator
+            after checking a report: the score goes back to the blended index (`after`), the fact-check no
+            longer applies to the post, and voting reopens on the next Malaysian day. On the chain it is
+            cause 4.
         machine:
           $ref: '#/components/schemas/Score100'
         prev_hash:

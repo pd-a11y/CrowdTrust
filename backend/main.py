@@ -67,6 +67,22 @@ def default_chain(settings: Settings, keys: Keys) -> Chain:
     return NoChain()
 
 
+def admin_service(settings: Settings) -> Service:
+    """The service an administrator's script runs (4.2.5, C.2: administrative operations run
+    with a personal account): the store from the environment, which with CROWDTRUST_STORE=firestore
+    is Firestore in GOOGLE_CLOUD_PROJECT under the administrator's own Application Default
+    Credentials, so the Data Access audit logs record the writes under that account; the stub
+    pipeline with the crowd module; and a recorder with no chain and no HMAC key. The scripts
+    need no key: a history entry they write takes the post's pseudonym from the post's tail
+    entry, and a recorder without the key refuses to compute one."""
+    logs.configure(settings.log_level)
+    store = default_store(settings)
+    pipeline = Pipeline()
+    pipeline.settings = settings
+    recorder = ChainRecorder(NoChain(), store, Keys(), settings)
+    return Service(settings, store, pipeline, recorder)
+
+
 def create_app(
     settings: Settings | None = None,
     verifier: Verifier | None = None,

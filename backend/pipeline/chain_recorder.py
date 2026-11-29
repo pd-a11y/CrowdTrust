@@ -100,6 +100,11 @@ class ChainRecorder:
     # ------------------------------------------------------------------ the audit trail (4.1.8)
 
     def post_key(self, post_id: str, k_post: str) -> str:
+        """The post's pseudonym under the HMAC key (4.1.8). A recorder given no key (the
+        administrator's, main.admin_service) refuses, so no pseudonym is ever computed from a
+        missing key."""
+        if not self.hmac_key:
+            raise ValueError("this recorder has no HMAC key, so it computes no pseudonym")
         return post_key(self.hmac_key, post_id, k_post)
 
     def close(self, entry: HistoryEntry, key: str) -> HistoryEntry:

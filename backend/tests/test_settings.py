@@ -18,6 +18,7 @@ PROD_KEYS = (
     "CHAIN_BATCH_SIZE",
     "CHAIN_CONFIRMATIONS",
     "CHAIN_RECEIPT_WAIT_S",
+    "CHAIN_LOW_BALANCE_DAYS",
     "CHECKS_PER_MINUTE",
     "CHECKS_PER_DAY",
     "VOTES_PER_MINUTE",
@@ -43,6 +44,8 @@ def test_the_defaults_are_chapter_fours(clean):
     assert (s.chain_id, s.chain_batch_size) == (11155111, 100)
     # C.3: two confirmations; 4.2.3: a chain run waits three minutes for them, asking every 5 s.
     assert (s.chain_confirmations, s.chain_receipt_wait_s, s.chain_receipt_poll_s) == (2, 180, 5)
+    # Table 4.10: the wallet warns below 0.05 ETH or under 14 days at the last 7 days' spending.
+    assert (s.chain_low_balance_wei, s.chain_low_balance_days) == (5 * 10**16, 14)
 
 
 def test_the_rate_limits_are_settings_with_the_designs_defaults(clean):
@@ -70,11 +73,13 @@ def test_the_environment_overrides_them(clean):
     clean.setenv("CHAIN_ID", "1")
     clean.setenv("CHAIN_CONFIRMATIONS", "3")
     clean.setenv("CHAIN_RECEIPT_WAIT_S", "60")
+    clean.setenv("CHAIN_LOW_BALANCE_DAYS", "21")
     s = Settings()
     assert (s.model_version, s.log_level) == ("qtrust-2026.11", "DEBUG")
     assert (s.new_account_cap, s.recheck_days, s.crowd_k) == (0.5, 45, 10)
     assert (s.external_timeout_s, s.chain_id) == (3.5, 1)
     assert (s.chain_confirmations, s.chain_receipt_wait_s) == (3, 60.0)
+    assert s.chain_low_balance_days == 21
 
 
 def test_an_empty_value_is_the_default_and_a_wrong_one_stops_the_start(clean):

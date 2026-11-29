@@ -224,7 +224,9 @@ class HistoryEntry:
     `entry_hash`. Its `day` orders it in the Merkle log (4.1.8, 4.2.4). `chain_status` is `open`
     while the day's votes still accumulate on it, `pending` once it is closed and waits for the
     chain, `on_chain` once the transaction that carries it has two confirmations (C.1, C.3);
-    `batch_id`, `tx_hash` and `recorded_at` are written then, once."""
+    `batch_id`, `tx_hash` and `recorded_at` are written then, once. `closed_at` is when the entry
+    was closed and began to wait for the chain: the age of the oldest pending entry counts from it
+    (table 4.10). It is kept in the store only, and is no part of the canonical form or the hash."""
 
     post_id: str
     seq: int
@@ -244,6 +246,7 @@ class HistoryEntry:
     batch_id: str | None = None
     tx_hash: str | None = None
     recorded_at: str | None = None
+    closed_at: str | None = None
 
 
 @dataclass
@@ -330,7 +333,11 @@ class DayAnchor:
 
     `tx_hash` is the transaction that records the root (FR-HS-7): None until it is signed, saved
     before it is broadcast, replaced by a fee bump's hash, None again if it reverted. `recorded_at`
-    is the block's time once two confirmations hold, which makes the day `on_chain`."""
+    is the block's time once two confirmations hold, which makes the day `on_chain`.
+
+    `balance_wei` is the recorder's wallet balance the daily run read when it saved the anchor, in
+    wei as a string of digits, None when the read failed: a chain run compares it with its own to
+    know the last seven days' spending (table 4.10). It is no part of the root or of any hash."""
 
     day: str
     leaves_before: int
@@ -339,6 +346,7 @@ class DayAnchor:
     subtree_hashes: list[str]
     tx_hash: str | None = None
     recorded_at: str | None = None
+    balance_wei: str | None = None
 
 
 @dataclass

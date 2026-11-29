@@ -261,7 +261,7 @@ def test_degraded_and_failed_checks_are_counted_for_the_logs():
     assert counts["external_failure:timeout"] == 1
     client, _ = make(gate=FakeGate("error"))
     client.post("/checks", json={"url": BUSES})
-    assert client.app.state.service.metrics.snapshot()["check_failed:error"] == 1
+    assert client.app.state.service.metrics.snapshot()["check_attempt_failed:error"] == 1
 
 
 def test_the_store_never_degrades_it_answers_503_and_retry_after_1():
@@ -575,6 +575,8 @@ def test_the_recheck_searches_again_what_was_not_searched_and_applies_a_verdict(
     clock.advance(days=1)
     summary = client.post("/internal/recheck", headers=SCHED).json()
     assert (summary["processed"], summary["failed"]) == (1, 0)
+    # Table 4.10: the run reached every due post, so none is left.
+    assert summary["due_left"] == 0
     result = client.get(f"/posts/{post_id}").json()
     assert result["fact_check"]["searched"] is True and result["fact_check"]["applies"] is True
     assert result["score"]["trust_index"] == 10 and result["score"]["basis"] == "fact_check"
@@ -595,6 +597,8 @@ def test_a_recheck_run_stops_after_five_failures_in_a_row_and_counts_the_rest():
     summary = client.post("/internal/recheck", headers=SCHED).json()
     assert summary["processed"] == 0 and summary["failed"] == 7
     assert facts.calls - before == 5
+    # Table 4.10: the five whose lookup failed are due tomorrow; the two not reached are left.
+    assert summary["due_left"] == 2
     # Table 4.9: the five that failed are due the next day; the two not reached are still due, and
     # the next run of the same day takes only them.
     summary = client.post("/internal/recheck", headers=SCHED).json()
@@ -679,11 +683,29 @@ def test_a_recheck_run_stops_after_ten_minutes_and_the_next_run_takes_the_rest()
     before = facts.calls
     # Six minutes after the first post, twelve after the second: the run stops there.
     summary = client.post("/internal/recheck", headers=SCHED).json()
-    assert (summary["processed"], summary["failed"]) == (2, 2)
+    assert (summary["processed"], summary["failed"], summary["due_left"]) == (2, 2, 2)
     assert facts.calls - before == 2
     summary = client.post("/internal/recheck", headers=SCHED).json()
-    assert (summary["processed"], summary["failed"]) == (2, 0)
+    assert (summary["processed"], summary["failed"], summary["due_left"]) == (2, 0, 0)
     assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 0
+
+
+def test_more_due_posts_than_a_run_takes_are_counted_up_to_k_plus_one():
+    """Table 4.10's recheck backlog: "more than K" must be able to show, so with K = 2 and six
+    posts due, the two the run took leave four, read as K + 1 = 3; the next run leaves two."""
+    facts, clock = FakeFactChecks("error"), Clock()
+    client, _ = make(replace(STEADY, recheck_batch=2), fact_checks=facts, clock=clock)
+    for n in range(6):
+        client.post("/checks", json={"text": f"Claim number {n}."})
+    clock.advance(days=1)
+    facts.mode = "ok"
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert (summary["processed"], summary["due_left"]) == (2, 3)
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert (summary["processed"], summary["due_left"]) == (2, 2)
+    # Two due and K = 2: the run took both, and a read finds nothing left.
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert (summary["processed"], summary["due_left"]) == (2, 0)
 
 
 def test_a_second_run_of_a_job_while_one_holds_the_lease_is_409():

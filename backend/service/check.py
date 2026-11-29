@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 
 from ..adapters.store import CheckRecord, PostRecord, Transaction, new_post_key
+from ..metrics import set_post_id
 from ..pipeline.budget import Deadline
 from ..pipeline.interfaces import AuthorRecord, CheckRequest, ReadPost, Unreadable
 from ..pipeline.pipeline import DeadlinePassed, GateUnavailable, ScoreUnavailable
@@ -47,6 +48,13 @@ def new_check_id() -> str:
     return f"chk_{uuid.uuid4().hex[:12]}"
 
 
+def searched(record: PostRecord) -> bool | None:
+    """Whether a scored post's fact-check lookup answered; None for a post the gate stopped."""
+    if record.machine is None or record.fact_check is None:
+        return None
+    return record.fact_check.get("searched")
+
+
 def _instant(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
@@ -66,7 +74,7 @@ class Checks(UseCase):
     def __init__(self, deps: Deps, posts: Posts):
         super().__init__(deps)
         self.posts = posts
-        self.settlement = Settlement(deps.pipeline.crowd)
+        self.settlement = Settlement(deps.pipeline.crowd, deps.metrics)
         self._durations: list[float] = []
 
     # ------------------------------------------------------------------ POST /checks
@@ -95,13 +103,16 @@ class Checks(UseCase):
     ) -> dict:
         """One check of `post_id`: registered, run and closed. `given` is a text already in hand
         (the page text of a link X did not answer for), which is not read again."""
+        # 4.2.5: the request line names the post the check runs under, from here on, so a check
+        # that fails later still names it; a page-text fallback names the text's id instead.
+        set_post_id(post_id)
         try:
             # Once T has passed nothing more is registered or run.
             self._in_time(deadline)
             registration = self._register(post_id, request.override_gate)
             if registration.state == "stored":
                 # No check document is kept for an answer from the store: its id cannot be polled.
-                return self._answer(new_check_id(), registration.record, identity, from_cache=True)
+                return self._done(new_check_id(), registration.record, identity, from_cache=True)
             if registration.state == "running":
                 return self._running(registration.check)
             if registration.taken_over:
@@ -111,7 +122,7 @@ class Checks(UseCase):
             # 4.2.1: the request ends with 503 and a check it registered is not closed; the
             # registration stands until the lease ends, and the next request after that takes it
             # over.
-            self.metrics.event("check_failed", step="time_limit", kind="timeout")
+            self._attempt_failed(post_id, "time_limit", "timeout")
             raise self._unavailable("The check ran out of time.") from error
 
     def _run_and_close(
@@ -137,16 +148,21 @@ class Checks(UseCase):
                 page = ReadPost("text", "page_text", None, None, None, text)
                 text_id = text_post_id(request.page_text)
                 return self._check(text_id, request, identity, deadline, page)
+            if error.reason == "unavailable":
+                # Table 4.10: X did not answer and no page text came with the link.
+                self.metrics.event("degraded_check", kind="unavailable", post_id=check.post_id)
             raise
         try:
             built = self._run(request, registration.record, read, deadline)
         except GateUnavailable as error:
             # Table 4.9: no result without the gate, and nothing of one is stored.
+            self._attempt_failed(check.post_id, "gate", error.kind)
             failure = self._unavailable("The relevance gate did not answer.")
             self._close_failed(check, failure)
             raise failure from error
         except ScoreUnavailable as error:
             # A score cannot be missing (table 4.9): the check fails and the client tries again.
+            self._attempt_failed(check.post_id, "machine", error.kind)
             failure = self._unavailable("The model did not answer.")
             self._close_failed(check, failure, model_failed=True)
             raise failure from error
@@ -156,10 +172,31 @@ class Checks(UseCase):
             # Taken over after its lease (4.2.2): this request wrote nothing, and answers from what
             # is stored now.
             if holds_result(current):
-                return self._answer(new_check_id(), current, identity, from_cache=True)
+                return self._done(new_check_id(), current, identity, from_cache=True)
             raise self._unavailable("The check was taken over by another request.")
         self._durations = (self._durations + [time.monotonic() - started])[-50:]
-        return self._answer(check.check_id, current, identity, from_cache=False)
+        if searched(current) is False:
+            # Table 4.10: the lookup failed; counted once the check is stored.
+            self.metrics.event("degraded_check", kind="searched_false", post_id=check.post_id)
+        return self._done(check.check_id, current, identity, from_cache=False)
+
+    def _attempt_failed(self, post_id: str, step: str, kind: str) -> None:
+        """One attempt of a check failed with 503 (the gate, the model or the limit T): counted,
+        but it is not the post's check_failed, which only three model failures reach."""
+        self.metrics.event("check_attempt_failed", step=step, kind=kind, post_id=post_id)
+
+    def _done(self, check_id: str, record: PostRecord, identity, from_cache: bool) -> dict:
+        """The answer 200 of POST /checks, counted as `check_done` (table 4.10): a check that ran
+        is a new check of the day, and every one counts in the share of degraded checks."""
+        self.metrics.event(
+            "check_done",
+            post_id=record.post["post_id"],
+            from_cache=from_cache,
+            outcome="gated" if record.machine is None else "scored",
+            searched=searched(record),
+            read_via=record.post.get("read_via"),
+        )
+        return self._answer(check_id, record, identity, from_cache)
 
     @staticmethod
     def _in_time(deadline: Deadline) -> None:
@@ -259,10 +296,10 @@ class Checks(UseCase):
         this check."""
         model_version = self.settings.model_version
 
-        def close(tx: Transaction) -> None:
+        def close(tx: Transaction) -> bool:
             current = tx.get_post(check.post_id)
             if current is None or current.running_check_id != check.check_id:
-                return
+                return False
             current.running_check_id = None
             if model_failed:
                 # Table 4.9, B.2: counted per model version; another version starts again at 1.
@@ -271,8 +308,12 @@ class Checks(UseCase):
                 current.failed_model_version = model_version
             tx.put_post(current)
             tx.put_check(replace(check, status="failed", error=error.body()))
+            return model_failed and current.check_failures == CHECK_FAILURES
 
-        self.store.transaction(close)
+        if self.store.transaction(close):
+            # Table 4.10: the post has just become check_failed under this model version. Later
+            # requests are refused before anything runs, so this is logged once.
+            self.metrics.event("check_failed", post_id=check.post_id, model_version=model_version)
 
     # ------------------------------------------------------------------ GET /checks/{check_id}
 
@@ -398,8 +439,7 @@ class Checks(UseCase):
             # failed score, as a score that did not arrive is.
             items = machine_points(half_up(machine.m), machine.items)
         except ValueError as error:
-            self.metrics.event("check_failed", step="machine", kind="error")
-            raise ScoreUnavailable() from error
+            raise ScoreUnavailable("error") from error
         record.machine = {
             "m": half_up(machine.m),
             "c": half_up(machine.c),

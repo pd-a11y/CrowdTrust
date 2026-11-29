@@ -99,7 +99,7 @@ def test_a_method_a_path_does_not_have_is_400_invalid_request_with_the_error_sch
 
 
 def test_the_contract_version_is_the_apps():
-    assert create_app(verifier=FakeVerifier()).version == SPEC["info"]["version"] == "1.7.0"
+    assert create_app(verifier=FakeVerifier()).version == SPEC["info"]["version"] == "1.8.0"
 
 
 def test_a_preflight_asking_for_x_client_version_is_allowed():

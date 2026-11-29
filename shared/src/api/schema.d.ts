@@ -410,7 +410,8 @@ export interface paths {
          *
          *     A run takes at most 200 posts, the oldest due first, and no new post once 10 minutes have
          *     passed (system design 4.2.3). The posts it did not reach wait for the next run; a post whose
-         *     lookup failed is due again the next day (table 4.9). Both are counted in `failed`.
+         *     lookup failed is due again the next day (table 4.9). Both are counted in `failed`. `due_left`
+         *     counts the posts still due when the run ended (table 4.10).
          */
         post: operations["runDailyRecheck"];
         delete?: never;
@@ -983,6 +984,16 @@ export interface components {
             tx_hashes?: string[];
             /** @description The Merkle root of the day the run was given, null when that day has no anchor yet. `chain_daily` only. */
             merkle_root?: string | null;
+            /** @description The closed history entries still waiting for the chain when the run ended (system design table 4.10). Chain jobs only. */
+            pending?: number;
+            /** @description How long the oldest of them has waited, in seconds, when the run ended, counted from the moment it was closed (table 4.10, alert at two hours). Chain jobs only. */
+            oldest_pending_seconds?: number;
+            /** @description The posts still due for a recheck when the run ended, counted up to 201, so that "more than K = 200" reads 201 (table 4.10's recheck backlog). `recheck` only. */
+            due_left?: number;
+            /** @description The recorder's wallet balance read at the start of the run, in wei, as a string of digits (a JSON number cannot hold it exactly); null when the read failed (table 4.10). Chain jobs only. */
+            balance_wei?: string | null;
+            /** @description How many days the balance lasts at the last seven days' spending, to one decimal; null when a balance is missing or nothing was spent (table 4.10, alert under 14 days). Chain jobs only. */
+            balance_days_left?: number | null;
         };
         Error: {
             /** @enum {string} */

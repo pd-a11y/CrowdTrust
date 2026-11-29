@@ -49,3 +49,15 @@ test('a score that changed since last view says so (13)', async ({ worker, xTab,
   await expect(panel.locator('.ct-without')).toHaveText('Without the fact-check, it would be 51 (Uncertain).');
   await matches(panel, '13-score-changed', info);
 });
+
+test('the day of a correction: the change line names it, and voting is paused until the next day (system design 4.2.5)', async ({ worker, xTab, openPanel }) => {
+  await worker.evaluate(() => chrome.storage.local.set({ 'seen:x:1845000000000000000': 10, 'seen:index': ['x:1845000000000000000'] }));
+  await scenario('after_correction');
+  const tabId = await tabIdOf(worker, xTab.url());
+  const panel = await openPanel(`?tab=${tabId}`);
+  await expect(panel.locator('#verdict-title')).toHaveText('Trust Index 51 out of 100: Uncertain');
+  await expect(panel.locator('.ct-verdict__change')).toHaveText('Changed from 10 on 14 Oct 2026: fact-check removed.');
+  await expect(panel.locator('.ct-act .ct-status')).toHaveText(['Fact-check removed. Voting reopens on 15 Oct 2026.']);
+  await expect(panel.locator('.ct-vote')).toHaveCount(0);
+  expect(await violations(panel)).toEqual([]);
+});

@@ -67,10 +67,16 @@ export function votersSentence(crowd: Crowd): string | null {
 export const weightLevel = (crowd: Crowd): string | null => lookup({ low: 'low weight', medium: 'medium weight', high: 'high weight' }, crowd.weight_level);
 
 /**
- * A cause in Score history (18). `correction` (system design B.8) has no words in the design yet, so it is left out like
- * any cause this version doesn't know, and the entry reads without it.
+ * A cause in Score history (18). A correction (system design 4.2.5) takes a fact-check that was matched to the wrong post
+ * off it; the design has no frame for it yet, and it reads "Fact-check removed", beside "Fact-check published". A cause
+ * this version doesn't know is left out, and the entry reads without it.
  */
-export const causeLabel = (cause: string): string | null => lookup({ first_check: 'First checked', votes: 'Voters', fact_check: 'Fact-check published' }, cause);
+export const causeLabel = (cause: string): string | null =>
+  lookup({ first_check: 'First checked', votes: 'Voters', fact_check: 'Fact-check published', correction: 'Fact-check removed' }, cause);
 
-/** The cause in 13's line, "Changed from 51 on 14 Oct 2026: fact-check published." (the handover copy: fact-check published, or voters). */
-export const changeCause = (cause: string): string | null => lookup({ first_check: 'first checked', votes: 'voters', fact_check: 'fact-check published' }, cause);
+/**
+ * The cause in 13's line, "Changed from 51 on 14 Oct 2026: fact-check published." (the handover copy: fact-check
+ * published, or voters); after a correction, "Changed from 10 on 14 Oct 2026: fact-check removed."
+ */
+export const changeCause = (cause: string): string | null =>
+  lookup({ first_check: 'first checked', votes: 'voters', fact_check: 'fact-check published', correction: 'fact-check removed' }, cause);

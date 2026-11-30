@@ -3,10 +3,14 @@
 service recorded on before it.
 
     CHAIN_RPC_URL=https://... python tools/lost_entries.py --env config/prod.env \\
-        --contract 0xOld --since 2026-12-01
+        --contract 0xOld --from-block 7000000 --since 2026-12-01
 
-`--contract` is the contract the service used before the restore; `--since` the day of the backup
-the database was restored from.
+`--contract` is the contract the service used before the restore; `--from-block` the block it was
+deployed in (docs/chain/README.md records it); `--since` the day of the backup the database was
+restored from. The contract's events are read from `--from-block` to the latest block, `--span`
+blocks a query (default 2000): a node caps the blocks of one query by a number that depends on its
+provider and plan, and a smaller `--span` is the answer to a refused read. A later `--from-block`
+than the deployment hides the events before it, and the list of lost entries is then short.
 
 A lost entry is a ScoreRecorded event of that contract, timed on `--since` or later (by the
 Malaysian day of its `at`), whose hash the restored database holds neither as a closed entry nor
@@ -29,7 +33,7 @@ administrator's own credentials (tools/admin.py); the chain is read with no key,
 node the service uses (CHAIN_RPC_URL, from the environment as the service reads it). The exit
 status is 0, also when entries were lost (this is a report); 1 when the contract could not be
 read, with nothing reported; and 2 when the environment is not production's, names no RPC node,
-or `--contract` is not an address.
+`--contract` is not an address, or `--from-block` or `--span` is not a whole number in range.
 """
 
 import argparse
@@ -45,6 +49,7 @@ from backend.pipeline.chain_recorder import next_day  # noqa: E402
 from backend.pipeline.verify import day_label, malaysian_day  # noqa: E402
 from backend.times import iso  # noqa: E402
 from tools import admin  # noqa: E402
+from tools.chain_reads import add_read_options, span_hint  # noqa: E402
 
 # The cause of an entry by the number its event carries (table 4.7).
 CAUSE_NAMES = {number: name for name, number in CAUSES.items()}
@@ -150,9 +155,10 @@ def report(store, reader, since: str) -> None:
     print("(nothing written)")
 
 
-def chain_reader(address: str, settings):
-    """A keyless reader of the old contract on the RPC node the service uses, or
-    SystemExit(NOT_PRODUCTION) when the environment names none or `address` is not one."""
+def chain_reader(address: str, settings, first_block: int, span: int):
+    """A keyless reader of the old contract on the RPC node the service uses, reading from
+    `first_block`, `span` blocks a query, or SystemExit(NOT_PRODUCTION) when the environment
+    names no node or `address` is not one."""
     from backend.adapters.ethereum import EthereumChain
     from backend.adapters.keys import Keys
 
@@ -161,7 +167,15 @@ def chain_reader(address: str, settings):
         print("refused: set CHAIN_RPC_URL to the RPC node the service uses", file=sys.stderr)
         raise SystemExit(admin.NOT_PRODUCTION)
     try:
-        return EthereumChain(rpc_url, settings.chain_id, address, None, settings.chain_timeout_s)
+        return EthereumChain(
+            rpc_url,
+            settings.chain_id,
+            address,
+            None,
+            settings.chain_timeout_s,
+            first_block=first_block,
+            log_span=span,
+        )
     except ValueError:
         print(f"refused: {address!r} is not a contract's address", file=sys.stderr)
         raise SystemExit(admin.NOT_PRODUCTION) from None
@@ -179,6 +193,11 @@ def main(argv=None, service=None, reader=None) -> int:
     parser.add_argument(
         "--contract", required=True, help="the contract the service used before the restore"
     )
+    add_read_options(
+        parser,
+        required=reader is None,
+        from_block_help="the block that contract was deployed in, from which its events are read",
+    )
     parser.add_argument(
         "--since", required=True, type=a_day, help="the day of the backup, YYYY-MM-DD (Malaysian)"
     )
@@ -186,11 +205,14 @@ def main(argv=None, service=None, reader=None) -> int:
     if service is None:
         service = admin.production_service(args.env)
     if reader is None:
-        reader = chain_reader(args.contract, service.settings)
+        reader = chain_reader(args.contract, service.settings, args.from_block, args.span)
     try:
         report(service.store, reader, args.since)
     except ChainError as problem:
-        print(f"the contract could not be read: {problem}; nothing reported", file=sys.stderr)
+        print(
+            f"the contract could not be read: {problem}; nothing reported. {span_hint(args.span)}",
+            file=sys.stderr,
+        )
         return 1
     return 0
 

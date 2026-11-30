@@ -2,7 +2,13 @@
 steps, from public data only: the API and any Sepolia JSON-RPC node. No key is needed.
 
     python tools/verify_audit.py --api https://api.example.org --rpc https://rpc.sepolia.org \\
-        --contract 0xYourContract https://x.com/someone/status/1845000000000000000 --day 2026-11-07
+        --contract 0xYourContract --from-block 7000000 \\
+        https://x.com/someone/status/1845000000000000000 --day 2026-11-07
+
+`--from-block` is the block the contract was deployed in (docs/chain/README.md records it): the
+events are read from there to the latest block, `--span` blocks a query (default 2000). A node
+caps the blocks of one query by a number that depends on its provider and plan; when a read is
+refused, a smaller `--span` is the answer, at the cost of more queries.
 
 Step 1 reads GET /posts/{id}/history and checks the chain of prev_hash; step 2 reads the post's
 ScoreRecorded events by its pseudonym, compares their fields, and reports how long after each entry
@@ -21,12 +27,18 @@ R16), and the record spans both. Name each contract with its own --contract, in 
 were used: the first as its address, every later one as its address, `@`, and the first day whose
 root it holds (YYYY-MM-DD, Malaysian; docs/chain/README.md lists them):
 
-    python tools/verify_audit.py ... --contract 0xOld --contract 0xNew@2026-12-02 <post>
+    python tools/verify_audit.py ... --contract 0xOld --contract 0xNew@2026-12-02 \\
+        --from-block 7000000 <post>
 
+One `--from-block` serves every contract: the first contract's deployment block. A later contract
+has no events before its own deployment, so reading it from there only costs empty queries.
 Steps 2 and 3 then find each entry's event on whichever contract holds it, and step 4 takes each
 day's root from the contract in use on that day. What an earlier contract holds from the next one's
 first day on is printed after the steps: the entries recorded before the restore and no longer in
 the history, and the roots the restore superseded. Neither fails a step.
+
+A read of the chain that fails (the node refused a query or did not answer) is one message on
+stderr and the exit status 1, with no step printed: the chain is read before anything is.
 """
 
 import argparse
@@ -40,6 +52,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from backend.adapters.chain import ChainError  # noqa: E402
 from backend.pipeline.verify import (  # noqa: E402
     Finding,
     Segment,
@@ -53,6 +66,7 @@ from backend.pipeline.verify import (  # noqa: E402
     superseded_roots,
 )
 from backend.service.post_id import x_post_id  # noqa: E402
+from tools.chain_reads import add_read_options, span_hint  # noqa: E402
 
 MALAYSIA = timezone(timedelta(hours=8))
 
@@ -121,14 +135,23 @@ def order_problem(segments: list[Segment]) -> str | None:
 
 def reader_of(segment: Segment, args, reader=None, readers=None):
     """The chain reader of one contract: the tests' own (`readers` by address, or one `reader`
-    for a single contract), or a keyless EthereumChain on the node --rpc names."""
+    for a single contract), or a keyless EthereumChain on the node --rpc names, reading from
+    --from-block, --span blocks a query."""
     if readers is not None:
         return readers[segment.address]
     if reader is not None:
         return reader
     from backend.adapters.ethereum import EthereumChain
 
-    return EthereumChain(args.rpc, 0, segment.address, None, args.timeout)
+    return EthereumChain(
+        args.rpc,
+        0,
+        segment.address,
+        None,
+        args.timeout,
+        first_block=args.from_block,
+        log_span=args.span,
+    )
 
 
 def run(args, fetch=None, reader=None, now=None, readers=None) -> int:
@@ -186,13 +209,23 @@ def main(argv=None, fetch=None, reader=None, now=None, readers=None) -> int:
     parser.add_argument(
         "--day", help="the last day to check, YYYY-MM-DD in Asia/Kuala_Lumpur; default yesterday"
     )
+    add_read_options(
+        parser,
+        required=not injected,
+        from_block_help="the block the (first) contract was deployed in, from which its events "
+        "are read; it serves every --contract, since a later one has no events before its own",
+    )
     parser.add_argument("--timeout", type=float, default=20.0, help="seconds per RPC call")
     args = parser.parse_args(argv)
     if args.contract:
         problem = order_problem(args.contract)
         if problem:
             parser.error(problem)
-    return run(args, fetch, reader, now, readers)
+    try:
+        return run(args, fetch, reader, now, readers)
+    except ChainError as problem:
+        sys.stderr.write(f"the chain could not be read: {problem}. {span_hint(args.span)}\n")
+        return 1
 
 
 if __name__ == "__main__":

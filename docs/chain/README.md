@@ -36,26 +36,30 @@ Gas, measured on an in-process chain (eth-tester, py-evm) with the committed byt
    CHAIN_RPC_URL=https://... CHAIN_PRIVATE_KEY=0x... python chain/deploy.py
    ```
 
-   It prints the address and the transaction. `--recorder 0x...` sets a different recorder.
+   It prints the address and the transaction. `--recorder 0x...` sets a different recorder. The transaction is in a block, which the explorer's page of that transaction shows: it is the contract's deployment block, from which every read of its events starts (no event is older).
 3. `CHAIN_CONTRACT_ADDRESS` takes the address in the service's configuration (`config/prod.env` when it exists, a local `.env` otherwise). With `CHAIN_RPC_URL` set the backend uses `EthereumChain`; without it nothing is sent and the entries stay pending.
 4. Verify the source on the explorer (Sepolia Etherscan, *Verify and publish*: a single Solidity file, compiler 0.8.26, optimization on with 200 runs, EVM version paris, the recorder's address as the constructor argument), so that readers see the code behind the events.
-5. Record the address below.
+5. Record the address and the deployment block below.
 
 One row per contract, oldest first. The recorder is immutable (table 4.14, R16), so a new signing key or a database restore means a new contract; the first contract holds the roots from the first day, and each later one from the day in its row on. The old contract's events stay valid for the days before that.
 
-| Environment | Contract | Recorder | Deployed | First day whose root it holds | Why it replaced the one before |
-|---|---|---|---|---|---|
-| Sepolia (production) | not deployed yet | | | the first day | (the first contract) |
+| Environment | Contract | Recorder | Deployed | Deployment block | First day whose root it holds | Why it replaced the one before |
+|---|---|---|---|---|---|---|
+| Sepolia (production) | not deployed yet | | | | the first day | (the first contract) |
 
 ## Checking the record
 
 Anyone, with no key and no access to the database:
 
 ```bash
-python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract 0x<address> https://x.com/<user>/status/<id> --day 2026-11-07
+python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract 0x<address> --from-block <its deployment block> https://x.com/<user>/status/<id> --day 2026-11-07
 ```
 
 The four steps of figure 4.14: (1) the post's history from the API, with its chain of `prev_hash`; (2) the post's `ScoreRecorded` events, read from the chain by `postKey`, field by field, with the seconds between each entry's time and its block's, and how long a pending entry has waited (more than two hours is listed as late, which fails no step); (3) each closed entry's hash recomputed from the history and the event's vote counts, which must equal both the history's `entry_hash` and the event's `entryHash`; (4) the Merkle log rebuilt day by day from `GET /audit/{day}`, back to the first anchor, each day's root and count equal to its `DayRecorded` event; every day has an anchor, so a day missing on the way fails the step. Step 2 shows the entry was recorded at that time and not changed since; step 3 that what the panel shows is what was hashed; step 4 that no closed entry was removed. The exit status is 0 when every step passes. The same steps run in `backend/tests/test_ethereum.py` against the contract on an in-process chain.
+
+The events are read from `--from-block`, the contract's deployment block in the table above, to the latest block, in spans of `--span` blocks, one query each (`EthereumChain` in `backend/adapters/ethereum.py`; the default span is 2,000). A hosted node caps the blocks of one query at a number that depends on the provider and the plan: from 5 to 10,000 on the plans read on 30 November 2026, and the provider's own documentation says which. A refused query fails the read, and the tool then says so and names the span it used; a smaller `--span` is the answer. A read is as many queries as the blocks from the deployment block to the latest one divided by the span: Sepolia adds about 7,200 blocks a day, so half a year is about 1,300,000 blocks, 648 queries at the default span and 260,000 at a span of 5. `tools/verify_audit.py` makes two reads per contract (the post's `ScoreRecorded` events and every `DayRecorded`) and `tools/lost_entries.py` two, so a plan capped at a handful of blocks cannot read months of history in reasonable time.
+
+A first block later than the deployment hides the events before it: the check then fails on the entries and the days whose event it cannot find, and the list of lost entries is short. Block 0 is no safe fallback: from it a read of Sepolia is thousands of queries, and a node that has dropped Sepolia's oldest history refuses a query that starts that early, whatever the span. Use the deployment block. A plan that serves only recent blocks (one without archive data) refuses the older spans whatever their width: a smaller `--span` does not help there, and the record is read through another node.
 
 ## After a database restore
 
@@ -72,7 +76,7 @@ What a reader of the chain then sees:
 After the restore the administrator lists them (before the jobs run again or after: the answers are the same), with the RPC node the service uses in the environment (it reads only and needs no key):
 
 ```bash
-CHAIN_RPC_URL=https://... python tools/lost_entries.py --env config/prod.env --contract 0x<old> --since <the backup's day>
+CHAIN_RPC_URL=https://... python tools/lost_entries.py --env config/prod.env --contract 0x<old> --from-block <its deployment block> --since <the backup's day>
 ```
 
 It prints each lost entry (day, time, the post's pseudonym, the Trust Index, the machine score, the Real and Fake counts, the cause and the transaction), the days whose roots the new contract will hold instead, and the new contract's first day, which goes into its row above.
@@ -80,7 +84,9 @@ It prints each lost entry (day, time, the post's pseudonym, the Trust Index, the
 The check then names both contracts, in order, the later one with its first day:
 
 ```bash
-python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract 0x<old> --contract 0x<new>@<first day> https://x.com/<user>/status/<id> --day <day>
+python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract 0x<old> --contract 0x<new>@<first day> --from-block <the old contract's deployment block> https://x.com/<user>/status/<id> --day <day>
 ```
+
+One `--from-block` serves both contracts: the first contract's deployment block. The new contract has no events before its own deployment, so reading it from the old one's block only costs empty queries. `--span` works as in the check above.
 
 Steps 2 and 3 find each entry's event on whichever contract holds it; step 4 takes each day's root from the contract whose row covers it. The old contract's entries that are no longer in the history and its superseded roots are printed after the steps, as `restore:` lines, and fail nothing. With only one of the two contracts the check fails, on the entries and the days the other holds.

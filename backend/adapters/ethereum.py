@@ -4,7 +4,8 @@ through web3.py, with the ABI from docs/chain/CrowdTrustAudit.json.
 Every call has a cap (`chain_timeout_s`) and every failure is a ChainError, so the jobs degrade as
 table 4.9 says; nothing here is on the waiting path of a check or a vote (NFR-PF-6). Transactions
 are EIP-1559; a replacement raises both fees by a quarter per bump, above the tenth a node asks for.
-The same client reads the events back for the outsider's check, with no key at all.
+The same client reads the events back for the outsider's check, with no key at all, from the block
+the contract was deployed in to the latest one, a fixed span of blocks a query (`pages`).
 """
 
 import json
@@ -20,6 +21,22 @@ ARTIFACT = pathlib.Path(__file__).resolve().parents[2] / "docs" / "chain" / "Cro
 FEE_BUMP = 1.25
 GAS_MARGIN = 1.2
 GWEI = 10**9
+# The blocks one query for event logs covers. Most hosted nodes take this many blocks in one query;
+# some free plans take far fewer, and the tools that read the logs take a smaller number (--span).
+LOG_SPAN = 2_000
+
+
+def pages(first_block: int, head: int, span: int) -> list[tuple[int, int]]:
+    """The spans of blocks from `first_block` to `head`, both included, as (first, last) pairs:
+    consecutive, not overlapping, each at most `span` blocks wide, the last one ending at `head`.
+    An empty list when `first_block` is beyond `head`."""
+    found = []
+    start = first_block
+    while start <= head:
+        end = min(start + span - 1, head)
+        found.append((start, end))
+        start = end + 1
+    return found
 
 
 def load_artifact(path: pathlib.Path | str = ARTIFACT) -> dict:
@@ -41,10 +58,18 @@ class EthereumChain:
         timeout_s: float = 10.0,
         w3=None,
         abi: list | None = None,
+        first_block: int = 0,
+        log_span: int = LOG_SPAN,
     ):
+        """`first_block` and `log_span` serve only the reads of the events: the block the
+        contract was deployed in (no event is older) and the blocks of one query."""
         from eth_account import Account
         from web3 import HTTPProvider, Web3
 
+        if first_block < 0 or log_span < 1:
+            raise ValueError("the first block is 0 or more and the span of a query 1 or more")
+        self.first_block = first_block
+        self.log_span = log_span
         self.w3 = w3 or Web3(HTTPProvider(rpc_url, request_kwargs={"timeout": timeout_s}))
         self.chain_id = chain_id
         self.account = Account.from_key(private_key) if private_key else None
@@ -171,29 +196,50 @@ class EthereumChain:
 
     # ---- reading (anyone)
 
-    def score_events(self, post_key: str, from_block: int = 0) -> list[dict]:
+    def score_events(self, post_key: str) -> list[dict]:
         """The ScoreRecorded events of one post, by its pseudonym, in block order."""
         event = self.contract.events.ScoreRecorded()
-        logs = self._guard(
-            lambda: event.get_logs(
-                from_block=from_block, argument_filters={"postKey": bytes.fromhex(post_key)}
-            )
-        )
+        logs = self._logs(event, {"postKey": bytes.fromhex(post_key)})
         return [self._event(log) for log in logs]
 
-    def all_score_events(self, from_block: int = 0) -> list[dict]:
+    def all_score_events(self) -> list[dict]:
         """Every ScoreRecorded event of the contract, of every post, in block order: after a
         restore, what the old contract holds is compared with the restored database
         (tools/lost_entries.py, 4.2.5)."""
-        event = self.contract.events.ScoreRecorded()
-        logs = self._guard(lambda: event.get_logs(from_block=from_block))
+        logs = self._logs(self.contract.events.ScoreRecorded())
         return [self._event(log) for log in logs]
 
-    def day_events(self, from_block: int = 0) -> list[dict]:
+    def day_events(self) -> list[dict]:
         """Every DayRecorded event, in block order."""
-        event = self.contract.events.DayRecorded()
-        logs = self._guard(lambda: event.get_logs(from_block=from_block))
+        logs = self._logs(self.contract.events.DayRecorded())
         return [self._event(log) for log in logs]
+
+    def _logs(self, event, argument_filters: dict | None = None) -> list:
+        """An event's logs from the first block to the head, in block order, one query per span
+        of `log_span` blocks (`pages`).
+
+        The head is read once, first, and every query names its first and its last block, so the
+        pages do not move while the read goes on and the node's own default for the last block
+        plays no part. A node caps the blocks of one query, by a number that depends on the
+        provider and the plan. The span stays fixed for the whole read: it is not halved on a
+        refusal nor grown on success, and the node's error is not read for a hint, because the
+        refusal's code and text differ from node to node, a read that changes its own span fails
+        slowly and opaquely, and the person who runs the read knows the node's plan and sets the
+        span. A query the node refuses, or does not answer, is a ChainError, and the read then
+        returns nothing: never a part of the events."""
+        head = self.head()
+        logs = []
+        for first, last in pages(self.first_block, head, self.log_span):
+            logs += self._query(event, argument_filters, first, last)
+        return logs
+
+    def _query(self, event, argument_filters: dict | None, first: int, last: int) -> list:
+        """One eth_getLogs over the blocks `first` to `last`, both included."""
+        return self._guard(
+            lambda: event.get_logs(
+                argument_filters=argument_filters, from_block=first, to_block=last
+            )
+        )
 
     @staticmethod
     def _event(log) -> dict:

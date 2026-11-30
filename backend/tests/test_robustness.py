@@ -714,6 +714,44 @@ def test_more_due_posts_than_a_run_takes_are_counted_up_to_k_plus_one():
     assert (summary["processed"], summary["due_left"]) == (2, 0)
 
 
+class OrderedLookups(FakeFactChecks):
+    """Records the text of each post it is asked to look up, in the order asked."""
+
+    def __init__(self, mode="ok"):
+        super().__init__(mode)
+        self.order: list[str] = []
+
+    def lookup(self, post):
+        self.order.append(post.text)
+        return super().lookup(post)
+
+
+def test_a_recheck_run_takes_the_posts_in_the_order_they_fell_due():
+    """UC-09: a run takes the K posts due longest first; the rest stay due for the next run.
+    Post A is checked first but rechecked once, which moves it to the next day, so it falls due
+    after B and C: the order of `recheck_due` is not the order the posts were made."""
+    facts, clock, store = OrderedLookups("error"), Clock(), make_store()
+    one, _ = make(replace(STEADY, recheck_batch=1), store=store, fact_checks=facts, clock=clock)
+    for text in ("Claim A.", "Claim B.", "Claim C."):
+        # Each first lookup fails, so each post is due the day after its check (table 4.9).
+        assert one.post("/checks", json={"text": text}).status_code == 200
+        clock.advance(days=1)
+    facts.mode = "ok"
+    # Day 4, a run of one: A, due since day 2, is the oldest; its recheck makes it due on day 5.
+    assert one.post("/internal/recheck", headers=SCHED).json()["processed"] == 1
+    assert facts.order[-1] == "Claim A."
+    clock.advance(days=1)
+    facts.order.clear()
+    # Day 5: B is due since day 3, C since day 4, A since day 5; a run of two takes B then C.
+    client, _ = make(replace(STEADY, recheck_batch=2), store=store, fact_checks=facts, clock=clock)
+    summary = client.post("/internal/recheck", headers=SCHED).json()
+    assert summary["processed"] == 2 and summary["due_left"] == 1
+    assert facts.order == ["Claim B.", "Claim C."]
+    # A is still due, and the next run of the same day takes it.
+    assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 1
+    assert facts.order == ["Claim B.", "Claim C.", "Claim A."]
+
+
 def test_a_second_run_of_a_job_while_one_holds_the_lease_is_409():
     facts, clock = FakeFactChecks("error"), Clock()  # the lookup fails: due the next day
     client, _ = make(

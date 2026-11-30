@@ -4,14 +4,15 @@ running instance, with no key and no token:
     python tools/smoke.py --url https://smoke---crowdtrust-api-123456.asia-southeast1.run.app \\
         [--origin https://crowdtrust.web.app] [--version stub-0] [--timeout 10] [--retries 10]
 
-Five requests, for the public service. GET /health answers 200 with status ok and the model
+Six requests, for the public service. GET /health answers 200 with status ok and the model
 loaded (and the expected version, when given); it is retried while the address is still being
 routed. GET /audit/<yesterday> answers 200 or 404, never 503, which shows the instance reaches
 Firestore as its service account. A preflight from the given origin gets the CORS header (the
-allowed origins are configured). An unknown path gets the API's own 404 body (the `Error`
-schema with `code`, FR-HS-9). POST /internal/recheck gets the same 404: the public service mounts
-no internal route (C.2), so a revision deployed without SERVICE_ROLE=public fails here. Exit 0
-when every step passes.
+allowed origins are configured), and one from a fixed origin that no deployment lists gets none
+(4.1.7: only the listed origins may read the API from a browser). An unknown path gets the API's
+own 404 body (the `Error` schema with `code`, FR-HS-9). POST /internal/recheck gets the same
+404: the public service mounts no internal route (C.2), so a revision deployed without
+SERVICE_ROLE=public fails here. Exit 0 when every step passes.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ Response = tuple[int, dict[str, str], bytes]
 Fetch = Callable[[str, str, dict[str, str]], Response]
 
 MALAYSIA = datetime.timezone(datetime.timedelta(hours=8))
+# An origin no deployment lists: its preflight must get no CORS header.
+UNLISTED_ORIGIN = "https://unlisted-origin.invalid"
 
 
 def http(timeout: float) -> Fetch:
@@ -108,6 +111,18 @@ def run(
             results.append((f"OPTIONS /checks from {origin}", ok, f"{status} {allowed!r}"))
         except OSError as error:
             results.append((f"OPTIONS /checks from {origin}", False, str(error)))
+
+    step = f"OPTIONS /checks from {UNLISTED_ORIGIN}"
+    try:
+        status, headers, _ = fetch(
+            "OPTIONS",
+            base + "/checks",
+            {"Origin": UNLISTED_ORIGIN, "Access-Control-Request-Method": "POST"},
+        )
+        allowed = headers.get("access-control-allow-origin")
+        results.append((step, allowed is None, f"{status} {allowed!r}"))
+    except OSError as error:
+        results.append((step, False, str(error)))
 
     try:
         status, _, data = fetch("GET", base + "/no-such-path", {})

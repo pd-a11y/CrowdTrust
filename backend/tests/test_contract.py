@@ -145,6 +145,32 @@ def test_a_preflight_asking_for_x_client_recognition_failures_is_allowed():
     assert "x-client-recognition-failures" in allowed
 
 
+def test_an_origin_that_is_not_listed_gets_no_cors_header():
+    """4.1.7 and table 4.12: only the listed origins may read the API from a browser. A preflight
+    and a plain request from any other origin, or from the opaque origin null, carry no
+    access-control-allow-origin header; the listed origin's do."""
+    from fastapi.testclient import TestClient
+
+    from backend.settings import Settings
+
+    listed = "https://crowdtrust.example"
+    app = create_app(Settings(allowed_origins=[listed]), verifier=FakeVerifier())
+    client = TestClient(app)
+
+    def preflight(origin):
+        return client.options(
+            "/checks", headers={"Origin": origin, "Access-Control-Request-Method": "POST"}
+        )
+
+    assert preflight(listed).headers["access-control-allow-origin"] == listed
+    plain = client.get("/health", headers={"Origin": listed})
+    assert plain.headers["access-control-allow-origin"] == listed
+    for origin in ("https://unlisted.example", "null", "https://crowdtrust.example.evil.test"):
+        assert "access-control-allow-origin" not in preflight(origin).headers, origin
+        plain = client.get("/health", headers={"Origin": origin})
+        assert plain.status_code == 200 and "access-control-allow-origin" not in plain.headers
+
+
 def test_every_operation_that_takes_the_clients_version_takes_its_recognition_failures():
     parameters = SPEC["components"]["parameters"]
     report = parameters["ClientRecognitionFailures"]

@@ -176,7 +176,7 @@ docker build -t crowdtrust-api .
 docker run --rm -p 8080:8080 -e CROWDTRUST_STORE=memory -e SERVICE_ROLE=public crowdtrust-api
 ```
 
-`python tools/smoke.py --url http://localhost:8080` runs the five requests CD sends a new revision of the public service before it takes traffic. The weights of `ml/MODEL_MANIFEST.json`, when there is one, are downloaded into `ml/artifacts/` before the build and baked in; the container then reports their version in `/health` and in every score.
+`python tools/smoke.py --url http://localhost:8080` runs the six requests CD sends a new revision of the public service before it takes traffic. The weights of `ml/MODEL_MANIFEST.json`, when there is one, are downloaded into `ml/artifacts/` before the build and baked in; the container then reports their version in `/health` and in every score.
 
 ### Firestore
 

@@ -145,11 +145,19 @@ def test_a_published_verdict_is_what_every_reader_is_told_signed_in_or_not():
         assert (crowd["can_vote"], crowd["cannot_vote_reason"]) == (False, "verdict_published")
         assert crowd["voting_reopens_on"] is None
         assert (crowd["real_votes"], crowd["fake_votes"]) == (1, 2)
+    store = client.app.state.service.store
+    entries, votes = store.entries_of(post_id), store.votes_of_post(post_id)
+    score = client.get(f"/posts/{post_id}").json()["score"]
+    assert (score["trust_index"], score["basis"]) == (10, "fact_check")
     refused = client.post(
         f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-user-4")
     )
     assert refused.status_code == 409 and refused.json()["code"] == "voting_closed"
     assert schema_errors("Error", refused.json()) == []
+    # UC-07: the refused vote leaves the post as the verdict left it.
+    assert store.entries_of(post_id) == entries and store.votes_of_post(post_id) == votes
+    assert store.get_vote(post_id, "user4") is None
+    assert client.get(f"/posts/{post_id}").json()["score"] == score
 
 
 def test_the_same_verdict_passed_through_the_recheck_again_moves_no_count():

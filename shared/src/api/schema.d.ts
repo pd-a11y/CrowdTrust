@@ -1156,6 +1156,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond (`reason` is `unavailable`); the web version asks the user to paste the text, or to try again. Or the post cannot be checked under the running model version (`check_failed`, system design B.2), which is not worth retrying until the model version changes: three checks of the post in a row ended without the model's score under that version, and the server registers and runs nothing for the post until a new model version is running. */
             422: {
                 headers: {
@@ -1194,7 +1195,9 @@ export interface operations {
                     "application/json": components["schemas"]["Check"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getPost: {
@@ -1223,7 +1226,10 @@ export interface operations {
                     "application/json": components["schemas"]["Result"];
                 };
             };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getPostHistory: {
@@ -1252,7 +1258,9 @@ export interface operations {
                     "application/json": components["schemas"]["History"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     votePost: {
@@ -1307,6 +1315,7 @@ export interface operations {
                 };
             };
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     rateExplanation: {
@@ -1338,8 +1347,10 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     reportProblem: {
@@ -1371,8 +1382,10 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getExplanation: {
@@ -1401,6 +1414,7 @@ export interface operations {
                     "application/json": components["schemas"]["Explanation"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["RateLimited"];
             503: components["responses"]["ServiceUnavailable"];
@@ -1431,7 +1445,9 @@ export interface operations {
                     "application/json": components["schemas"]["NeedsVotesList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getMe: {
@@ -1458,6 +1474,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["UnauthorizedAccount"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     deleteMe: {
@@ -1520,6 +1537,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["UnauthorizedAccount"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listMyVotes: {
@@ -1546,6 +1564,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getAuditDay: {
@@ -1574,7 +1593,9 @@ export interface operations {
                     "application/json": components["schemas"]["AuditDay"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     health: {
@@ -1661,6 +1682,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["RunDone"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["AlreadyRunning"];
             503: components["responses"]["ServiceUnavailable"];

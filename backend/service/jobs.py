@@ -4,11 +4,12 @@ daily (UC-10), each run under a lease the length of the scheduler's attempt dead
 from collections.abc import Callable
 from datetime import timedelta
 
-from ..adapters.store import LeaseLost, Transaction
+from ..adapters.store import LeaseLost, StoreUnavailable, Transaction
 from ..pipeline.chain_recorder import CHAIN_JOB
 from ..pipeline.interfaces import FactCheckResult, ReadPost
 from ..times import day_of, iso
 from .base import Deps, UseCase
+from .daily_report import DailyReports
 from .errors import ServiceError
 from .leases import Leases
 from .posts import Posts
@@ -26,10 +27,11 @@ LEASE_OF = {"recheck": "recheck", "chain_batch": CHAIN_JOB, "chain_daily": CHAIN
 
 
 class Jobs(UseCase):
-    def __init__(self, deps: Deps, posts: Posts, leases: Leases):
+    def __init__(self, deps: Deps, posts: Posts, leases: Leases, reports: DailyReports):
         super().__init__(deps)
         self.posts = posts
         self.leases = leases
+        self.reports = reports
 
     def run(self, job: str, runner: Callable[..., tuple[int, int, dict]], **params) -> dict:
         """One run of a scheduled job (UC-09, UC-10), under a lease the length of the scheduler's
@@ -205,6 +207,10 @@ class Jobs(UseCase):
         so the DayRecorded events follow the dates. The vote entries closed here go to the chain
         with the next batch run (4.2.3: the daily job sends one transaction).
 
+        Before the days are anchored, each one's report of suspicious votes is logged (4.1.7,
+        C.2): a run that stops between the two reports the day again, so every day is reported
+        at least once, and a day already anchored is not reported again (`_report`).
+
         Safe to repeat: a saved anchor is never computed again, and a root in flight is settled
         before anything else is sent. `processed` is the roots sent this run, `failed` the
         anchored days whose root is still to be sent. Each anchor saved keeps the balance read
@@ -216,6 +222,7 @@ class Jobs(UseCase):
         wallet = recorder.wallet()
         processed = left = 0
         try:
+            self._report(recorder.days_to_anchor(target))
             recorder.anchor_days(run_id, target, wallet["balance_wei"])
             # The roots still to be sent, also when the slot is busy and none can go this run.
             left = len(self.store.unrecorded_anchors())
@@ -234,6 +241,20 @@ class Jobs(UseCase):
         anchor = self.store.get_anchor(day or yesterday)
         extra = {"tx_hashes": sent, "merkle_root": anchor.merkle_root if anchor else None}
         return processed, left, {**extra, **wallet, **recorder.backlog()}
+
+    def _report(self, days: list[str]) -> None:
+        """The report of suspicious votes for the days about to be anchored (4.1.7, C.2). A store
+        that does not answer stops the run, as it would stop the anchoring, and the scheduler's
+        retry reports the days again. Any other failure of the report is logged as
+        `daily_report_failed` and the days are anchored all the same: the anchors are the audit
+        trail, and the report only reads, so tools/void_accounts.py can compute it again for
+        any day."""
+        try:
+            self.reports.log_days(days)
+        except StoreUnavailable:
+            raise
+        except Exception as error:
+            self.metrics.event("daily_report_failed", kind=type(error).__name__)
 
     def _lease_lost(self, job: str) -> None:
         """C.7: another run took the job's lease over, or it ended; this run stops here."""

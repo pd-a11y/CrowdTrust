@@ -34,7 +34,7 @@ from ..pipeline.pipeline import nothing_found
 from ..times import MALAYSIA, day_of, iso, stamp
 from .base import Deps, UseCase
 from .errors import ServiceError
-from .posts import Posts, holds_result
+from .posts import Posts, holds_result, leave_totals
 from .scoring import verdict_applies
 
 # The result kept on a vote (table 4.3: votes.settled), and the Beta count it raises.
@@ -110,6 +110,14 @@ class Reads:
     votes: list[VoteRecord] = field(default_factory=list)
     accounts: dict[str, UserRecord | Tombstone | None] = field(default_factory=dict)
     author: StoredAuthor | None = None
+
+    def votes_of_voided_accounts(self) -> list[VoteRecord]:
+        """The votes whose account was voided (4.1.7): its record says when it was disabled."""
+        return [vote for vote in self.votes if self._voided(vote.uid)]
+
+    def _voided(self, uid: str | None) -> bool:
+        account = self.accounts.get(uid) if uid else None
+        return isinstance(account, UserRecord) and account.disabled_at is not None
 
 
 class Settlement:
@@ -205,28 +213,37 @@ class Settlement:
     # ------------------------------------------------------------------ the reversal (4.2.5, C.8)
 
     def reverse(
-        self, tx: Transaction, record: PostRecord, reads: Reads, mapped_score: int | None
+        self,
+        tx: Transaction,
+        record: PostRecord,
+        reads: Reads,
+        mapped_score: int | None,
+        dropped: frozenset[str] = frozenset(),
     ) -> tuple[int, bool]:
         """Takes back what the settlement of a verdict with `mapped_score` wrote: each vote's
         result and its account's count, and the author's counts. Writes through `tx`, after the
-        caller's reads. Returns how many votes were taken back and whether the author was."""
-        votes_reversed = self._reverse_voters(tx, reads)
+        caller's reads. `dropped` names the accounts whose vote the caller deletes in the same
+        transaction. Returns how many votes were taken back and whether the author was."""
+        votes_reversed = self._reverse_voters(tx, reads, dropped)
         verdict = self.crowd.verdict(mapped_score)
         if verdict is None:
             # A mixed rating moved no count (see `apply`).
             return votes_reversed, False
         return votes_reversed, self._reverse_author(tx, record, reads.author, verdict)
 
-    def _reverse_voters(self, tx: Transaction, reads: Reads) -> int:
+    def _reverse_voters(self, tx: Transaction, reads: Reads, dropped: frozenset[str]) -> int:
         """C.8: by the result kept on each vote (votes.settled), its account's `r` (right) or `s`
         (wrong) goes down by one, and the vote's result is cleared. A vote without a uid keeps its
         result: its account no longer exists and its key is random. An account that is gone, or
-        a deletion's tombstone, has no count to take back."""
+        a deletion's tombstone, has no count to take back. A vote of a `dropped` account is not
+        written again, since the caller deletes it; its account's count is taken back all the
+        same."""
         votes = [v for v in reads.votes if v.uid and v.settled is not None]
         for vote in votes:
             count = COUNT_OF[vote.settled]
-            vote.settled = None
-            tx.put_vote(vote)
+            if vote.uid not in dropped:
+                vote.settled = None
+                tx.put_vote(vote)
             account = reads.accounts.get(vote.uid)
             if isinstance(account, UserRecord):
                 setattr(account, count, self._less(getattr(account, count), 1, "voter"))
@@ -260,15 +277,19 @@ class Settlement:
 
 
 class Rehearsal:
-    """A transaction that reads as `tx` does and drops every write, so a correction can be shown
-    before it is run (tools/correct_fact_check.py without --yes): the same code runs, and nothing
-    is written. It offers only the reads and writes a correction makes."""
+    """A transaction that reads as `tx` does and drops every write, so a correction or a voiding
+    can be shown before it is run (tools/correct_fact_check.py and tools/void_accounts.py without
+    --yes): the same code runs, and nothing is written. It offers only the reads and writes those
+    two make."""
 
     def __init__(self, tx: Transaction):
         self.tx = tx
 
     def get_post(self, post_id: str) -> PostRecord | None:
         return self.tx.get_post(post_id)
+
+    def get_vote(self, post_id: str, uid: str) -> VoteRecord | None:
+        return self.tx.get_vote(post_id, uid)
 
     def get_entry(self, post_id: str, seq: int) -> HistoryEntry | None:
         return self.tx.get_entry(post_id, seq)
@@ -292,6 +313,9 @@ class Rehearsal:
         pass
 
     def put_vote(self, vote: VoteRecord) -> None:
+        pass
+
+    def delete_vote(self, post_id: str, uid: str) -> None:
         pass
 
     def put_user(self, user: UserRecord) -> None:
@@ -323,16 +347,18 @@ class Corrections(UseCase):
     def _correct(self, tx: Transaction, post_id: str) -> dict:
         """The correction's transaction (4.2.5, C.8, 4.1.8), every read before the first write.
 
-        Reads: the post, its tail entry, its votes, the account of each vote that holds a result,
-        and the author's record. Then: the fact-check becomes nothing found and its claim is
-        excluded; the score is blended again and a `correction` entry written, after the open
-        votes entry is closed; each vote's result and the author's counts are taken back; the
-        settlement marker is cleared and voting stays closed until the next Malaysian day.
+        Reads: the post, its tail entry, its votes, the account of each vote that has one, and
+        the author's record. Then: the fact-check becomes nothing found and its claim is
+        excluded; the votes of voided accounts leave the totals; the score is blended again and
+        a `correction` entry written, after the open votes entry is closed; each vote's result
+        and the author's counts are taken back; the settlement marker is cleared and voting
+        stays closed until the next Malaysian day.
         """
         record = tx.get_post(post_id)
         self._refuse_unless_settled(record)
         last = tx.get_entry(post_id, record.history_seq)
         reads = self._read_settled(tx, record)
+        voided = reads.votes_of_voided_accounts()
         now = self.now()
         old, before = record.fact_check, record.score["trust_index"]
 
@@ -343,9 +369,10 @@ class Corrections(UseCase):
         )
         # Voting stays closed for the rest of this Malaysian day (I5): see posts.voting_held.
         record.voting_reopens_on = next_malaysian_day(now)
+        self._drop(tx, record, voided)
         self.posts.apply_score(tx, record, "correction", last)
         votes_reversed, author_reversed = self.settlement.reverse(
-            tx, record, reads, old["mapped_score"]
+            tx, record, reads, old["mapped_score"], frozenset(vote.uid for vote in voided)
         )
         record.settled_fact_check = None
         tx.put_post(record)
@@ -360,9 +387,20 @@ class Corrections(UseCase):
             "before": before,
             "after": record.score["trust_index"],
             "votes_reversed": votes_reversed,
+            "votes_voided": len(voided),
             "author_reversed": author_reversed,
             "voting_reopens_on": record.voting_reopens_on,
         }
+
+    @staticmethod
+    def _drop(tx: Transaction, record: PostRecord, voided: list[VoteRecord]) -> None:
+        """4.1.7: voiding leaves an account's vote on a post whose verdict is published, because
+        that post's score comes from the fact-check. The correction puts the score back to the
+        blend of the votes, so such a vote leaves the totals here, before the score is blended
+        again, and is deleted: a voided account's vote never counts again."""
+        for vote in voided:
+            leave_totals(record, vote)
+            tx.delete_vote(vote.post_id, vote.uid)
 
     @staticmethod
     def _refuse_unless_settled(record: PostRecord | None) -> None:
@@ -379,10 +417,11 @@ class Corrections(UseCase):
 
     @staticmethod
     def _read_settled(tx: Transaction, record: PostRecord) -> Reads:
-        """What the reversal changes: the post's votes, the account of each vote that holds a
-        result, and the author's record."""
+        """What the correction changes: the post's votes, the account of each vote that has one
+        (its count is taken back if the vote holds a result, and a voided account's vote is
+        dropped), and the author's record."""
         reads = Reads(votes=tx.votes_of_post(record.post["post_id"]))
-        reads.accounts = {v.uid: tx.get_user(v.uid) for v in reads.votes if v.uid and v.settled}
+        reads.accounts = {v.uid: tx.get_user(v.uid) for v in reads.votes if v.uid}
         handle = record.post.get("author_handle")
         if handle:
             reads.author = tx.get_author(handle)

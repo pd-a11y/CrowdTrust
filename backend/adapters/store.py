@@ -171,8 +171,8 @@ class UserRecord:
     s: int = 0
     privacy_notice_version: str | None = None
     consented_at: str | None = None
-    # When the account was disabled, after its votes were voided (4.1.7, table 4.3, C.2): the vote
-    # refuses it. Nothing writes it yet; voiding a group of accounts is a later step.
+    # When the account was disabled by voiding a group of accounts (4.1.7, table 4.3, C.2): the
+    # vote refuses it. Only voiding writes it (service/voiding.py).
     disabled_at: str | None = None
 
 
@@ -709,6 +709,12 @@ class Store(Transaction, Protocol):
     def unrecorded_anchors(self) -> list[DayAnchor]: ...
     def latest_anchor_before(self, day: str) -> DayAnchor | None: ...
     def first_history_day(self) -> str | None: ...
+    def all_reports(self) -> list[ReportRecord]:
+        """Every stored report of a problem, in no particular order (UC-14): the person on call
+        reads them all, and a report is kept 30 days (table 4.4), so the collection stays small.
+        A query on the whole collection, so no index."""
+        ...
+
     def posts_of_author(self, handle: str) -> list[str]:
         """The ids of the posts whose `post.author_handle` is `handle` (UC-12): equality on one
         field, so no composite index."""

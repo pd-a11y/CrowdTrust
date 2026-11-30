@@ -33,8 +33,42 @@ jobs:
   hygiene:
     name: hygiene
     runs-on: ubuntu-latest
+    # Besides its own checks, this job says which sides a change touches, so that a change of
+    # the backend alone does not run the two front-end jobs, and a change of the front end's
+    # sources alone does not run the backend's tests or the image (.github/scripts/
+    # changed_areas.py has the rule). A job waits for the answer and runs unless the answer is
+    # a plain no: when the answer is missing, it runs.
+    outputs:
+      backend: ${{ steps.areas.outputs.backend }}
+      frontend: ${{ steps.areas.outputs.frontend }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The change is read against its base: a pull request's merge commit against its
+          # first parent, a push against the commit before it.
+          fetch-depth: 2
+      - name: Which jobs this change needs
+        id: areas
+        # The shell is named for its `pipefail`: the rule's script runs inside a pipe, and a
+        # script that breaks must fail this job, not pass with no answer. The jobs that wait
+        # for the answer run all the same.
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=""
+          case "$EVENT" in
+            pull_request) base="HEAD^1" ;;
+            push) git fetch --no-tags --depth=1 origin "$BEFORE" >/dev/null 2>&1 && base="$BEFORE" ;;
+          esac
+          # A renamed file counts under both of its names. Anything that cannot be read
+          # (a run started by hand, a first push, a base that is gone) runs every job.
+          if [ -n "$base" ] && files=$(git diff --name-only --no-renames "$base" HEAD); then
+            printf '%s\n' "$files" | python3 .github/scripts/changed_areas.py | tee -a "$GITHUB_OUTPUT"
+          else
+            python3 .github/scripts/changed_areas.py --all | tee -a "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -75,6 +109,8 @@ jobs:
 
   python:
     name: python
+    needs: hygiene
+    if: ${{ !cancelled() && needs.hygiene.outputs.backend != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -113,6 +149,8 @@ jobs:
 
   node:
     name: node
+    needs: hygiene
+    if: ${{ !cancelled() && needs.hygiene.outputs.frontend != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -161,6 +199,8 @@ jobs:
 
   node-windows:
     name: node (Windows)
+    needs: hygiene
+    if: ${{ !cancelled() && needs.hygiene.outputs.frontend != 'false' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -191,6 +231,8 @@ jobs:
 
   image:
     name: image
+    needs: hygiene
+    if: ${{ !cancelled() && needs.hygiene.outputs.backend != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -210,7 +252,11 @@ jobs:
   preview:
     name: website preview
     # A Firebase Hosting channel per pull request (4.1.9); forks have no identity in Google Cloud.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: hygiene
+    if: >-
+      ${{ !cancelled() && needs.hygiene.outputs.frontend != 'false'
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -31,6 +31,17 @@ def holds_result(record: PostRecord | None) -> bool:
     return record is not None and record.gate is not None
 
 
+def leave_totals(record: PostRecord, vote: VoteRecord) -> None:
+    """A vote's weight and its count leave the post's totals (4.1.4). The caller blends the score
+    again and deletes the vote, in the same transaction."""
+    if vote.choice == "real":
+        record.real_weight -= vote.weight
+        record.real_votes -= 1
+    else:
+        record.fake_weight -= vote.weight
+        record.fake_votes -= 1
+
+
 def voting_held(record: PostRecord, today: str) -> bool:
     """Whether a correction holds the post's voting closed on the Malaysian day `today` (4.2.5,
     I5): its transaction closed that day's votes entry, so a vote the same day would open a
@@ -198,6 +209,31 @@ class Posts(UseCase):
             tx.put_report(report)
 
         self.store.transaction(txn)
+
+    def problem_reports(self, option: str | None = None, since: str | None = None) -> list[dict]:
+        """The stored reports of a problem for the person on call (4.2.5, UC-14), newest first,
+        each with its post, option, note, count and the Malaysian day it was first sent; only
+        those with `option`, and only those sent on or after the day `since`, when given. It reads
+        the whole collection, which a report leaves after 30 days, and writes nothing."""
+        found = []
+        for report in self.store.all_reports():
+            sent = datetime.fromisoformat(report.created_at.replace("Z", "+00:00"))
+            if option is not None and report.option != option:
+                continue
+            if since is not None and day_of(sent) < since:
+                continue
+            found.append((sent, report))
+        found.sort(key=lambda pair: (pair[0], pair[1].post_id), reverse=True)
+        return [
+            {
+                "day": day_of(sent),
+                "post_id": report.post_id,
+                "option": report.option,
+                "note": report.note,
+                "count": report.count,
+            }
+            for sent, report in found
+        ]
 
     def explorer(self, tx_hash: str | None) -> str | None:
         return self.settings.chain_explorer + tx_hash if tx_hash else None

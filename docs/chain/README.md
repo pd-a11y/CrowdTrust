@@ -41,9 +41,11 @@ Gas, measured on an in-process chain (eth-tester, py-evm) with the committed byt
 4. Verify the source on the explorer (Sepolia Etherscan, *Verify and publish*: a single Solidity file, compiler 0.8.26, optimization on with 200 runs, EVM version paris, the recorder's address as the constructor argument), so that readers see the code behind the events.
 5. Record the address below.
 
-| Environment | Contract | Recorder | Deployed |
-|---|---|---|---|
-| Sepolia (production) | not deployed yet | | |
+One row per contract, oldest first. The recorder is immutable (table 4.14, R16), so a new signing key or a database restore means a new contract; the first contract holds the roots from the first day, and each later one from the day in its row on. The old contract's events stay valid for the days before that.
+
+| Environment | Contract | Recorder | Deployed | First day whose root it holds | Why it replaced the one before |
+|---|---|---|---|---|---|
+| Sepolia (production) | not deployed yet | | | the first day | (the first contract) |
 
 ## Checking the record
 
@@ -54,3 +56,31 @@ python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --
 ```
 
 The four steps of figure 4.14: (1) the post's history from the API, with its chain of `prev_hash`; (2) the post's `ScoreRecorded` events, read from the chain by `postKey`, field by field, with the seconds between each entry's time and its block's, and how long a pending entry has waited (more than two hours is listed as late, which fails no step); (3) each closed entry's hash recomputed from the history and the event's vote counts, which must equal both the history's `entry_hash` and the event's `entryHash`; (4) the Merkle log rebuilt day by day from `GET /audit/{day}`, back to the first anchor, each day's root and count equal to its `DayRecorded` event; every day has an anchor, so a day missing on the way fails the step. Step 2 shows the entry was recorded at that time and not changed since; step 3 that what the panel shows is what was hashed; step 4 that no closed entry was removed. The exit status is 0 when every step passes. The same steps run in `backend/tests/test_ethereum.py` against the contract on an in-process chain.
+
+## After a database restore
+
+A restored database is older than the chain (4.2.5): its history sequence numbers and its count of leaves go back to the backup's moment. The restore is done in maintenance mode, and the contract is replaced before the routes open again, so that nothing recorded after the restore lands beside what the old contract recorded after the backup.
+
+What the service does, unchanged by the restore: the Merkle log is not restarted. The daily job goes on from the last anchor the restored database holds, so the new contract's first `DayRecorded` continues that anchor's count. The new contract's first day is the day after the last one whose root the old contract holds as the database has it: usually the day after the backup's last anchor, and earlier when the backup held anchors whose roots had not been sent yet (those roots go to the new contract). A transaction that was in flight in the backup is settled from its receipt, which is found by its hash on whichever contract it went to, so its entries carry the old contract's transaction. Every entry pending in the backup, every entry written after the restore and every day from the first new day on go to the new contract. `backend/tests/test_restore.py` runs the whole sequence on an in-process chain with two contracts.
+
+What a reader of the chain then sees:
+
+- two contracts, each holding the days of its row in the table above;
+- an overlap: from the new contract's first day on, the old contract also holds the entries and roots it recorded between the backup and the restore. Entries that were pending in the backup were recorded on both; the roots of those days differ, since the restored database lacks the lost entries;
+- the lost entries: `ScoreRecorded` events on the old contract that no history entry has any more. Their scores and vote totals are in the events; who voted is not, and cannot be recovered.
+
+After the restore the administrator lists them (before the jobs run again or after: the answers are the same), with the RPC node the service uses in the environment (it reads only and needs no key):
+
+```bash
+CHAIN_RPC_URL=https://... python tools/lost_entries.py --env config/prod.env --contract 0x<old> --since <the backup's day>
+```
+
+It prints each lost entry (day, time, the post's pseudonym, the Trust Index, the machine score, the Real and Fake counts, the cause and the transaction), the days whose roots the new contract will hold instead, and the new contract's first day, which goes into its row above.
+
+The check then names both contracts, in order, the later one with its first day:
+
+```bash
+python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract 0x<old> --contract 0x<new>@<first day> https://x.com/<user>/status/<id> --day <day>
+```
+
+Steps 2 and 3 find each entry's event on whichever contract holds it; step 4 takes each day's root from the contract whose row covers it. The old contract's entries that are no longer in the history and its superseded roots are printed after the steps, as `restore:` lines, and fail nothing. With only one of the two contracts the check fails, on the entries and the days the other holds.

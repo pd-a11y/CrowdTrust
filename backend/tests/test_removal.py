@@ -303,6 +303,9 @@ class Reader:
     def score_events(self, post_key):
         return [e for e in self.chain.events if e.get("postKey") == post_key]
 
+    def all_score_events(self):
+        return [e for e in self.chain.events if e["event"] == "ScoreRecorded"]
+
     def day_events(self):
         return [e for e in self.chain.events if e["event"] == "DayRecorded"]
 

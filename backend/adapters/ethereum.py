@@ -181,6 +181,14 @@ class EthereumChain:
         )
         return [self._event(log) for log in logs]
 
+    def all_score_events(self, from_block: int = 0) -> list[dict]:
+        """Every ScoreRecorded event of the contract, of every post, in block order: after a
+        restore, what the old contract holds is compared with the restored database
+        (tools/lost_entries.py, 4.2.5)."""
+        event = self.contract.events.ScoreRecorded()
+        logs = self._guard(lambda: event.get_logs(from_block=from_block))
+        return [self._event(log) for log in logs]
+
     def day_events(self, from_block: int = 0) -> list[dict]:
         """Every DayRecorded event, in block order."""
         event = self.contract.events.DayRecorded()

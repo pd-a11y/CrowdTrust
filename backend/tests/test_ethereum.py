@@ -79,6 +79,9 @@ def test_a_batch_and_a_day_are_recorded_as_given_and_read_back(chain):
     assert (events[0]["fakeVotes"], events[0]["cause"], events[0]["at"]) == (1, 2, 1792324800)
     assert events[0]["entryHash"] == "cd" * 32
     assert len(chain.reader.score_events("ef" * 32)) == 1
+    every = chain.reader.all_score_events()
+    assert [e["entryHash"] for e in every] == ["cd" * 32, "01" * 32]
+    assert all(e["tx_hash"] == signed.tx_hash for e in every)
     [recorded] = chain.reader.day_events()
     assert (recorded["day"], recorded["entryCount"], recorded["merkleRoot"]) == (
         20261107,

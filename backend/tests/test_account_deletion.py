@@ -22,6 +22,7 @@ from .conftest import (
     schema_errors,
     settled,
 )
+from .invariants import documents
 from .test_robustness import FOUND_FALSE, FakeFactChecks
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
@@ -216,6 +217,9 @@ def test_the_old_token_is_refused_and_the_record_is_not_made_again():
     tombstone = store.get_user("alice")
     assert isinstance(tombstone, Tombstone)
     assert tombstone == Tombstone("alice", "2026-10-12T04:00:00Z", "2026-10-13T04:00:00.000000Z")
+    # As stored, the tombstone keeps nothing of the record it replaced: no email_verified either.
+    # Only the field names are compared: Firestore keeps `expires_at` as a timestamp for the TTL.
+    assert set(documents(store, "users")["alice"]) == {"deleted_at", "expires_at"}
     assert store.get_vote(post_id, "alice") is None
     assert store.get_post(post_id).real_votes == 0
 

@@ -1,22 +1,89 @@
 """Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.9)."""
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 Score100 = Field(ge=0, le=100)
 Band = Literal["fake", "uncertain", "real"]
 Vote = Literal["real", "fake"]
 
+# The contract's named strings: a post ID (service/post_id.py makes only these) and a SHA-256 in
+# hex, as the audit trail writes every hash and pseudonym (4.1.8). The post ID's pattern is also
+# the one of the path parameter post_id (api/routes.py).
+POST_ID_PATTERN = r"^(x:[0-9]+|text:[0-9a-f]{64})$"
+PostId = Annotated[str, Field(pattern=POST_ID_PATTERN)]
+Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+def formatted(name: str):
+    """A string the contract gives a format. The format is declared in the generated document
+    and not checked by the model: the service writes these values in their format (backend/
+    times.py, the links it is given), as the contract tests show; and a request's link is never
+    refused for its form, since a link that is no X post is answered post_unreadable (B.13)."""
+    return Annotated[str, Field(json_schema_extra={"format": name})]
+
+
+DateTime = formatted("date-time")
+Date = formatted("date")
+Uri = formatted("uri")
+Email = formatted("email")
+
+# A field the service leaves out when it has nothing to say, and never sends as null, is
+# declared `X | Absent = None`: the default lets it be left out, and SkipJsonSchema keeps null
+# out of the generated schema, since the contract has the field optional and not null.
+Absent = SkipJsonSchema[None]
+
+
+def answer_schema(**statements):
+    """The generated schema of an answer: without `additionalProperties`, which the contract
+    writes on the request bodies only, since an answer may gain a field within a major version and
+    a client ignores a field it does not know (4.1.3); with `statements`, what the contract says
+    of the whole object. Only the schema changes: the model still refuses a field it does not
+    have."""
+
+    def update(schema: dict) -> None:
+        schema.pop("additionalProperties", None)
+        schema.update(statements)
+
+    return update
+
+
+def without_default(schema: dict) -> None:
+    """Leaves a field's default out of its generated schema, where the contract writes none."""
+    schema.pop("default", None)
+
 
 class Model(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    """An answer's model; the request bodies are `RequestBody`. Every model refuses a field it
+    does not have."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra=answer_schema())
 
 
-class CheckRequest(Model):
-    url: str | None = None
-    text: str | None = Field(default=None, min_length=1, max_length=5000)
-    page_text: str | None = Field(default=None, min_length=1, max_length=5000)
+class RequestBody(Model):
+    """A request body. Its generated schema keeps `additionalProperties: false`, as the contract
+    writes it: a request with a field the contract does not give is refused (400)."""
+
+    model_config = ConfigDict(json_schema_extra=None)
+
+
+class CheckRequest(RequestBody):
+    # What the contract says of the whole request; `one_input` below enforces both.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "oneOf": [{"required": ["url"]}, {"required": ["text"]}],
+            "dependentRequired": {"page_text": ["url"]},
+        }
+    )
+
+    # A field left out is None, since the model never checks a default; a null sent is no string,
+    # so it is refused like any request outside the contract (400). The generator writes no null
+    # default, so the generated schema is the contract's.
+    url: Uri = None
+    text: Annotated[str, Field(min_length=1, max_length=5000)] = None
+    page_text: Annotated[str, Field(min_length=1, max_length=5000)] = None
     override_gate: bool = False
 
     @model_validator(mode="after")
@@ -28,17 +95,18 @@ class CheckRequest(Model):
         return self
 
 
-class VoteRequest(Model):
+class VoteRequest(RequestBody):
     vote: Vote
 
 
-class FeedbackRequest(Model):
+class FeedbackRequest(RequestBody):
     helpful: StrictBool
 
 
-class ReportRequest(Model):
+class ReportRequest(RequestBody):
     option: Literal["different_claim", "broken_link", "other"]
-    note: str = Field(default="", max_length=500)
+    # A note left out is read as empty; the contract writes no default.
+    note: str = Field(default="", max_length=500, json_schema_extra=without_default)
 
 
 class Error(Model):
@@ -62,13 +130,13 @@ class Error(Model):
 
 
 class Post(Model):
-    post_id: str
+    post_id: PostId
     source: Literal["x", "text"]
     read_via: Literal["oembed", "page_text", "pasted"]
-    url: str | None
+    url: Uri | None
     author_handle: str | None
-    posted_at: str | None
-    first_checked_at: str
+    posted_at: DateTime | None
+    first_checked_at: DateTime
     text: str
 
 
@@ -84,7 +152,7 @@ class Score(Model):
     basis: Literal["fact_check", "blended"]
     blended_index: int = Score100
     blended_band: Band
-    updated_at: str
+    updated_at: DateTime
     model_version: str
     params_version: str
 
@@ -123,12 +191,12 @@ class FactCheck(Model):
     rating_text: str | None
     mapped_score: Literal[10, 25, 50, 75, 90] | None
     publisher: str | None
-    review_url: str | None
-    review_date: str | None
-    next_recheck_at: str | None
-    recheck_until: str | None
+    review_url: Uri | None
+    review_date: Date | None
+    next_recheck_at: DateTime | None
+    recheck_until: Date | None
     searched: bool
-    last_searched_at: str | None
+    last_searched_at: DateTime | None
 
 
 class Crowd(Model):
@@ -152,7 +220,7 @@ class Crowd(Model):
         ]
         | None
     )
-    voting_reopens_on: str | None
+    voting_reopens_on: Date | None
 
 
 class Result(Model):
@@ -167,64 +235,81 @@ class Result(Model):
 
 class Progress(Model):
     stage: Literal["reading", "checking_claim", "finding_fact_checks", "scoring"]
-    typical_seconds: float | None
+    # Optional in the contract; the service sends it on every running check, a number or null.
+    typical_seconds: float | None = None
 
 
 class Check(Model):
+    # What the contract says of the whole object: each status comes with its field. The service
+    # sends a running check with its progress, a done one with its result, a failed one with its
+    # error (service/check.py).
+    model_config = ConfigDict(
+        json_schema_extra=answer_schema(
+            allOf=[
+                {"if": {"properties": {"status": {"const": status}}}, "then": {"required": [field]}}
+                for status, field in (
+                    ("running", "progress"),
+                    ("done", "result"),
+                    ("failed", "error"),
+                )
+            ]
+        )
+    )
+
     check_id: str
-    post_id: str
+    post_id: PostId
     status: Literal["running", "done", "failed"]
-    from_cache: bool | None = None
-    progress: Progress | None = None
-    result: Result | None = None
-    error: Error | None = None
+    from_cache: bool | Absent = None
+    progress: Progress | Absent = None
+    result: Result | Absent = None
+    error: Error | Absent = None
 
 
 class HistoryEntry(Model):
     v: int
     seq: int = Field(ge=1)
-    at: str
-    day: str
+    at: DateTime
+    day: Date
     before: int | None = Field(ge=0, le=100)
     after: int = Score100
     cause: Literal["first_check", "fact_check", "votes", "correction"]
     machine: int = Score100
-    prev_hash: str
-    entry_hash: str | None
+    prev_hash: Hex64
+    entry_hash: Hex64 | None
     chain_status: Literal["pending", "on_chain"]
-    recorded_at: str | None
+    recorded_at: DateTime | None
     tx_hash: str | None
-    explorer_url: str | None
+    explorer_url: Uri | None
 
 
 class History(Model):
-    post_id: str
-    post_key: str
+    post_id: PostId
+    post_key: Hex64
     entries: list[HistoryEntry]
 
 
 class AuditLeaf(Model):
     # None exactly when `erased`: a removed post's leaf keeps only its place (4.1.8, C.3).
-    post_key: str | None
+    post_key: Hex64 | None
     seq: int = Field(ge=1)
-    entry_hash: str
+    entry_hash: Hex64
     erased: bool
 
 
 class AuditDay(Model):
-    day: str
+    day: Date
     leaves_before: int = Field(ge=0)
     entry_count: int = Field(ge=0)
     leaves: list[AuditLeaf]
-    merkle_root: str
+    merkle_root: Hex64
     chain_status: Literal["pending", "on_chain"]
-    recorded_at: str | None
+    recorded_at: DateTime | None
     tx_hash: str | None
-    explorer_url: str | None
+    explorer_url: Uri | None
 
 
 class VoteResult(Model):
-    post_id: str
+    post_id: PostId
     vote: Vote
     score: Score
     reasons: Reasons
@@ -233,24 +318,24 @@ class VoteResult(Model):
 
 class User(Model):
     uid: str
-    email: str
+    email: Email
     email_verified: bool
     display_name: str | None
-    photo_url: str | None
+    photo_url: Uri | None
     reputation: float = Field(ge=0, le=1)
     is_new_account: bool
-    created_at: str | None
+    created_at: DateTime | None
     privacy_notice_version: str | None
 
 
-class ConsentRequest(Model):
+class ConsentRequest(RequestBody):
     version: str = Field(min_length=1, max_length=32)
 
 
 class VoteRecord(Model):
-    post_id: str
+    post_id: PostId
     vote: Vote
-    cast_at: str
+    cast_at: DateTime
     author_handle: str | None
     text: str
     trust_index: int = Score100
@@ -262,7 +347,7 @@ class VoteList(Model):
 
 
 class NeedsVotesItem(Model):
-    post_id: str
+    post_id: PostId
     author_handle: str | None
     text: str
     trust_index: int = Score100
@@ -278,15 +363,16 @@ class RunSummary(Model):
     only for the jobs it applies to."""
 
     job: Literal["recheck", "chain_batch", "chain_daily"]
-    started_at: str
-    finished_at: str
+    started_at: DateTime
+    finished_at: DateTime
     processed: int = Field(ge=0)
     failed: int = Field(ge=0)
-    tx_hashes: list[str] | None = None
+    tx_hashes: list[str] | Absent = None
     merkle_root: str | None = None
-    pending: int | None = Field(default=None, ge=0)
-    oldest_pending_seconds: int | None = Field(default=None, ge=0)
-    due_left: int | None = Field(default=None, ge=0)
+    # The bound sits on the number itself, so that the generated schema keeps it.
+    pending: Annotated[int, Field(ge=0)] | Absent = None
+    oldest_pending_seconds: Annotated[int, Field(ge=0)] | Absent = None
+    due_left: Annotated[int, Field(ge=0)] | Absent = None
     balance_wei: str | None = Field(default=None, pattern=r"^[0-9]+$")
     balance_days_left: float | None = None
 
@@ -301,7 +387,7 @@ class Explanation(Model):
     status: Literal["ready", "unavailable"]
     words: list[ExplanationWord] = Field(max_length=10)
     model_version: str
-    text_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    text_sha256: Hex64
 
 
 class Health(Model):

@@ -2,19 +2,43 @@
 account's record with the notice's version and the server's time; GET /me returns the version;
 a vote needs the record."""
 
+import copy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
+from backend.adapters.memory_store import MemoryStore
 from backend.main import create_app
 from backend.pipeline.pipeline import Pipeline
 from backend.settings import Settings
 
-from .conftest import FakeScheduler, FakeVerifier, ReadingStub, auth, make_store, schema_errors
+from .conftest import (
+    USERS,
+    FakeScheduler,
+    FakeVerifier,
+    ReadingStub,
+    auth,
+    make_store,
+    schema_errors,
+)
+from .invariants import documents
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 START = datetime(2026, 10, 12, 12, 0, tzinfo=UTC)
+# The fields of users/{uid} as table 4.3 lists them.
+TABLE_4_3_USER_FIELDS = {
+    "email",
+    "email_verified",
+    "display_name",
+    "photo_url",
+    "r",
+    "s",
+    "created_at",
+    "privacy_notice_version",
+    "consented_at",
+    "disabled_at",
+}
 
 
 class Clock:
@@ -177,3 +201,75 @@ def test_an_account_that_agreed_to_an_older_notice_still_votes():
     voted = client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
     assert voted.status_code == 200
     assert client.get("/me", headers=auth("tok-alice")).json()["privacy_notice_version"] == "1"
+
+
+# ------------------------------------------------------------------ email_verified (table 4.3)
+
+
+def token_says(monkeypatch, token, verified):
+    """From now on the ID token `token` carries email_verified = `verified`, as a token issued
+    after the account verified its email (or, for the reverse, one the provider re-issued)."""
+    monkeypatch.setitem(USERS, token, replace(USERS[token], email_verified=verified))
+
+
+def stored_user(client, uid):
+    """users/{uid} as it is stored, without the record around it, copied so that a later write
+    cannot change it."""
+    return copy.deepcopy(documents(store_of(client), "users")[uid])
+
+
+def test_the_stored_document_holds_table_4_3s_fields_and_the_uid():
+    client, _ = make()
+    consent(client)
+    consent(client, token="tok-unverified")
+    for uid in ("alice", "carol"):
+        assert set(stored_user(client, uid)) == TABLE_4_3_USER_FIELDS | {"uid"}
+
+
+def test_a_record_stored_without_the_field_reads_as_not_verified():
+    """A users document with no email_verified, one stored before the field was kept, reads as
+    False: not known to be verified. GET /me still answers the token's value."""
+    client, _ = make()
+    consent(client)
+    store = store_of(client)
+    without = stored_user(client, "alice")
+    assert without.pop("email_verified") is True
+    if isinstance(store, MemoryStore):
+        store.users["alice"] = without
+    else:
+        store._col("users").document("alice").set(without)
+    assert "email_verified" not in stored_user(client, "alice")
+    assert store.get_user("alice").email_verified is False
+    assert client.get("/me", headers=auth("tok-alice")).json()["email_verified"] is True
+
+
+def test_the_agreement_stores_the_tokens_email_verified_and_a_new_one_updates_it(monkeypatch):
+    client, _ = make()
+    consent(client, token="tok-unverified")
+    consent(client)
+    assert stored_user(client, "carol")["email_verified"] is False
+    assert stored_user(client, "alice")["email_verified"] is True
+    # A new notice: each account agrees again, with a token whose value has changed since.
+    service = client.app.state.service
+    service.accounts.settings = replace(service.accounts.settings, privacy_notice_version="2")
+    token_says(monkeypatch, "tok-unverified", True)
+    token_says(monkeypatch, "tok-alice", False)
+    assert consent(client, "2", "tok-unverified").status_code == 204
+    assert consent(client, "2").status_code == 204
+    assert stored_user(client, "carol")["email_verified"] is True
+    assert stored_user(client, "alice")["email_verified"] is False
+
+
+def test_me_answers_the_tokens_email_verified_not_the_records_and_writes_nothing(monkeypatch):
+    client, _ = make()
+    consent(client, token="tok-unverified")
+    consent(client)
+    # Each token now says the opposite of what its account's record keeps.
+    token_says(monkeypatch, "tok-unverified", True)
+    token_says(monkeypatch, "tok-alice", False)
+    before = {uid: stored_user(client, uid) for uid in ("alice", "carol")}
+    carol = client.get("/me", headers=auth("tok-unverified")).json()
+    alice = client.get("/me", headers=auth("tok-alice")).json()
+    assert (carol["email_verified"], alice["email_verified"]) == (True, False)
+    assert {uid: stored_user(client, uid) for uid in ("alice", "carol")} == before
+    assert (before["carol"]["email_verified"], before["alice"]["email_verified"]) == (False, True)

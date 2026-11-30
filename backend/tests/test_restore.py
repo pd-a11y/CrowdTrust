@@ -496,21 +496,27 @@ def test_lost_entries_refuses_an_environment_that_is_not_productions(tmp_path, m
     env = tmp_path / "prod.env"
     env.write_text("CROWDTRUST_STORE=memory\n", encoding="utf-8")
     with pytest.raises(SystemExit) as stopped:
-        lost_entries.main(["--env", str(env), "--contract", OLD, "--since", DAY_1])
+        lost_entries.main(
+            ["--env", str(env), "--contract", OLD, "--from-block", "0", "--since", DAY_1]
+        )
     assert stopped.value.code == admin.NOT_PRODUCTION
 
     monkeypatch.delenv("CHAIN_RPC_URL", raising=False)
     service = make().app.state.service
     capsys.readouterr()
     with pytest.raises(SystemExit) as stopped:
-        lost_entries.main(["--contract", OLD, "--since", DAY_1], service=service)
+        lost_entries.main(
+            ["--contract", OLD, "--from-block", "0", "--since", DAY_1], service=service
+        )
     assert stopped.value.code == admin.NOT_PRODUCTION
     assert "CHAIN_RPC_URL" in capsys.readouterr().err
 
     # A node is named, and --contract is not an address.
     monkeypatch.setenv("CHAIN_RPC_URL", "http://127.0.0.1:9")
     with pytest.raises(SystemExit) as stopped:
-        lost_entries.main(["--contract", "0xOld", "--since", DAY_1], service=service)
+        lost_entries.main(
+            ["--contract", "0xOld", "--from-block", "0", "--since", DAY_1], service=service
+        )
     assert stopped.value.code == admin.NOT_PRODUCTION
     assert "'0xOld' is not a contract's address" in capsys.readouterr().err
 

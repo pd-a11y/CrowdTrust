@@ -173,3 +173,150 @@ def test_every_call_to_the_node_is_an_external_call_of_the_request_line(chain):
     (item,) = record.calls()
     assert item["dependency"] == "chain" and item["n"] == 6
     assert item["errors"] == {"error": 1}
+
+
+# ---- the reads of the event logs, a span of blocks a query
+
+
+class CappedNode:
+    """A stand-in for a hosted node that caps one eth_getLogs query: a query over more than `cap`
+    blocks, or one that names no last block, is refused with the error web3 raises for a JSON-RPC
+    error. Every query's parameters are kept, in order, for the test to read."""
+
+    def __init__(self, w3, cap: int):
+        self.uncapped = w3.eth.get_logs
+        self.cap = cap
+        self.queries: list[dict] = []
+        w3.eth.get_logs = self.get_logs
+
+    def get_logs(self, params):
+        from web3.exceptions import Web3RPCError
+
+        self.queries.append(dict(params))
+        first, last = params.get("fromBlock"), params.get("toBlock")
+        if not isinstance(first, int) or not isinstance(last, int) or last - first + 1 > self.cap:
+            error = {"code": -32602, "message": f"block range is limited to {self.cap} blocks"}
+            raise Web3RPCError(
+                repr(error), rpc_response={"jsonrpc": "2.0", "id": 1, "error": error}
+            )
+        return self.uncapped(params)
+
+    def spans(self) -> list[tuple[int, int]]:
+        return [(query.get("fromBlock"), query.get("toBlock")) for query in self.queries]
+
+
+CAP = 2
+ROUNDS = 3
+
+
+def record_in_many_blocks(chain) -> None:
+    """ROUNDS rounds of a batch of RECORDS and a day's root. eth-tester mines one block per
+    transaction: the fixture mines blocks 1 to 3 (two fundings, then the deployment), these six
+    transactions blocks 4 to 9, so the head is 9 and a span of CAP blocks from block 0 is five
+    queries."""
+    for number in range(ROUNDS):
+        chain.broadcast(chain.sign_batch(RECORDS, chain.nonce()).raw)
+        day = chain.sign_day(20261107 + number, 2 * (number + 1), EMPTY_ROOT.hex(), chain.nonce())
+        chain.broadcast(day.raw)
+    assert chain.head() == 9
+
+
+def reader_of(chain, **options):
+    """A keyless client of the fixture's contract, with a first block and a span of its own."""
+    from backend.adapters.ethereum import EthereumChain, load_artifact
+
+    return EthereumChain(
+        "",
+        chain.chain_id,
+        chain.contract.address,
+        None,
+        w3=chain.w3,
+        abi=load_artifact()["abi"],
+        **options,
+    )
+
+
+def in_one_query(chain, event_name: str, argument_filters=None) -> list[dict]:
+    """What a node with no cap returns for one query from block 0 to the latest block."""
+    from backend.adapters.ethereum import EthereumChain
+
+    event = getattr(chain.contract.events, event_name)()
+    logs = event.get_logs(argument_filters=argument_filters, from_block=0, to_block="latest")
+    return [EthereumChain._event(log) for log in logs]
+
+
+def test_the_three_reads_page_and_return_what_one_query_returns(chain):
+    record_in_many_blocks(chain)
+    post_key = "ab" * 32
+    one_post = in_one_query(chain, "ScoreRecorded", {"postKey": bytes.fromhex(post_key)})
+    every_score = in_one_query(chain, "ScoreRecorded")
+    every_day = in_one_query(chain, "DayRecorded")
+    assert (len(one_post), len(every_score), len(every_day)) == (ROUNDS, 2 * ROUNDS, ROUNDS)
+
+    node = CappedNode(chain.w3, CAP)
+    reader = reader_of(chain, log_span=CAP)
+    assert reader.score_events(post_key) == one_post
+    assert reader.all_score_events() == every_score
+    assert reader.day_events() == every_day
+    pages = [(0, 1), (2, 3), (4, 5), (6, 7), (8, 9)]
+    assert node.spans() == pages * 3
+
+
+def test_the_queries_follow_each_other_from_the_first_block_to_the_head(chain):
+    record_in_many_blocks(chain)
+    node = CappedNode(chain.w3, CAP)
+    reader_of(chain, first_block=3, log_span=CAP).day_events()
+    spans = node.spans()
+    assert spans[0][0] == 3
+    for (_, last), (first, _) in zip(spans, spans[1:], strict=False):
+        assert first == last + 1
+    assert spans[-1][1] == chain.head()
+    assert all(isinstance(last, int) and last - first + 1 <= CAP for first, last in spans)
+
+
+def test_a_span_wider_than_the_node_takes_is_a_chain_error_with_no_event(chain):
+    record_in_many_blocks(chain)
+    CappedNode(chain.w3, CAP)
+    reader = reader_of(chain, log_span=CAP + 1)
+    for read in (
+        lambda: reader.score_events("ab" * 32),
+        reader.all_score_events,
+        reader.day_events,
+    ):
+        with pytest.raises(ChainError, match="Web3RPCError"):
+            read()
+
+
+def test_events_before_the_first_block_are_not_read_and_one_beyond_the_head_reads_nothing(chain):
+    record_in_many_blocks(chain)
+    every_day = in_one_query(chain, "DayRecorded")
+    node = CappedNode(chain.w3, CAP)
+    later = reader_of(chain, first_block=every_day[1]["block"], log_span=CAP).day_events()
+    assert later == every_day[1:]
+    node.queries.clear()
+    beyond = reader_of(chain, first_block=chain.head() + 1, log_span=CAP)
+    assert (beyond.all_score_events(), beyond.day_events()) == ([], [])
+    assert node.queries == []
+
+
+def test_the_head_is_read_once_per_read(chain):
+    record_in_many_blocks(chain)
+    CappedNode(chain.w3, CAP)
+    reader = reader_of(chain, log_span=CAP)
+    heads = []
+    asked = reader.head
+    reader.head = lambda: heads.append(1) or asked()
+    reader.score_events("ab" * 32)
+    reader.all_score_events()
+    reader.day_events()
+    assert len(heads) == 3
+
+
+def test_every_page_of_a_posts_read_narrows_by_its_pseudonym(chain):
+    record_in_many_blocks(chain)
+    node = CappedNode(chain.w3, CAP)
+    events = reader_of(chain, log_span=CAP).score_events("ef" * 32)
+    assert [event["postKey"] for event in events] == ["ef" * 32] * ROUNDS
+    assert len(node.queries) == 5
+    for query in node.queries:
+        assert str(query["topics"][1]).lower().removeprefix("0x") == "ef" * 32

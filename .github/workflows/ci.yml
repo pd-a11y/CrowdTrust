@@ -76,6 +76,19 @@ jobs:
         run: python .github/scripts/check_repo.py --all
       - name: The deployment's configuration holds only known keys and no secret
         run: python infra/config.py check
+      - name: The freeze of the user test holds (system design 4.1.9), on a pull request
+        # A push to main was a pull request first, and checked then.
+        if: github.event_name == 'pull_request'
+        run: |
+          # The base's versions come from the tip of the base, the merge commit's first parent.
+          # Once its config/prod.env is read, a manifest that cannot be read is one it lacks.
+          git show HEAD^1:config/prod.env > "$RUNNER_TEMP/base.env"
+          if ! git show HEAD^1:ml/MODEL_MANIFEST.json > "$RUNNER_TEMP/base-manifest.json" 2>/dev/null; then
+            rm -f "$RUNNER_TEMP/base-manifest.json"
+          fi
+          python .github/scripts/freeze_guard.py --base-env "$RUNNER_TEMP/base.env" \
+            --head-env config/prod.env --base-manifest "$RUNNER_TEMP/base-manifest.json" \
+            --head-manifest ml/MODEL_MANIFEST.json
 
   dependencies:
     name: dependencies

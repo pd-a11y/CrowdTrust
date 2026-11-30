@@ -16,5 +16,14 @@
 
 source "$(dirname "$0")/lib.sh"
 
+# The Python lib.sh found must have the Admin SDK: the first one on PATH can be another
+# interpreter (Anaconda's, say), where accounts.py would end in an ImportError.
+if ! "$PYTHON" -c "import firebase_admin" >/dev/null 2>&1; then
+  echo "$PYTHON ($(command -v "$PYTHON")) cannot import firebase_admin. Install the backend's packages" >&2
+  echo "into it (\"$PYTHON\" -m pip install -r backend/requirements.txt), or put the Python that has" >&2
+  echo "them first on PATH. Nothing was changed." >&2
+  exit 1
+fi
+
 say "Firebase Authentication in $GCP_PROJECT_ID: the accounts of the tests (4.3.5)"
 "$PYTHON" "$INFRA_DIR/accounts.py" "$@"

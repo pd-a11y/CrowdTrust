@@ -331,8 +331,38 @@ def test_the_uptime_check_gets_health_on_the_public_service_every_five_minutes()
         "--period=5",
         "--timeout=10",
         "--status-classes=2xx",
-        "--validate-ssl",
+        "--validate-ssl=true",
     ]
+
+
+FAKE_GCLOUD = ROOT / "tests" / "deploy" / "fake_gcloud.py"
+
+
+def create_uptime_check(tmp_path, args: list[str]) -> subprocess.CompletedProcess:
+    """`monitoring uptime create` with these flags and --quiet, as the script gives them, against
+    the stand-in for gcloud on an empty project."""
+    state, calls = tmp_path / "state.json", tmp_path / "calls.log"
+    state.write_text(json.dumps(EMPTY), encoding="utf-8")
+    command = ["monitoring", "uptime", "create", "CrowdTrust: GET /health", *args, "--quiet"]
+    return subprocess.run(
+        [sys.executable, str(FAKE_GCLOUD), str(state), str(calls), *command],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_every_flag_of_the_uptime_check_carries_its_value(tmp_path):
+    """gcloud stops at a flag that takes a value and is given none, as --validate-ssl is in the
+    help text: --validate-ssl=VALIDATE_SSL. The stand-in refuses such a flag as gcloud does, so a
+    bare one fails here and in the script's runs below, as it would on the real project."""
+    made = create_uptime_check(tmp_path, monitoring.uptime_args(SANDBOX_ENV))
+    assert made.returncode == 0, made.stderr
+    bare = [arg.split("=", 1)[0] for arg in monitoring.uptime_args(SANDBOX_ENV)]
+    for flag in bare:
+        refused = create_uptime_check(tmp_path, [flag])
+        assert refused.returncode == 2, flag
+        assert f"argument {flag}: expected one argument" in refused.stderr
 
 
 # ------------------------------------------------------------------ the settings of prod.env
@@ -1300,6 +1330,84 @@ def test_a_policy_notifies_the_channels_of_every_kind(sandbox):
     assert policy["notificationChannels"] == [made["name"] for made in both]
 
 
+# ------------------------------------------------------------------ the SDK's beta component
+
+LOOK_FOR_BETA = [
+    "components",
+    "list",
+    "--only-local-state",
+    "--filter=id=beta",
+    "--format=value(id)",
+]
+# Each command of the script that reaches the notification channels.
+REACHING_CHANNELS = [
+    ["channels", FIRST],
+    ["apply"],
+    ["uptime"],
+    ["budget", ACCOUNT, "25", "USD"],
+]
+
+
+def beta_calls(step: dict) -> list[list[str]]:
+    return [call for call in step["calls"] if call[0] == "beta"]
+
+
+@needs_bash
+@pytest.mark.parametrize("args", REACHING_CHANNELS)
+def test_each_command_that_reaches_the_channels_looks_for_the_beta_component_first(sandbox, args):
+    sandbox.load(held(everything=False))
+    step = sandbox.run(*args)
+    assert step["process"].returncode == 0, step["process"].stderr
+    assert LOOK_FOR_BETA in step["calls"]
+    first_beta = step["calls"].index(beta_calls(step)[0])
+    assert step["calls"].index(LOOK_FOR_BETA) < first_beta
+
+
+@needs_bash
+@pytest.mark.parametrize("args", REACHING_CHANNELS)
+def test_without_the_beta_component_the_script_stops_with_the_command_to_install_it(sandbox, args):
+    """gcloud would otherwise ask whether to install it, in the middle of a command substitution
+    that reads what it prints."""
+    before = held(everything=False)
+    sandbox.load(before)
+    step = sandbox.run(*args, FAKE_GCLOUD_SILENT="components list")
+    assert step["process"].returncode == 1
+    assert "gcloud components install beta" in step["process"].stderr
+    assert beta_calls(step) == [] and changes(step) == []
+    assert step["project"] == before
+
+
+@needs_bash
+def test_an_sdk_without_a_component_manager_goes_on(sandbox):
+    """An SDK installed by a package manager cannot list its components: the look fails, and the
+    script does what it was asked."""
+    sandbox.load(EMPTY)
+    step = sandbox.run("channels", FIRST, FAKE_GCLOUD_FAILS="components list")
+    assert step["process"].returncode == 0, step["process"].stderr
+    assert [c["address"] for c in step["project"]["channels"]] == [FIRST]
+
+
+@needs_bash
+def test_channels_without_an_address_says_how_it_is_called_before_it_looks_for_anything(sandbox):
+    sandbox.load(EMPTY)
+    step = sandbox.run("channels", FAKE_GCLOUD_SILENT="components list")
+    assert step["process"].returncode == 2
+    assert "usage:" in step["process"].stderr
+    assert LOOK_FOR_BETA not in step["calls"]
+
+
+@needs_bash
+def test_a_budget_that_exists_is_reported_without_the_beta_component(sandbox):
+    """The channels are read only to make a budget: one that exists needs neither them nor the
+    component."""
+    sandbox.load(held(everything=False))
+    assert sandbox.run("budget", ACCOUNT, "25", "USD")["process"].returncode == 0
+    step = sandbox.run("budget", ACCOUNT, "25", "USD", FAKE_GCLOUD_SILENT="components list")
+    assert step["process"].returncode == 0, step["process"].stderr
+    assert "exists" in step["process"].stdout
+    assert LOOK_FOR_BETA not in step["calls"]
+
+
 # ------------------------------------------------------------------ the documents
 
 
@@ -1329,6 +1437,9 @@ def test_the_documents_say_what_the_alerts_approximate_and_what_the_script_needs
     assert "Cannot find metric(s) that match type" in step and "Wait ten minutes" in step
     assert "a budget takes no other kind of channel" in step
     assert "bash 4.4 or newer" in step
+    # The SDK's beta component, which the channels need, before the first command.
+    (needs,) = [line for line in deployment.splitlines() if line.startswith("9. **Monitoring**")]
+    assert "`gcloud components install beta`" in needs
     # What the script reads of a budget is not on the command's reference page: to confirm.
     (budget,) = [line for line in deployment.splitlines() if "The budget's fields" in line]
     assert "`budgetFilter.projects`" in budget and 'prints "exists" confirms them' in budget

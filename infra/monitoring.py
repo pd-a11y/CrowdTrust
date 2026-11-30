@@ -815,7 +815,8 @@ def uptime_policy(check_id: str) -> Policy:
 
 def uptime_args(values: dict[str, str]) -> list[str]:
     """The flags of `gcloud monitoring uptime create`: HTTPS GET of /health on the public
-    service's host, every 5 minutes, 10 seconds to answer, a 2xx expected."""
+    service's host, every 5 minutes, 10 seconds to answer, a 2xx expected, the certificate
+    checked. --validate-ssl takes its value: given bare, gcloud stops at it."""
     host = config.names(values)["SERVICE_URL"].removeprefix("https://")
     project = values.get("GCP_PROJECT_ID", "")
     return [
@@ -827,7 +828,7 @@ def uptime_args(values: dict[str, str]) -> list[str]:
         f"--period={UPTIME_PERIOD_MIN}",
         f"--timeout={UPTIME_TIMEOUT_S}",
         "--status-classes=2xx",
-        "--validate-ssl",
+        "--validate-ssl=true",
     ]
 
 

@@ -68,6 +68,24 @@ usage() {
   exit 2
 }
 
+# Notification channels exist only in the beta command group, and an SDK without its beta component
+# asks whether to install it in the middle of the command substitution that lists them. So every
+# command that reaches the channels looks first, and stops with the command to install it. An SDK
+# installed by a package manager has no component manager: the look itself fails then, and the
+# script goes on.
+beta_or_stop() {
+  local found
+  if found="$(gcloud components list --only-local-state --filter="id=beta" --format="value(id)" \
+      2>/dev/null | tr -d '\r')"; then
+    if [ "$found" != beta ]; then
+      echo "The gcloud SDK here has no beta component, which notification channels need. Install" >&2
+      echo "it, then run the same command again:" >&2
+      echo "  gcloud components install beta" >&2
+      exit 1
+    fi
+  fi
+}
+
 project_channels() { # an optional --filter: the project's notification channels, comma-separated
   gcloud beta monitoring channels list "$@" --format='value(name)' | tr -d '\r' | paste -sd, -
 }
@@ -85,6 +103,7 @@ channels_or_stop() { # the project's channels; stops when there is none
 add_channels() { # email addresses
   local address found
   [ $# -ge 1 ] || usage
+  beta_or_stop
   for address in "$@"; do
     found="$(gcloud beta monitoring channels list \
       --filter="type=\"email\" AND labels.email_address=\"$address\"" --format='value(name)' |
@@ -250,6 +269,7 @@ budget() { # billing account id, amount, currency
   fi
   # A budget takes email channels only, and at most five; the billing account's administrators
   # get its email too. It is made once, so it is not made without a channel.
+  beta_or_stop
   channels="$(project_channels --filter='type="email"' | cut -d, -f1-5)"
   if [ -z "$channels" ]; then
     echo "No email channel yet: run infra/06-monitoring.sh channels <email> first." >&2
@@ -296,6 +316,7 @@ case "${1:-}" in
     ;;
   apply)
     # The channels first: without one, nothing is created.
+    beta_or_stop
     channels="$(channels_or_stop)"
     say "Log-based metrics of table 4.10"
     apply_metrics
@@ -303,6 +324,7 @@ case "${1:-}" in
     apply_policies "$channels"
     ;;
   uptime)
+    beta_or_stop
     say "The uptime check of GET /health and its policy (off until the user test)"
     uptime
     ;;

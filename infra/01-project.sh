@@ -22,8 +22,12 @@ gcloud services enable \
   cloudresourcemanager.googleapis.com serviceusage.googleapis.com \
   logging.googleapis.com monitoring.googleapis.com storage.googleapis.com \
   firebase.googleapis.com firebaserules.googleapis.com firebasehosting.googleapis.com \
-  identitytoolkit.googleapis.com containerscanning.googleapis.com --quiet
+  identitytoolkit.googleapis.com containerscanning.googleapis.com \
+  billingbudgets.googleapis.com --quiet
 # containerscanning: Artifact Analysis scans each image pushed; CD reads the result (4.3, D).
+# billingbudgets: infra/06-monitoring.sh budget makes the monthly budget (table 4.10). A service
+# just enabled can refuse calls for a while, so it is enabled here, long before 06 calls it; 06
+# enables it again, which changes nothing.
 
 say "Artifact Registry: $ARTIFACT_REPOSITORY in $GCP_REGION, keeping the five newest images (4.1.9)"
 if ! gcloud artifacts repositories describe "$ARTIFACT_REPOSITORY" --location "$GCP_REGION" >/dev/null 2>&1; then
@@ -47,9 +51,11 @@ else
   echo "infra/restore.sh (docs/runbook.md, \"Restoring the database\"). Nothing below was run." >&2
   exit 1
 fi
-gcloud firestore databases update --database "$FIRESTORE_DATABASE" --enable-pitr --quiet >/dev/null
+# A database just created refuses a change to its settings for a moment (the first run on a new
+# project stopped here), so the two changes wait until it has settled (lib.sh).
+once_settled gcloud firestore databases update --database "$FIRESTORE_DATABASE" --enable-pitr --quiet >/dev/null
 if [ -z "$(gcloud firestore backups schedules list --database "$FIRESTORE_DATABASE" --format 'value(name)')" ]; then
-  gcloud firestore backups schedules create --database "$FIRESTORE_DATABASE" --recurrence daily --retention 14d --quiet
+  once_settled gcloud firestore backups schedules create --database "$FIRESTORE_DATABASE" --recurrence daily --retention 14d --quiet
 fi
 
 if [ -n "${MODEL_BUCKET:-}" ]; then

@@ -26,9 +26,17 @@ class Keys:
 
     @classmethod
     def from_environment(cls) -> "Keys":
+        """Each value without white space at either end. Secret Manager keeps the bytes it was
+        given, so a value added with a line end (Python's print, PowerShell's pipe) would
+        otherwise reach the service with it: a different HMAC key than the one written down, a
+        signing key or an RPC URL that does not work."""
+
+        def read(name: str) -> str:
+            return os.environ.get(name, "").strip()
+
         return cls(
-            hmac_key=os.environ.get("AUDIT_HMAC_KEY", ""),
-            signing_key=os.environ.get("CHAIN_PRIVATE_KEY", ""),
-            rpc_url=os.environ.get("CHAIN_RPC_URL", ""),
-            fact_check_api_key=os.environ.get("FACTCHECK_API_KEY", ""),
+            hmac_key=read("AUDIT_HMAC_KEY"),
+            signing_key=read("CHAIN_PRIVATE_KEY"),
+            rpc_url=read("CHAIN_RPC_URL"),
+            fact_check_api_key=read("FACTCHECK_API_KEY"),
         )

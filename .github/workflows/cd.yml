@@ -36,9 +36,25 @@ jobs:
           python-version: "3.12"
       - name: Every key known, no secret, a project named
         id: read
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
         run: |
           python infra/config.py check
           if grep -qE '^GCP_PROJECT_ID=.+' config/prod.env; then
+            # Every later job signs in to Google Cloud through the provider; without it each would
+            # fail there with a message that does not say why. The scripts 01 to 03 run before the
+            # provider exists, so the file's check above allows this state; deploying does not.
+            if ! grep -qE '^GCP_WORKLOAD_IDENTITY_PROVIDER=.+' config/prod.env; then
+              echo "::error::GCP_PROJECT_ID is set but GCP_WORKLOAD_IDENTITY_PROVIDER is empty in config/prod.env: run infra/03-github.sh and put the line it prints into config/prod.env"
+              exit 1
+            fi
+            # The website and the extension are built with the web API key, an Actions secret. Their
+            # jobs come after the backend's: without the key the services would be deployed and
+            # the website then not. So the run stops here, before anything is built.
+            if [ -z "$VITE_FIREBASE_API_KEY" ]; then
+              echo "::error::the Actions secret VITE_FIREBASE_API_KEY is empty or missing: add it (docs/setup/deployment.md, step 5)"
+              exit 1
+            fi
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
@@ -108,14 +124,18 @@ jobs:
           npx --yes "$FIREBASE_TOOLS" deploy --only firestore --project "$GCP_PROJECT_ID" --non-interactive
           # Tables 4.3 and 4.4: finished checks, reports, the fact-check cache, the rate-limit counts
           # and the tombstones of deleted accounts are removed by a TTL policy on expires_at.
+          # A policy takes ten minutes or more to become active, and the services do not wait for
+          # it, so each is asked for without waiting (--async); a policy CREATING or ACTIVE is left
+          # as it is, and the next deployment shows its state.
           for group in checks reports factcheck_cache rate_limits users; do
             state=$(gcloud firestore fields ttls list --collection-group "$group" --database "$database" \
               --project "$GCP_PROJECT_ID" --format 'value(ttlConfig.state)' 2>/dev/null || true)
             if [ "$state" != "ACTIVE" ] && [ "$state" != "CREATING" ]; then
               gcloud firestore fields ttls update expires_at --collection-group "$group" --enable-ttl \
-                --database "$database" --project "$GCP_PROJECT_ID" --quiet
+                --database "$database" --project "$GCP_PROJECT_ID" --async --quiet
+              state="asked for, not active yet (was ${state:-none})"
             fi
-            echo "TTL on $group.expires_at in $database: ${state:-enabled now}"
+            echo "TTL on $group.expires_at in $database: $state"
           done
       - name: The secrets each service gets, each one that has a version (the HMAC key must, for both)
         run: |
@@ -255,6 +275,7 @@ jobs:
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
         run: |
+          test -n "$VITE_FIREBASE_API_KEY" || { echo "::error::the Actions secret VITE_FIREBASE_API_KEY is empty or missing: add it (docs/setup/deployment.md, step 5)"; exit 1; }
           test -n "$VITE_API_BASE_URL" || { echo "::error::VITE_API_BASE_URL is empty in config/prod.env"; exit 1; }
           cd web && npm ci && npm run build
       - uses: actions/setup-python@v7
@@ -268,7 +289,7 @@ jobs:
           npx --yes "$FIREBASE_TOOLS" deploy --only hosting --project "$GCP_PROJECT_ID" --non-interactive \
             --message "$GITHUB_SHA"
           echo "## Website" >> "$GITHUB_STEP_SUMMARY"
-          echo "- https://$GCP_PROJECT_ID.web.app, commit \`${GITHUB_SHA::7}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- $VITE_WEB_BASE_URL, commit \`${GITHUB_SHA::7}\`" >> "$GITHUB_STEP_SUMMARY"
 
   extension:
     name: the extension package (step 7)
@@ -286,6 +307,7 @@ jobs:
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
         run: |
+          test -n "$VITE_FIREBASE_API_KEY" || { echo "::error::the Actions secret VITE_FIREBASE_API_KEY is empty or missing: add it (docs/setup/deployment.md, step 5)"; exit 1; }
           test -n "$VITE_EXTENSION_PUBLIC_KEY" || { echo "::error::VITE_EXTENSION_PUBLIC_KEY is empty in config/prod.env"; exit 1; }
           cd extension && npm ci && npm run build
           (cd dist && zip -qr "../../crowdtrust-extension-${GITHUB_SHA::7}.zip" .)

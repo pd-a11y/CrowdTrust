@@ -222,6 +222,25 @@ def test_the_dockerfile_copies_what_exists_and_the_contracts_artifact():
     assert "--no-access-log" in image_command(8080)
 
 
+def run_instructions() -> list[str]:
+    """The Dockerfile's RUN instructions, each with its continued lines joined."""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+    return [" ".join(line.split()) for line in text.splitlines() if line.startswith("RUN ")]
+
+
+def test_the_base_images_packages_are_upgraded_before_the_dependencies():
+    """4.3, appendix D: CD stops on any HIGH or CRITICAL finding of the image's scan, and the base
+    image's tag can lag behind Debian's security updates, so they are taken at build time. The
+    package lists are removed in the same RUN: removed in a later one, a layer would keep them."""
+    runs = run_instructions()
+    (upgrade,) = [i for i, run in enumerate(runs) if "apt-get -y upgrade" in run]
+    (install,) = [i for i, run in enumerate(runs) if "pip install" in run]
+    assert upgrade < install
+    steps = [step.strip() for step in runs[upgrade].removeprefix("RUN ").split("&&")]
+    assert steps[0] == "apt-get update"
+    assert steps[-1] == "rm -rf /var/lib/apt/lists/*"
+
+
 def image_command(port: int) -> list[str]:
     """The image's CMD as a command line for this machine: the shell's variables filled in, the
     port given, the log level at the most talkative the image allows (info), and the host bound
@@ -440,6 +459,21 @@ def test_the_database_step_comes_before_the_first_revision():
     database = texts.index(database_step())
     first_deploy = next(i for i, text in enumerate(texts) if "gcloud run deploy" in text)
     assert database < first_deploy
+
+
+def test_a_ttl_policy_is_asked_for_without_waiting_and_one_under_way_is_left_alone():
+    """A policy takes ten minutes or more to become active, and the first deployment asks for
+    five: waited for one after another, they would hold the job for most of an hour with the image
+    pushed and nothing deployed. Each is asked for with --async; one already CREATING or ACTIVE is
+    not asked for again."""
+    commands = [line for line in database_step().splitlines() if not line.strip().startswith("#")]
+    (start,) = [i for i, line in enumerate(commands) if "fields ttls update expires_at" in line]
+    update = " ".join(commands[start : start + 2])
+    assert "--enable-ttl" in update and "--async" in update
+    assert '[ "$state" != "ACTIVE" ] && [ "$state" != "CREATING" ]' in commands[start - 1]
+    # What the step prints for a policy it asked for says so, not that the policy is on.
+    assert "enabled now" not in database_step()
+    assert "asked for, not active yet" in database_step()
 
 
 def test_ci_builds_the_image_and_checks_the_configuration():
@@ -668,12 +702,33 @@ def project_env(project: str) -> str:
     return re.sub(r"(?m)^GCP_PROJECT_NUMBER=.*$", "GCP_PROJECT_NUMBER=123456", env)
 
 
-def run_project(tmp_path, policy, bucket_exists=False, env_file=None, database_exists=True):
+# What Google Cloud answered on the first run on a new project, the moment after the database's
+# creation, and a refusal of another kind.
+SETTLING = (
+    "ERROR: (gcloud.firestore.databases.update) ABORTED: There are concurrent database changes, "
+    "please try again."
+)
+DENIED = "ERROR: (gcloud.firestore.databases.update) PERMISSION_DENIED: the caller lacks it"
+
+
+def run_project(
+    tmp_path,
+    policy,
+    bucket_exists=False,
+    env_file=None,
+    database_exists=True,
+    refusals=0,
+    refusal=SETTLING,
+    refuses="firestore databases update",
+):
     """infra/01-project.sh in a copy of infra/ and config/ (project crowdtrust-test), against a
     `gcloud` that logs every call, fails `logging buckets describe` unless the bucket exists,
     answers `projects get-iam-policy` with `policy` and keeps the file `set-iam-policy` is given.
     With env_file, CROWDTRUST_ENV_FILE names it; without database_exists, `firestore databases
-    describe` fails. Returns the process, the calls and the policy written (None when none was)."""
+    describe` fails. The command that starts with `refuses` fails its first `refusals` calls with
+    `refusal` on standard error. `sleep` waits for nothing and is logged as a call,
+    `sleep <seconds>`.
+    Returns the process, the calls and the policy written (None when none was)."""
     root = tmp_path / "repo"
     shutil.copytree(ROOT / "infra", root / "infra")
     (root / "config").mkdir()
@@ -683,11 +738,20 @@ def run_project(tmp_path, policy, bucket_exists=False, env_file=None, database_e
     tools = tmp_path / "bin"
     tools.mkdir()
     log, held, written = tmp_path / "gcloud.log", tmp_path / "policy.json", tmp_path / "set.json"
+    refused = tmp_path / "refused"
     held.write_text(json.dumps(policy), encoding="utf-8")
     bucket = "exit 0" if bucket_exists else "exit 1"
     database = "exit 0" if database_exists else "exit 1"
     gcloud = (
         f'echo "$*" >> "{log.as_posix()}"\n'
+        'case "$*" in\n'
+        f'  "{refuses}"*)\n'
+        f'    echo x >> "{refused.as_posix()}"\n'
+        f'    if [ "$(wc -l < "{refused.as_posix()}")" -le {refusals} ]; then\n'
+        f'      echo "{refusal}" >&2\n'
+        "      exit 1\n"
+        "    fi ;;\n"
+        "esac\n"
         'case "$1 $2 $3" in\n'
         f'  "logging buckets describe") {bucket} ;;\n'
         f'  "firestore databases describe") {database} ;;\n'
@@ -698,6 +762,7 @@ def run_project(tmp_path, policy, bucket_exists=False, env_file=None, database_e
     scripts = {
         "gcloud": gcloud,
         "python3": f'exec "{pathlib.Path(sys.executable).as_posix()}" "$@"\n',
+        "sleep": f'echo "sleep $*" >> "{log.as_posix()}"\n',
     }
     for name, body in scripts.items():
         (tools / name).write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8", newline="\n")
@@ -802,6 +867,169 @@ def test_the_image_scanning_api_is_enabled():
     script = (ROOT / "infra" / "01-project.sh").read_text(encoding="utf-8")
     apis = script[script.index("gcloud services enable") : script.index("--quiet")]
     assert "containerscanning.googleapis.com" in apis
+
+
+def test_the_budgets_api_is_enabled_with_the_others():
+    """infra/06-monitoring.sh budget calls the Budget API in the line after it enables it, and a
+    service just enabled can refuse a call for a while: 01 enables it long before."""
+    script = (ROOT / "infra" / "01-project.sh").read_text(encoding="utf-8")
+    apis = script[script.index("gcloud services enable") : script.index("--quiet")]
+    assert "billingbudgets.googleapis.com" in apis
+
+
+# ---------------------------------------------------------------- CD: what it needs first
+
+
+def workflow_steps(job: str) -> list[dict]:
+    text = (ROOT / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
+    return yaml.safe_load(text)["jobs"][job]["steps"]
+
+
+def run_step(tmp_path, step: dict, files: dict[str, str], env: dict[str, str], tools=()):
+    """A step's run text, as GitHub runs it (bash -eo pipefail), in a folder holding `files` (path
+    to text) and a copy of infra/, with the step's own env, then `env`, and $GITHUB_OUTPUT. On
+    PATH, `python` is this interpreter and each of `tools` a stand-in that logs its arguments.
+    Returns the process, what the step wrote to $GITHUB_OUTPUT and the stand-ins' calls."""
+    root = tmp_path / "checkout"
+    shutil.copytree(ROOT / "infra", root / "infra")
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8", newline="\n")
+    bin_dir, log, output = tmp_path / "bin", tmp_path / "tools.log", tmp_path / "output"
+    bin_dir.mkdir()
+    output.write_text("", encoding="utf-8")
+    scripts = {"python": f'exec "{pathlib.Path(sys.executable).as_posix()}" "$@"\n'}
+    scripts.update({tool: f'echo "{tool} $*" >> "{log.as_posix()}"\n' for tool in tools})
+    for name, body in scripts.items():
+        (bin_dir / name).write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8", newline="\n")
+        (bin_dir / name).chmod(0o755)
+    script = tmp_path / "step.sh"
+    script.write_text(step["run"], encoding="utf-8", newline="\n")
+    given = {key: str(value) for key, value in step.get("env", {}).items()}
+    done = subprocess.run(
+        [BASH, "--noprofile", "--norc", "-eo", "pipefail", script.as_posix()],
+        cwd=root,
+        env={
+            **os.environ,
+            **given,
+            **env,
+            "GITHUB_OUTPUT": output.as_posix(),
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return done, output.read_text(encoding="utf-8"), calls
+
+
+def configuration_step() -> dict:
+    (step,) = [step for step in workflow_steps("config") if step.get("id") == "read"]
+    return step
+
+
+def provider_env(provider: str) -> str:
+    """config/prod.env of the project crowdtrust-test with this workload identity provider."""
+    return re.sub(
+        r"(?m)^GCP_WORKLOAD_IDENTITY_PROVIDER=.*$",
+        f"GCP_WORKLOAD_IDENTITY_PROVIDER={provider}",
+        project_env("crowdtrust-test"),
+    )
+
+
+PROVIDER = "projects/123456/locations/global/workloadIdentityPools/github/providers/github"
+
+
+@needs_bash
+def test_a_project_named_without_the_identity_provider_stops_cd_at_the_configuration(tmp_path):
+    """Merged before infra/03-github.sh was run, the file names the project and no provider: every
+    later job would fail at Google's sign-in without saying why. The configuration job stops there
+    instead and says what to do."""
+    files = {"config/prod.env": provider_env("")}
+    done, output, _ = run_step(tmp_path, configuration_step(), files, {})
+    assert done.returncode == 1
+    assert "::error::" in done.stdout and "infra/03-github.sh" in done.stdout
+    assert "configured=true" not in output
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("project", "provider", "configured"),
+    [("crowdtrust-test", PROVIDER, "true"), ("", "", "false")],
+)
+def test_the_configuration_job_goes_on_with_a_provider_or_without_a_project(
+    tmp_path, project, provider, configured
+):
+    env = re.sub(r"(?m)^GCP_PROJECT_ID=.*$", f"GCP_PROJECT_ID={project}", provider_env(provider))
+    done, output, _ = run_step(tmp_path, configuration_step(), {"config/prod.env": env}, {})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert output == f"configured={configured}\n"
+
+
+@needs_bash
+def test_a_project_named_without_the_web_api_key_stops_cd_at_the_configuration(tmp_path):
+    """The website's and the extension's jobs come after the backend's: a missing Actions secret
+    stops the run at its first job, before anything is built or deployed."""
+    files = {"config/prod.env": provider_env(PROVIDER)}
+    done, output, _ = run_step(tmp_path, configuration_step(), files, {"VITE_FIREBASE_API_KEY": ""})
+    assert done.returncode == 1
+    assert "::error::" in done.stdout and "VITE_FIREBASE_API_KEY" in done.stdout
+    assert "configured=true" not in output
+
+
+def test_the_runs_summary_names_the_websites_own_address():
+    """A Hosting site whose id has a suffix is not at https://<project id>.web.app."""
+    (publish,) = [step for step in workflow_steps("web") if step.get("name") == "Publish"]
+    assert '"- $VITE_WEB_BASE_URL, commit' in publish["run"]
+    assert ".web.app" not in publish["run"]
+
+
+def test_the_files_check_lets_the_scripts_run_before_the_provider_exists():
+    """infra/01-project.sh to 03-github.sh run with the project named and no provider yet, and
+    each checks the file first (infra/lib.sh): only CD refuses that state."""
+    values = {**NAMED, "GCP_WORKLOAD_IDENTITY_PROVIDER": ""}
+    assert config.problems(values) == []
+
+
+def build_step(job: str) -> dict:
+    """The step of the job that builds with the web API key."""
+    (step,) = [
+        step for step in workflow_steps(job) if "VITE_FIREBASE_API_KEY" in step.get("env", {})
+    ]
+    return step
+
+
+# Each front end's build: the job, the folders it needs, and the setting it checks besides.
+BUILDS = [
+    ("web", ["web/x"], {"VITE_API_BASE_URL": "https://api.example.com"}),
+    ("extension", ["extension/dist/x"], {"VITE_EXTENSION_PUBLIC_KEY": "a-key"}),
+]
+
+
+@needs_bash
+@pytest.mark.parametrize(("job", "folders", "settings"), BUILDS)
+def test_a_build_without_the_web_api_key_stops_before_anything_is_built(
+    tmp_path, job, folders, settings
+):
+    """Without the Actions secret the site would be published, and the extension packaged, with
+    an empty key: a green run and a sign-in that is broken."""
+    files = dict.fromkeys(folders, "")
+    env = {**settings, "VITE_FIREBASE_API_KEY": "", "GITHUB_SHA": "0" * 40}
+    done, _, calls = run_step(tmp_path, build_step(job), files, env, tools=("npm", "zip"))
+    assert done.returncode == 1
+    assert "::error::the Actions secret VITE_FIREBASE_API_KEY" in done.stdout
+    assert calls == []
+
+
+@needs_bash
+@pytest.mark.parametrize(("job", "folders", "settings"), BUILDS)
+def test_a_build_with_the_web_api_key_goes_on(tmp_path, job, folders, settings):
+    files = dict.fromkeys(folders, "")
+    env = {**settings, "VITE_FIREBASE_API_KEY": "a-web-api-key", "GITHUB_SHA": "0" * 40}
+    done, _, calls = run_step(tmp_path, build_step(job), files, env, tools=("npm", "zip"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert calls[:2] == ["npm ci", "npm run build"]
 
 
 # ---------------------------------------------------------------- the audit-log merge
@@ -987,6 +1215,70 @@ def test_a_missing_default_database_is_created(tmp_path):
     )
 
 
+def setting_calls(calls: list[str]) -> list[str]:
+    """The calls that set point-in-time recovery, and the waits between them."""
+    return [call for call in calls if call.startswith(("firestore databases update", "sleep"))]
+
+
+@needs_bash
+def test_a_setting_refused_while_the_new_database_settles_is_made_again(tmp_path):
+    """The first run on a new project: the database is created, and the change to its settings is
+    refused with ABORTED until it has settled. The script waits and makes the change again, then
+    goes on to its end."""
+    done, calls, _ = run_project(tmp_path, POLICY, database_exists=False, refusals=2)
+    assert done.returncode == 0, done.stderr
+    update = "firestore databases update --database (default) --enable-pitr --quiet"
+    assert setting_calls(calls) == [update, "sleep 15", update, "sleep 15", update]
+    assert position(calls, "firestore backups schedules create") > position(calls, "sleep 15")
+    assert "== Done." in done.stdout
+    assert done.stderr.count("again in 15 s") == 2
+
+
+@needs_bash
+def test_the_backup_schedule_refused_while_the_database_settles_is_made_again(tmp_path):
+    done, calls, _ = run_project(
+        tmp_path,
+        POLICY,
+        database_exists=False,
+        refusals=1,
+        refuses="firestore backups schedules create",
+    )
+    assert done.returncode == 0, done.stderr
+    create = (
+        "firestore backups schedules create --database (default) --recurrence daily "
+        "--retention 14d --quiet"
+    )
+    made = [call for call in calls if call.startswith((create, "sleep"))]
+    assert made == [create, "sleep 15", create]
+    assert "== Done." in done.stdout
+
+
+@needs_bash
+def test_a_setting_refused_every_time_stops_the_script_with_googles_answer(tmp_path):
+    """Eight tries in all; then the script ends where it is, with what Google Cloud said and what
+    to do, and nothing after the setting is run."""
+    done, calls, _ = run_project(tmp_path, POLICY, database_exists=False, refusals=99)
+    assert done.returncode != 0
+    assert [call.split()[0] for call in setting_calls(calls)] == ["firestore", "sleep"] * 7 + [
+        "firestore"
+    ]
+    assert SETTLING in done.stderr
+    assert "Run the script again" in done.stderr
+    assert not any(call.startswith("firestore backups schedules") for call in calls)
+    assert "== Done." not in done.stdout
+
+
+@needs_bash
+def test_a_setting_refused_for_another_reason_is_not_made_again(tmp_path):
+    done, calls, _ = run_project(tmp_path, POLICY, refusals=99, refusal=DENIED)
+    assert done.returncode != 0
+    assert setting_calls(calls) == [
+        "firestore databases update --database (default) --enable-pitr --quiet"
+    ]
+    assert DENIED in done.stderr
+    assert "Run the script again" not in done.stderr
+
+
 @needs_bash
 def test_a_restored_database_gets_the_recovery_setting_and_the_schedule(tmp_path):
     """4.2.5: after a restore the same script, with the new id, sets up the new database."""
@@ -1059,6 +1351,47 @@ def test_the_secrets_are_the_same_everywhere():
     for name, variable in config.SECRETS.items():
         assert name in secrets_script, name
         assert f"{variable}=" in example, variable
+
+
+@pytest.mark.parametrize("path", ["docs/setup/deployment.md", "infra/02-secrets.sh"])
+def test_the_hmac_key_is_added_without_a_line_end_from_a_posix_shell(path):
+    """Secret Manager keeps the bytes it is given: `print` ends the line (CR LF on Windows), and
+    PowerShell adds a line end to what it pipes to a program. The command the guide and the
+    script's hint give writes none, and both say which shell to run it in."""
+    text = (ROOT / path).read_text(encoding="utf-8")
+    added = [line for line in text.splitlines() if "secrets versions add audit-hmac-key" in line]
+    assert not [line for line in added if "print(" in line], path
+    generated = [line for line in added if "python -c" in line]
+    assert generated, path
+    for line in generated:
+        assert 'sys.stdout.write(secrets.token_hex(32))" | gcloud secrets versions add' in line
+    flat = " ".join(text.split())
+    assert "POSIX shell" in flat and "Git Bash on Windows" in flat
+    assert "PowerShell adds a line end to what it pipes to a program" in flat
+    assert "white space at both ends" in flat
+
+
+def guide_step(number: int) -> str:
+    """A numbered step of docs/setup/deployment.md's one-time setup, to the next step."""
+    text = (ROOT / "docs" / "setup" / "deployment.md").read_text(encoding="utf-8")
+    start = text.index(f"\n{number}. **")
+    end = text.index(f"\n{number + 1}. **", start)
+    return " ".join(text[start:end].split())
+
+
+def test_the_guide_says_what_the_first_run_needs_before_it_is_needed():
+    """The default Hosting site's id, which the web addresses assume; the three things CD stops
+    without, before the merge that names the project; the Python that has the Admin SDK."""
+    first = guide_step(1)
+    assert "default site" in first and "`https://<project id>.web.app`" in first
+    seventh = guide_step(7)
+    before_merge = seventh[: seventh.index("Merge;")]
+    for needed in ("`infra/03-github.sh`", "`VITE_FIREBASE_API_KEY`", "`audit-hmac-key`"):
+        assert needed in before_merge, needed
+    assert "CD stops without each" in before_merge
+    tenth = guide_step(10)
+    assert "the first of `python3` and `python` on PATH" in tenth
+    assert "cannot import `firebase_admin`" in tenth
 
 
 def test_firebase_hosting_serves_the_web_build():

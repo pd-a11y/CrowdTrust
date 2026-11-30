@@ -6,6 +6,7 @@
     python infra/config.py runtime-yaml public    # a revision's environment, for --env-vars-file:
     python infra/config.py runtime-yaml internal  #   the public service's, or the internal one's
     python infra/config.py audit-contracts        # the nightly audit check's contracts, one a line
+    python infra/config.py firestore-database     # names FIRESTORE_DATABASE in firebase.json
     python infra/config.py hosting-headers        # fill firebase.json's policy with the addresses
 
 The file read is config/prod.env, or the one CROWDTRUST_ENV_FILE names when it is set: a copy for a
@@ -259,6 +260,33 @@ def names(values: dict[str, str]) -> dict[str, str]:
     return derived
 
 
+DEFAULT_DATABASE = "(default)"
+
+
+def database_id(values: dict[str, str]) -> str:
+    """The Firestore database in use (C.4): FIRESTORE_DATABASE, or (default) when it is empty, as
+    the service reads it (backend/settings.py)."""
+    return values.get("FIRESTORE_DATABASE") or DEFAULT_DATABASE
+
+
+def name_the_database(values: dict[str, str], path: pathlib.Path) -> bool:
+    """Writes the database in use into the `firestore` section of firebase.json, so that CD's
+    step 4 deploys the rules and the indexes to it (4.2.5, C.8: after a restore the service uses
+    a new database). firebase.json cannot read a setting itself. With (default) the file is left
+    as it is, since a section without `database` already means (default). Returns whether the
+    file was changed.
+
+    The `database` key of the single-object form is taken from firebase-tools' schema of
+    firebase.json; no Firebase product page shows it."""
+    database = database_id(values)
+    if database == DEFAULT_DATABASE:
+        return False
+    firebase = json.loads(path.read_text(encoding="utf-8"))
+    firebase["firestore"]["database"] = database
+    path.write_text(json.dumps(firebase, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return True
+
+
 ROLES = ("public", "internal")
 
 
@@ -360,6 +388,12 @@ def main(
     elif command == "runtime-yaml" and len(args) == 2 and args[1] in ROLES:
         env = runtime_env(values, args[1])
         sys.stdout.write("".join(f"{key}: {json.dumps(value)}\n" for key, value in env.items()))
+    elif command == "firestore-database" and len(args) <= 2:
+        firebase = pathlib.Path(args[1]) if len(args) == 2 else FIREBASE_JSON
+        if name_the_database(values, firebase):
+            sys.stdout.write(f"{firebase.name}: the database {database_id(values)}\n")
+        else:
+            sys.stdout.write(f"{firebase.name}: the database (default), unchanged\n")
     elif command == "hosting-headers":
         return write_hosting_headers(values, hosting)
     else:

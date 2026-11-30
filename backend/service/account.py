@@ -6,13 +6,20 @@ import time
 from dataclasses import replace
 from datetime import timedelta
 
-from ..adapters.store import Tombstone, Transaction, UserRecord, VoteRecord
+from ..adapters.store import (
+    HistoryEntry,
+    PostRecord,
+    Tombstone,
+    Transaction,
+    UserRecord,
+    VoteRecord,
+)
 from ..metrics import record_call
 from ..times import day_of, iso, stamp
 from .base import Deps, UseCase
 from .errors import ServiceError
 from .identity import Identity
-from .posts import Posts, voting_held
+from .posts import Posts, leave_totals, voting_held
 
 # C.2: the TTL of `users` removes a tombstone 24 hours after the deletion, long after the last
 # token issued before it has expired.
@@ -128,8 +135,9 @@ class Accounts(UseCase):
     def release_votes(self, uid: str) -> int:
         """Takes the account's votes away from it, one transaction per vote, because releasing a
         vote may change its post and one transaction cannot hold every post an account voted on
-        (4.1.7). Deleting an account runs it, and so will voiding a group of accounts. Returns how
-        many votes it handled; a vote an earlier run handled is not counted again."""
+        (4.1.7). Deleting an account runs it; voiding an account runs the same per-vote
+        transaction with its own rule for closed posts (voiding.py). Returns how many votes it
+        handled; a vote an earlier run handled is not counted again."""
         handled = 0
         for own in self.store.votes_of(uid):
 
@@ -168,16 +176,20 @@ class Accounts(UseCase):
             tx.put_vote(self._anonymous(vote))
             tx.delete_vote(post_id, uid)
             return True
-        if vote.choice == "real":
-            record.real_weight -= vote.weight
-            record.real_votes -= 1
-        else:
-            record.fake_weight -= vote.weight
-            record.fake_votes -= 1
-        self.posts.apply_score(tx, record, "votes", last)
-        tx.delete_vote(post_id, uid)
-        tx.put_post(record)
+        self.withdraw(tx, record, vote, last)
         return True
+
+    def withdraw(
+        self, tx: Transaction, record: PostRecord, vote: VoteRecord, last: HistoryEntry | None
+    ) -> None:
+        """The writes that take a vote out of an open post (4.1.4), after the caller's reads: its
+        weight and count leave the post's totals, the score is blended again and the change goes
+        into the day's votes entry (`last` is the post's latest entry), and the vote is deleted.
+        Deleting an account and voiding one both end here."""
+        leave_totals(record, vote)
+        self.posts.apply_score(tx, record, "votes", last)
+        tx.delete_vote(vote.post_id, vote.uid)
+        tx.put_post(record)
 
     @staticmethod
     def _anonymous(vote: VoteRecord) -> VoteRecord:

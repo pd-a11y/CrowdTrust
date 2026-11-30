@@ -1,3 +1,6 @@
+import copy
+from dataclasses import replace
+
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
@@ -5,7 +8,10 @@ from backend.pipeline.crowd_module import CrowdModule
 from backend.pipeline.pipeline import Pipeline
 from backend.settings import Settings
 
-from .conftest import ReadingStub, agree, auth, make_store, settled
+from .conftest import USERS, ReadingStub, agree, auth, make_store, settled
+from .invariants import documents
+from .test_check_life import CountingStore
+from .test_settlement import recheck, three_votes
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 CROWD_NUMBERS = ("weight", "real_share", "n_eff", "real_votes", "fake_votes")
@@ -234,3 +240,107 @@ def test_the_score_writer_keeps_has_votes(client):
     assert store.get_post(post_id).has_votes is False
     client.post(f"/posts/{post_id}/vote", json={"vote": "fake"}, headers=auth("tok-bob"))
     assert store.get_post(post_id).has_votes is True
+
+
+# ------------------------------------------------------------------ email_verified (table 4.3)
+# The account's record keeps the token's email_verified as the service last saw it. The token
+# decides the vote; the vote brings the record up to date when the two differ.
+
+SECOND = BUSES.replace("1845", "18451")
+
+
+def token_says(monkeypatch, token, verified):
+    """From now on the ID token `token` carries email_verified = `verified`."""
+    monkeypatch.setitem(USERS, token, replace(USERS[token], email_verified=verified))
+
+
+def stored_user(store, uid):
+    """users/{uid} as it is stored, copied so that a later write cannot change it."""
+    return copy.deepcopy(documents(store, "users")[uid])
+
+
+def counted_client(verifier):
+    """A client on a store that counts its reads and writes (memory only). The accounts are no
+    longer new and k is 20, so each vote moves the rounded score and writes a history entry."""
+    store = CountingStore()
+    app = create_app(
+        Settings(firebase_project_id="test", crowd_k=20),
+        verifier,
+        store=store,
+        pipeline=Pipeline(reader=ReadingStub()),
+    )
+    return settled(agree(TestClient(app))), store
+
+
+def counted_vote(client, store, post_id, token):
+    """One vote, and the reads and writes of documents it made."""
+    store.reset()
+    response = client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth(token))
+    assert response.status_code == 200, response.text
+    return store.reads, store.writes
+
+
+VOTE_READS = ["get_user", "get_post", "get_vote", "get_entry"]
+VOTE_WRITES = ["append_history", "put_vote", "put_post"]
+
+
+def test_a_vote_brings_the_records_email_verified_up_to_date(client, monkeypatch):
+    """An account that agreed before it verified its email has False on its record; its first
+    vote with a verified token counts and writes True; its next vote leaves the record as it
+    is."""
+    store = client.app.state.service.store
+    assert stored_user(store, "carol")["email_verified"] is False
+    token_says(monkeypatch, "tok-unverified", True)
+    first, second = checked(client), client.post("/checks", json={"url": SECOND}).json()["post_id"]
+    voted = client.post(
+        f"/posts/{first}/vote", json={"vote": "real"}, headers=auth("tok-unverified")
+    )
+    assert voted.status_code == 200 and voted.json()["crowd"]["real_votes"] == 1
+    after_first = stored_user(store, "carol")
+    assert after_first["email_verified"] is True
+    again = client.post(
+        f"/posts/{second}/vote", json={"vote": "fake"}, headers=auth("tok-unverified")
+    )
+    assert again.status_code == 200
+    assert stored_user(store, "carol") == after_first
+
+
+def test_a_vote_writes_the_users_document_only_when_its_value_changes(verifier, monkeypatch):
+    """4.1.4, C.1: a vote reads four documents and writes three. The account's record is a fourth
+    write on the one vote whose token's email_verified differs from the record's, and on no
+    other."""
+    client, store = counted_client(verifier)
+    first, second = checked(client), client.post("/checks", json={"url": SECOND}).json()["post_id"]
+    # Alice agreed with a verified token: her record already agrees, and her vote does not write it.
+    assert counted_vote(client, store, first, "tok-alice") == (VOTE_READS, VOTE_WRITES)
+    # Carol agreed before she verified; her first vote with a verified token writes the record once.
+    token_says(monkeypatch, "tok-unverified", True)
+    assert counted_vote(client, store, first, "tok-unverified") == (
+        VOTE_READS,
+        ["put_entry", "put_vote", "put_post", "put_user"],
+    )
+    assert counted_vote(client, store, second, "tok-unverified") == (VOTE_READS, VOTE_WRITES)
+
+
+def test_an_unverified_token_is_refused_and_the_record_is_not_written(client):
+    store = client.app.state.service.store
+    before = stored_user(store, "carol")
+    post_id = checked(client)
+    refused = client.post(
+        f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-unverified")
+    )
+    assert refused.status_code == 403 and refused.json()["code"] == "email_not_verified"
+    assert store.get_vote(post_id, "carol") is None
+    assert stored_user(store, "carol") == before
+
+
+def test_the_settlement_keeps_the_records_email_verified():
+    """C.6: the settlement writes the account's record for its counts and leaves every other
+    field as it was."""
+    client, _, _ = three_votes()
+    store = client.app.state.service.store
+    before = stored_user(store, "user1")
+    assert before["email_verified"] is True
+    assert recheck(client)["processed"] == 1
+    # user1 voted real on a false claim: one more wrong vote, and nothing else changes.
+    assert stored_user(store, "user1") == {**before, "s": before["s"] + 1}

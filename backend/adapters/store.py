@@ -160,10 +160,17 @@ class UserRecord:
     """users/{uid}; `r` and `s` are the Beta reputation's two counts (F7, table 4.3, C.1): the
     account's votes a settled fact-check agreed and disagreed with. The record is made when the
     account agrees to the privacy notice, and keeps the version it agreed to and when the server
-    received the agreement (4.1.7, table 4.3)."""
+    received the agreement (4.1.7, table 4.3).
+
+    `email_verified` is the ID token's claim as the service last saw it (table 4.3): written when
+    the account agrees to the notice, and brought up to date by the account's vote when the token
+    says otherwise. The token stays the authority: nothing reads this field to decide anything,
+    and GET /me answers the token's value. A record stored without it reads as False, not known to
+    be verified. It is keyword-only so it can stand where table 4.3 lists it, after the email."""
 
     uid: str
     email: str
+    email_verified: bool = field(default=False, kw_only=True)
     display_name: str | None
     photo_url: str | None
     created_at: str

@@ -46,7 +46,8 @@ class Accounts(UseCase):
         must be the current one. One transaction reads the account's record and, unless it already
         holds this version, writes it: made here when there is none, with the version and the
         server's time of receipt. Repeating the call keeps the time of the first agreement; a later
-        version of the notice replaces both."""
+        version of the notice replaces both. Each write also records the token's email_verified
+        (table 4.3)."""
         if version != self.settings.privacy_notice_version:
             raise ServiceError("invalid_request", "Not the current version of the privacy notice.")
         now = iso(self.now())
@@ -63,6 +64,7 @@ class Accounts(UseCase):
                     photo_url=identity.picture if identity.google else None,
                     created_at=now,
                 )
+            user.email_verified = identity.email_verified
             user.privacy_notice_version = version
             user.consented_at = now
             tx.put_user(user)

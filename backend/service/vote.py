@@ -23,13 +23,20 @@ class Votes(UseCase):
         refused as unauthorized (4.1.7, C.2); an account that has not agreed to the privacy
         notice has none, or one without a version, and is refused with consent_required. Either
         refusal writes nothing (4.1.7). An account that agreed to an older version still votes:
-        the client reads the version in GET /me and asks again."""
+        the client reads the version in GET /me and asks again.
+
+        The account's record keeps email_verified as the service last saw it (table 4.3). An
+        account that signed up with a password agreed to the notice before it verified its email,
+        so its record says False; the vote is the first thing only a verified account may do, so
+        a vote whose token disagrees with the record writes the record too. Only that vote does:
+        every other vote writes what it wrote before."""
         if not identity.email_verified:
             raise ServiceError("email_not_verified", "Verify the email first.")
 
         def txn(tx: Transaction):
             # Four reads (the account, the post, this account's vote, the day's entry), then three
-            # writes (4.1.4, C.1).
+            # writes (4.1.4, C.1), and a fourth, the account's record, only when its
+            # email_verified differs from the token's (table 4.3).
             user = self.accounts.account_of(tx, identity.uid)
             if user is not None and user.disabled_at:
                 # Disabled by voiding a group of accounts (C.2): refused like a deleted account,
@@ -74,6 +81,9 @@ class Votes(UseCase):
             self.posts.apply_score(tx, record, "votes", last)
             tx.put_vote(vote)
             tx.put_post(record)
+            if user.email_verified != identity.email_verified:
+                user.email_verified = identity.email_verified
+                tx.put_user(user)
             return record, vote
 
         record, vote = self.store.transaction(txn)

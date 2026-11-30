@@ -1,6 +1,6 @@
 # Runbook
 
-System design 4.2.5: the eight things to know when the service is running. The deployment itself is `docs/setup/deployment.md`; the end of the project `docs/decommissioning.md`.
+System design 4.2.5: the ten things to know when the service is running. The deployment itself is `docs/setup/deployment.md`; the end of the project `docs/decommissioning.md`.
 
 ## 1. On call
 
@@ -186,3 +186,104 @@ Afterwards. Run the removal once more without `--yes`: it must report 0 posts. A
 6. Record the incident in `docs/incidents/` (section 5): the alert's lines, what you checked and why it convinced you, the accounts' ids (never their emails), the script's output, and the time.
 
 The script writes through the store with your credentials, not through the API (as in section 6): the Data Access audit logs record the writes under your account, and maintenance mode does not hold it. Unlike deleting an account, voiding keeps the record and the votes on closed posts, and the account cannot vote again.
+
+## 9. Restoring the database
+
+4.2.5, C.8. When data is lost or corrupted and a point repair (section 10) cannot mend it: many documents, an error whose minute is not known, a post whose history has moved on since, or a whole collection gone. A restore always takes the whole database to one moment, never one collection: a post and its history are written by the same transaction (I1). It writes a new database; the old one is kept, as it is, and never deleted by the restore.
+
+Two sources. A daily backup, kept 14 days, loses everything since it was taken: at most a day. Point-in-time recovery, the database as it was at a whole minute of the last 7 days, loses at most the minute before the error. Prefer the minute when the error's time is known. The minute cannot be earlier than the database's earliest version (`gcloud firestore databases describe --database=<FIRESTORE_DATABASE>` shows `earliestVersionTime`): a database that was itself restored keeps no minute from before its restore, and earlier minutes are in the database it replaced.
+
+What users see meanwhile: maintenance mode, every route 503 with `Retry-After: 300` and the panel's "busy", from step 1 until the merge of step 8. Checks, votes and reports are refused, not queued.
+
+1. Maintenance on (section 2):
+
+   ```bash
+   infra/maintenance.sh on
+   ```
+
+   From now until the pull request of step 8 is merged, merge nothing else to main, Dependabot's pull requests included: `config/prod.env` keeps `MAINTENANCE_MODE=false` (step 3), so any merge deploys it and reopens the routes on the old database. If one is merged anyway, run `infra/maintenance.sh on` again before going on, and write the window in the incident record: what was written to the old database in it is not in the restored one.
+2. Sign in with your own account (`gcloud auth login`; for the tool of step 6 also `gcloud auth application-default login`, as in section 6, step 2). Choose the source and a new database id (4 to 63 lowercase letters, digits and hyphens, starting with a letter, ending with a letter or a digit, and not shaped like a UUID, such as `restored-20261201`; never the id in use):
+
+   ```bash
+   infra/restore.sh backups
+   infra/restore.sh from-backup <backup> <new database id>
+   infra/restore.sh to-minute <YYYY-MM-DDTHH:MM, UTC> <new database id>
+   ```
+
+   The script refuses the database in use and an id Firestore would not take before it asks anything, and then refuses unless the revision that serves each of the two services is in maintenance (a maintenance revision that failed to start does not count). It waits for the restore, asking every 30 s for at most an hour, and then prints the steps below with their values. It changes nothing else: both services still use the old database.
+3. On a branch, in `config/prod.env`: `FIRESTORE_DATABASE=<new database id>`. Leave `MAINTENANCE_MODE=false` in the file: CD's smoke test refuses a revision in maintenance (its `/audit` answers 503), and the merge of step 8 is what reopens the routes.
+4. The new database's point-in-time recovery and daily backup schedule, which a restore does not carry over, with that file:
+
+   ```bash
+   infra/01-project.sh
+   ```
+
+5. A new contract. The restored database is older than the chain: its history numbers and its count of leaves go back, so its entries and roots no longer continue what is on the chain. The log starts another segment on a new contract from the restore moment; the old contract's events stay valid for the time they cover (4.2.5, `docs/chain/README.md`):
+
+   ```bash
+   CHAIN_RPC_URL=<the RPC URL> CHAIN_PRIVATE_KEY=<the signing key> python chain/deploy.py
+   ```
+
+   Its address as `CHAIN_CONTRACT_ADDRESS` in the same `config/prod.env`. Note the block of the deployment transaction, which the explorer's page of that transaction shows: it goes into the table of step 7.
+6. The lost entries: the `ScoreRecorded` events of the old contract whose entry the restored database does not hold. Their scores and vote totals can be read back from the events; who voted cannot. `--since` is the Malaysian day of the backup, or of the minute, restored to; `--from-block` is the old contract's deployment block, from the table of contracts in `docs/chain/README.md`; the tool reads the chain with no key, through the RPC node the service uses, and writes nothing (`docs/chain/README.md`, "After a database restore"):
+
+   ```bash
+   CHAIN_RPC_URL=<the RPC URL> python tools/lost_entries.py --env config/prod.env --contract <the old contract> --from-block <its deployment block> --since <YYYY-MM-DD>
+   ```
+
+   It prints each lost entry, the days whose roots the new contract will hold instead, and the new contract's first day.
+7. The contracts' table in `docs/chain/README.md`: a row for the new contract, with its deployment block, the first day step 6 printed and "database restore" as the reason.
+8. The pull request with the three files. Its merge deploys, in CD's step 4, the rules, the indexes and the TTL policies to the new database (a backup holds no TTL policy and no security rules, C.8), then revisions of both services that use the new database and the new contract; once the smoke test passes they take the traffic and the routes reopen.
+9. Maintenance off: the three jobs resume.
+
+   ```bash
+   infra/maintenance.sh off
+   ```
+
+10. Once the next batch has run, the record checked across both contracts, on a post checked since the routes reopened, the new contract with the first day of its row:
+
+    ```bash
+    python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract <the old contract> --contract <the new contract>@<first day> --from-block <the old contract's deployment block> https://x.com/<user>/status/<id>
+    ```
+
+11. The incident record (section 5): the cause, the source and the moment restored to, the new database's id, the old and the new contract, the lost entries step 6 printed, the check of step 10, and the times of steps 1 and 8.
+
+What comes back with the restore, and is done again: anything erased after the restore moment. An author's record or a pasted text removed since (section 7) and accounts voided since (section 8) are in the incident records: run them again. An account deleted since (`DELETE /me`) is gone from Firebase Authentication, but its record and votes are back in the restored database, and no tool here finds them: write it in the incident record as open, with the restore moment.
+
+The restored database is a second database in the project, billed by Firestore's pricing (4.2.5): the free quota belongs to the database created first. The old database is deleted only once the restore is checked, by hand (`docs/decommissioning.md` names every database to delete at the end).
+
+## 10. Repairing documents from point-in-time recovery
+
+4.2.5: for the system's own errors, such as a job that wrote a wrong field into some posts at a known time. The documents are read as they were at the whole minute before the error and written back. The minute is one that point-in-time recovery still keeps: within the last 7 days and not before the database's earliest version, which after a restore is the restore itself (`gcloud firestore databases describe --database=<FIRESTORE_DATABASE>` shows `earliestVersionTime`; earlier minutes are in the database the restore replaced). The rest of the database is not touched, and no maintenance mode is needed: the writes of a call are one transaction, which writes only while every document still is the version the script read, so a vote or a check that arrives in between is never overwritten.
+
+1. Sign in with your own account and set the project, as in section 6, step 2.
+2. Find the minute before the error (from the logs, section 1) and the documents, each as `<collection>/<id>` (`posts/x:1845000000000000000`, `history/x:1845000000000000000__3`, `checks/<check id>`). See what differs; nothing is written:
+
+   ```bash
+   python tools/repair_from_pitr.py <collection>/<id> [<collection>/<id> ...] --at <YYYY-MM-DDTHH:MM, UTC> --env config/prod.env
+   ```
+
+   It prints, for each document, the fields that differ between that minute and now, with both values; for `users` only the fields' names, never their values.
+3. Write them back:
+
+   ```bash
+   python tools/repair_from_pitr.py <collection>/<id> [<collection>/<id> ...] --at <YYYY-MM-DDTHH:MM, UTC> --env config/prod.env --yes
+   ```
+
+   All the documents of a call are written, or none: when one changed after the script read it, the script names it, writes nothing and ends with status 1; run step 2 again. One call takes at most 100 documents.
+
+What it refuses, for the whole call and before any write (exit 1):
+
+- a collection the store does not have, and more than 100 documents;
+- a minute that is not whole, is in the future, or is older than 7 days (point-in-time recovery keeps one version a minute for 7 days), and a minute the database cannot be read at, which is what a minute from before its earliest version gives;
+- a document that did not exist at that minute: the script writes documents back and never deletes one;
+- a document that does not exist now: an erasure (section 7), an account's deletion (`DELETE /me`) or the TTL removed it after that minute, and writing it back would undo that;
+- a `users` document that is now the tombstone of a deleted account, and an `authors` document that is now the mark of a removed author (section 7): neither record is ever written again;
+- a post (`posts` or `history`) whose history has an entry written after that minute, including the day's votes entry, whose time moves with each vote (table 4.7). Writing the post back alone would leave a score that is not its last entry's (I1) and a hash chain that no longer continues (I6);
+- a `history` entry that was closed or recorded on the chain after that minute, and a `day_anchors` document whose root was sent or recorded after it: written back, either would be sent to the chain a second time (I4).
+
+For the last two, restore the whole database to that minute instead (section 9).
+
+What it does not check, and you do: a vote written back alone does not change its post's totals.
+
+The writes are in the Data Access audit logs under your account (C.2). Record the incident (section 5): the error, the minute, the documents, the preview's output, and the time.

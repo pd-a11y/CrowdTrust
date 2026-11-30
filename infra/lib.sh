@@ -22,6 +22,10 @@ done < <(grep -E '^[A-Z_]+=' "$PROD_ENV" | tr -d '\r')
 
 "$PYTHON" "$INFRA_DIR/config.py" check >/dev/null
 
+# The Firestore database in use (C.4): (default), or the new database a restore wrote (4.2.5). An
+# empty value means (default), as it does for the service (backend/settings.py).
+export FIRESTORE_DATABASE="${FIRESTORE_DATABASE:-(default)}"
+
 if [ -z "${GCP_PROJECT_ID:-}" ]; then
   echo "$PROD_ENV: set GCP_PROJECT_ID first" >&2
   exit 1

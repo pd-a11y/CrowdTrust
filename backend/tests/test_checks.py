@@ -1,3 +1,5 @@
+import pytest
+
 from backend.service.post_id import text_post_id
 
 from .conftest import auth
@@ -32,6 +34,7 @@ def test_a_private_link_answers_422_whatever_page_text_it_carries(client):
         assert response.json()["reason"] == "private"
 
 
+@pytest.mark.threat("client_post_text")
 def test_a_link_x_did_not_answer_for_uses_page_text_under_the_texts_id(client):
     # 4.1.3, table 4.9: the page text is checked as a pasted text would be, and its result is kept
     # under the text's id, never the post's.
@@ -50,11 +53,13 @@ def test_a_link_x_did_not_answer_for_uses_page_text_under_the_texts_id(client):
     assert client.get("/posts/x:998").status_code == 404
 
 
+@pytest.mark.threat("untrusted_rendering")
 def test_other_links_are_unsupported(client):
     response = client.post("/checks", json={"url": "https://www.facebook.com/some/post"})
     assert response.status_code == 422 and response.json()["reason"] == "unsupported_link"
 
 
+@pytest.mark.threat("client_post_text")
 def test_pasted_text_gets_its_hash_id_and_no_source_score(client):
     result = client.post("/checks", json={"text": " Buses are free​ from Monday. "}).json()["result"]
     assert result["post"]["post_id"].startswith("text:")
@@ -80,6 +85,7 @@ def test_a_bad_token_is_401_but_no_token_is_fine(client):
     assert client.post("/checks", json={"url": BUSES}, headers=auth("forged")).status_code == 401
 
 
+@pytest.mark.threat("check_abuse")
 def test_checks_are_limited_to_30_a_minute_per_ip(client):
     headers = {"X-Forwarded-For": "203.0.113.7"}
     codes = [

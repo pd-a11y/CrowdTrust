@@ -153,6 +153,7 @@ def test_the_role_is_never_in_prod_env():
     assert "SERVICE_ROLE" not in PROD
 
 
+@pytest.mark.threat("secret_leak")
 def test_each_service_reads_only_its_secrets():
     """4.1.7: the public service the HMAC key and the fact-check key, the internal one all four."""
     names = config.names(NAMED)

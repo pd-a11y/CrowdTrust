@@ -81,6 +81,7 @@ def two_days_of_an_author(chain, clock):
     return client, first, second, pasted
 
 
+@pytest.mark.threat("impersonated_removal")
 def test_removing_an_author_erases_their_posts_and_leaves_only_tombstones():
     """Table 4.4, C.3: the author's document is exactly {handle, removed}; no post, vote or
     history document of either post remains; each entry is a five-field tombstone under a random
@@ -527,6 +528,7 @@ def test_the_administrators_service_has_no_chain_and_no_hmac_key(monkeypatch):
     assert isinstance(service.recorder.chain, NoChain) and service.recorder.hmac_key == ""
 
 
+@pytest.mark.threat("impersonated_removal")
 def test_no_route_of_either_service_erases_or_removes_anything():
     """C.2: the removal is an administrator's script; no path of the app, in any role, and of
     the contract, erases a post or removes an author. The one DELETE is the account's own."""

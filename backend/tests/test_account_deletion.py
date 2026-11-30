@@ -4,6 +4,7 @@ open one), then the identity; a step that fails is a 503 and the retry finishes 
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.adapters.store import StoreUnavailable, Tombstone
@@ -180,6 +181,7 @@ def test_a_release_on_a_later_day_appends_a_votes_entry():
     assert (entries[2].real_votes, entries[2].fake_votes) == (1, 0)
 
 
+@pytest.mark.threat("reregister_revote")
 def test_after_the_deletion_the_same_post_counts_one_vote_not_two():
     """Table 4.11: the person signs up again and votes on the post they had voted on; with the
     first vote taken out, one vote is counted."""

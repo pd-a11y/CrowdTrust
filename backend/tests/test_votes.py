@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
@@ -34,6 +35,7 @@ def test_before_any_vote_the_reason_is_no_votes(client):
     assert crowd["low_weight_reason"] == "no_votes" and crowd["cannot_vote_reason"] == "signed_out"
 
 
+@pytest.mark.threat("coordinated_voting")
 def test_voting_needs_a_verified_account_and_counts_once(client):
     post_id = checked(client)
     url = f"/posts/{post_id}/vote"

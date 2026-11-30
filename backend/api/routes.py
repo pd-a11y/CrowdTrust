@@ -18,6 +18,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Path, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from pydantic import Field
 
 from .. import logs, metrics
 from ..pipeline.budget import Deadline
@@ -26,7 +27,7 @@ from ..service.errors import ServiceError
 from ..service.identity import Identity
 from ..service.service import Service
 from ..settings import Settings
-from . import errors, models
+from . import document, errors, models
 from .errors import error_response
 from .rate_limiter import RateLimiter, client_ip
 from .verifier import InvalidToken, SchedulerVerifier, Verifier, VerifierUnavailable
@@ -42,6 +43,59 @@ RECOGNITION_FAILURES = re.compile(r"[1-9][0-9]?")
 # FR-HS-9: what the catch-all handler (api/errors.py) answers for an exception a route raised.
 UNHANDLED_STATUS = 503
 
+# The path parameter post_id has the contract's PostId pattern, so a post ID of another form is a
+# request outside the contract, answered 400 invalid_request (4.1.3) like a malformed day; an ID of
+# the right form that names no post is 404 not_found.
+PostId = Annotated[str, Path(pattern=models.POST_ID_PATTERN)]
+# The day of POST /internal/chain/daily, yesterday when it is left out. The pattern sits on the
+# string itself, as on the models' fields left out, so the document offers no null.
+OptionalDay = Annotated[
+    Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")] | models.Absent, Query()
+]
+
+
+def operation(
+    operation_id: str, tag: str, security: list[dict], *requirements: str, internal: bool = False
+) -> dict:
+    """What a route declares of its operation besides its answers, as the contract writes it: its
+    name, its tag, who may call it and the requirements it serves. `security` is the kind of token
+    the route takes through its dependencies (api/document.py names the four kinds); `internal`
+    marks the three routes only Cloud Scheduler calls (`x-internal`)."""
+    extra = {"security": security, "x-requirements": list(requirements)}
+    if internal:
+        extra["x-internal"] = True
+    return {"operation_id": operation_id, "tags": [tag], "openapi_extra": extra}
+
+
+def error_answers(*statuses: int) -> dict[int, dict]:
+    """The `responses` a route declares for the error answers the contract gives its operation:
+    each is the Error schema (4.1.3), so the generated document lists the operation's statuses as
+    the contract does (4.1.1, rule two). A 429 or a 503 asks the client to wait, so it also
+    declares the Retry-After header, which api/errors.py sends with an error that gives a wait."""
+    answers = {}
+    for status in statuses:
+        answers[status] = {"model": models.Error}
+        if status in (429, 503):
+            answers[status]["headers"] = document.RETRY_AFTER
+    return answers
+
+
+# POST /checks: a check still running is answered 202 with the Check (FR-CL-6), the address to
+# poll and how long to wait first, as create_check sends them.
+STILL_RUNNING = {
+    202: {
+        "model": models.Check,
+        "description": "The check is still running.",
+        "headers": {
+            "Location": {
+                "description": "URL of the running check, `/checks/{check_id}`.",
+                "schema": {"type": "string"},
+            },
+            **document.RETRY_AFTER,
+        },
+    }
+}
+
 
 def create_api(
     service: Service,
@@ -52,7 +106,11 @@ def create_api(
 ) -> FastAPI:
     """The verifier is needed only with the public routes, the scheduler's only with the internal
     ones."""
-    app = FastAPI(title="CrowdTrust API", version="1.9.0")
+    app = FastAPI(
+        title="CrowdTrust API",
+        version="1.9.0",
+        openapi_tags=[{"name": tag} for tag in document.TAGS],
+    )
     app.state.service = service
 
     # A middleware added later runs outside the ones added before it: the log line is outermost,
@@ -210,6 +268,7 @@ def create_api(
         public_routes(app, service, settings, rate_limit, Optional, Required)
     if settings.serves_internal:
         internal_routes(app, service, Scheduled)
+    document.install(app)
     return app
 
 
@@ -277,7 +336,12 @@ def report_recognition_failures(request: Request, events: metrics.Metrics) -> No
 def health_route(app: FastAPI, service: Service, settings: Settings) -> None:
     """GET /health, on both services: the startup probe of each (C.4)."""
 
-    @app.get("/health", response_model=models.Health)
+    @app.get(
+        "/health",
+        response_model=models.Health,
+        responses=error_answers(503),
+        **operation("health", "ops", document.NO_TOKEN, "NFR-PF-5"),
+    )
     def health():
         """4.1.9: 503 until the model is loaded, so the startup probe holds the instance back."""
         state = service.health()
@@ -301,7 +365,28 @@ def public_routes(
         per_minute, per_day = settings.checks_per_minute, settings.checks_per_day
         rate_limit("checks", key, per_minute, per_day, "Too many checks.", daily_503=True)
 
-    @app.post("/checks", response_model=models.Check, response_model_exclude_unset=True)
+    @app.post(
+        "/checks",
+        response_model=models.Check,
+        response_model_exclude_unset=True,
+        responses={**STILL_RUNNING, **error_answers(400, 422, 429, 503)},
+        **operation(
+            "createCheck",
+            "checks",
+            document.OPTIONAL_TOKEN,
+            "FR-CL-3",
+            "FR-CL-5",
+            "FR-RG-1",
+            "FR-RG-2",
+            "FR-RG-3",
+            "FR-RG-4",
+            "FR-RG-5",
+            "FR-RG-6",
+            "FR-VT-4",
+            "NFR-PF-1",
+            "NFR-PF-2",
+        ),
+    )
     def create_check(
         body: models.CheckRequest, who: Optional, request: Request, response: Response
     ):
@@ -316,35 +401,82 @@ def public_routes(
             response.headers["Retry-After"] = "1"
         return check
 
-    @app.get("/checks/{check_id}", response_model=models.Check, response_model_exclude_unset=True)
+    @app.get(
+        "/checks/{check_id}",
+        response_model=models.Check,
+        response_model_exclude_unset=True,
+        responses=error_answers(404),
+        **operation("getCheck", "checks", document.OPTIONAL_TOKEN, "FR-CL-6"),
+    )
     def get_check(check_id: str, who: Optional):
         return service.get_check(check_id, who)
 
-    @app.get("/posts/{post_id}", response_model=models.Result)
-    def get_post(post_id: str, who: Optional):
+    @app.get(
+        "/posts/{post_id}",
+        response_model=models.Result,
+        responses=error_answers(404),
+        **operation("getPost", "posts", document.OPTIONAL_TOKEN, "FR-CL-2", "FR-RG-3", "FR-VT-5"),
+    )
+    def get_post(post_id: PostId, who: Optional):
         return service.get_post(post_id, who)
 
-    @app.get("/posts/{post_id}/history", response_model=models.History)
-    def get_history(post_id: str):
+    @app.get(
+        "/posts/{post_id}/history",
+        response_model=models.History,
+        responses=error_answers(404),
+        **operation("getPostHistory", "posts", document.NO_TOKEN, "FR-HS-1", "FR-HS-2", "FR-HS-8"),
+    )
+    def get_history(post_id: PostId):
         return service.history(post_id)
 
-    @app.get("/audit/{day}", response_model=models.AuditDay)
+    @app.get(
+        "/audit/{day}",
+        response_model=models.AuditDay,
+        responses=error_answers(404),
+        **operation("getAuditDay", "audit", document.NO_TOKEN, "FR-HS-7", "NFR-PR-6"),
+    )
     def audit_day(day: Annotated[str, Path(pattern=r"^\d{4}-\d{2}-\d{2}$")]):
         return service.audit_day(day)
 
-    @app.post("/posts/{post_id}/vote", response_model=models.VoteResult)
-    def vote(post_id: str, body: models.VoteRequest, who: Required):
+    @app.post(
+        "/posts/{post_id}/vote",
+        response_model=models.VoteResult,
+        responses=error_answers(400, 401, 403, 404, 409, 429),
+        **operation(
+            "votePost",
+            "votes",
+            document.REQUIRED_TOKEN,
+            "FR-VT-1",
+            "FR-VT-2",
+            "FR-VT-3",
+            "FR-VT-4",
+            "FR-VT-5",
+            "NFR-SC-1",
+            "NFR-PF-3",
+        ),
+    )
+    def vote(post_id: PostId, body: models.VoteRequest, who: Required):
         per_minute, per_day = settings.votes_per_minute, settings.votes_per_day
         rate_limit("votes", f"votes__{who.uid}", per_minute, per_day, "Too many votes.")
         return service.vote(post_id, body.vote, who)
 
-    @app.get("/posts/{post_id}/explanation", response_model=models.Explanation)
-    def explanation(post_id: str, request: Request):
+    @app.get(
+        "/posts/{post_id}/explanation",
+        response_model=models.Explanation,
+        responses=error_answers(404, 429, 503),
+        **operation("getExplanation", "posts", document.NO_TOKEN, "FR-VT-4"),
+    )
+    def explanation(post_id: PostId, request: Request):
         check_limit(request)
         return service.explanation(post_id)
 
-    @app.post("/posts/{post_id}/feedback", status_code=204)
-    def rate_explanation(post_id: str, body: models.FeedbackRequest, who: Optional):
+    @app.post(
+        "/posts/{post_id}/feedback",
+        status_code=204,
+        responses=error_answers(400, 404, 429),
+        **operation("rateExplanation", "posts", document.OPTIONAL_TOKEN, "FR-CL-7", "NFR-PR-1"),
+    )
+    def rate_explanation(post_id: PostId, body: models.FeedbackRequest, who: Optional):
         # 4.1.7: counted per account, by the minute; an answer without a token is never written,
         # so not counted.
         if who is not None:
@@ -354,33 +486,69 @@ def public_routes(
         service.rate_explanation(post_id, body.helpful, who)
         return Response(status_code=204)
 
-    @app.post("/posts/{post_id}/reports", status_code=204)
-    def report_problem(post_id: str, body: models.ReportRequest, who: Optional, request: Request):
+    @app.post(
+        "/posts/{post_id}/reports",
+        status_code=204,
+        responses=error_answers(400, 404, 429),
+        **operation(
+            "reportProblem", "posts", document.OPTIONAL_TOKEN, "FR-CL-8", "UC-14", "NFR-PR-1"
+        ),
+    )
+    def report_problem(
+        post_id: PostId, body: models.ReportRequest, who: Optional, request: Request
+    ):
         per_minute, per_day = settings.reports_per_minute, settings.reports_per_day
         key = f"reports__{client_ip(request)}"
         rate_limit("reports", key, per_minute, per_day, "Too many reports.")
         service.report_problem(post_id, body.option, body.note)
         return Response(status_code=204)
 
-    @app.get("/me", response_model=models.User)
+    @app.get(
+        "/me",
+        response_model=models.User,
+        responses=error_answers(401),
+        **operation("getMe", "account", document.REQUIRED_TOKEN, "NFR-PR-1", "NFR-SC-1"),
+    )
     def get_me(who: Required):
         return service.me(who)
 
-    @app.post("/me/consent", status_code=204)
+    @app.post(
+        "/me/consent",
+        status_code=204,
+        responses=error_answers(400, 401),
+        **operation("recordConsent", "account", document.REQUIRED_TOKEN, "NFR-PR-1", "NFR-SC-1"),
+    )
     def record_consent(body: models.ConsentRequest, who: Required):
         service.consent(body.version, who)
         return Response(status_code=204)
 
-    @app.delete("/me", status_code=204)
+    @app.delete(
+        "/me",
+        status_code=204,
+        responses=error_answers(401, 503),
+        **operation(
+            "deleteMe", "account", document.REQUIRED_TOKEN, "FR-VT-6", "FR-HS-5", "NFR-SC-1"
+        ),
+    )
     def delete_me(who: Required):
         service.delete_me(who)
         return Response(status_code=204)
 
-    @app.get("/me/votes", response_model=models.VoteList)
+    @app.get(
+        "/me/votes",
+        response_model=models.VoteList,
+        responses=error_answers(401),
+        **operation("listMyVotes", "account", document.REQUIRED_TOKEN, "FR-VT-6", "NFR-SC-1"),
+    )
     def my_votes(who: Required):
         return service.my_votes(who)
 
-    @app.get("/needs-votes", response_model=models.NeedsVotesList)
+    @app.get(
+        "/needs-votes",
+        response_model=models.NeedsVotesList,
+        responses=error_answers(401),
+        **operation("listNeedsVotes", "posts", document.REQUIRED_TOKEN, "FR-OP-2", "FR-VT-5"),
+    )
     def needs_votes(who: Required, limit: Annotated[int, Query(ge=1, le=50)] = 20):
         return service.needs_votes(limit)
 
@@ -389,7 +557,20 @@ def internal_routes(app: FastAPI, service: Service, Scheduled) -> None:
     """The routes Cloud Scheduler calls (UC-09, UC-10), behind its OIDC token (NFR-SC-5)."""
 
     @app.post(
-        "/internal/recheck", response_model=models.RunSummary, response_model_exclude_unset=True
+        "/internal/recheck",
+        response_model=models.RunSummary,
+        response_model_exclude_unset=True,
+        responses=error_answers(401, 409, 503),
+        **operation(
+            "runDailyRecheck",
+            "internal",
+            document.SCHEDULER_TOKEN,
+            "FR-FC-5",
+            "FR-CR-4",
+            "FR-CR-5",
+            "NFR-SC-5",
+            internal=True,
+        ),
     )
     def run_recheck(_: Scheduled):
         return service.recheck()
@@ -398,6 +579,19 @@ def internal_routes(app: FastAPI, service: Service, Scheduled) -> None:
         "/internal/chain/batch",
         response_model=models.RunSummary,
         response_model_exclude_unset=True,
+        responses=error_answers(401, 409, 503),
+        **operation(
+            "runChainBatch",
+            "internal",
+            document.SCHEDULER_TOKEN,
+            "FR-HS-6",
+            "FR-HS-8",
+            "NFR-PF-6",
+            "NFR-SC-5",
+            "NFR-SC-6",
+            "NFR-PR-6",
+            internal=True,
+        ),
     )
     def run_chain_batch(_: Scheduled):
         return service.chain_batch()
@@ -406,8 +600,19 @@ def internal_routes(app: FastAPI, service: Service, Scheduled) -> None:
         "/internal/chain/daily",
         response_model=models.RunSummary,
         response_model_exclude_unset=True,
+        responses=error_answers(401, 409, 503),
+        **operation(
+            "runChainDaily",
+            "internal",
+            document.SCHEDULER_TOKEN,
+            "FR-HS-6",
+            "FR-HS-7",
+            "NFR-PF-6",
+            "NFR-SC-5",
+            "NFR-SC-6",
+            "NFR-PR-6",
+            internal=True,
+        ),
     )
-    def run_chain_daily(
-        _: Scheduled, day: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None
-    ):
+    def run_chain_daily(_: Scheduled, day: OptionalDay = None):
         return service.chain_daily(day)

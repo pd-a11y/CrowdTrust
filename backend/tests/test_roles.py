@@ -65,7 +65,7 @@ def test_the_internal_service_has_only_the_three_internal_routes():
     assert paths(app) == set(INTERNAL) | {"/health"}
     client = TestClient(app)
     assert_not_found(client.post("/checks", json={"url": BUSES}))
-    assert_not_found(client.get("/posts/abc"))
+    assert_not_found(client.get("/posts/x:1845"))
     assert_not_found(client.get("/me", headers=auth("tok-alice")))
     for path in INTERNAL:
         assert client.post(path).status_code == 401, path

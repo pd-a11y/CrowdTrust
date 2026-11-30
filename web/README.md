@@ -57,3 +57,7 @@ npm run build     # production build; fails if the output still holds mock or fa
 ```
 
 A production build needs `VITE_API_BASE_URL` and `VITE_WEB_BASE_URL` to be `https://` (NFR-SC-4).
+
+## The content security policy
+
+Firebase Hosting sends the site's pages the content security policy in `../firebase.json` (4.1.7, table 4.6; what it allows and why is in `docs/setup/deployment.md`). `npm run build` checks the built pages against it: the home's inline head script must have its sha256 in `script-src` (a change to that script fails the build, which prints the new hash to put there), scripts and stylesheets come from the site, and the HTML has no `<style>`, `on…=` or `style=`. Scripts may set `style` attributes. `npm run test:e2e` also runs the `csp` project: `tests/csp.spec.ts` against the test build (`vite build --mode test` into `dist-test/`), served by `vite preview` on port 4173 with `firebase.json`'s headers, the mock's origin standing for the API's and `localhost` for the sign-in domain. A violation the page reports, or a console message about the policy, fails the test. The dev server injects its styles by script, so the other tests can't run under the policy.

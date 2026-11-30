@@ -95,6 +95,37 @@ gcloud firestore indexes composite delete <index id> --project <project id>
 
 Pull requests get a website preview: a Firebase Hosting channel that lasts seven days, its address in the `website preview` job's summary. The `image` job of CI builds the container and runs the smoke test against it in memory mode on every pull request, so a broken Dockerfile never reaches `main`.
 
+## The website's content security policy
+
+4.1.7, table 4.6: the website configures a content security policy on Firebase Hosting. `firebase.json` sends it with the site's own pages, `/` and `/*.html`, built only from what the site loads:
+
+| Directive | Allows | Why |
+|---|---|---|
+| `default-src` | `'self'` | anything not named below comes from the site or not at all |
+| `script-src` | `'self'`, the sha256 of the home's inline head script, `https://apis.google.com` | the pages' modules; the head script that asks for the example's replay before the first paint; the script the Firebase sign-in loads for Google's popup and its frame (`gapiScript` in the Firebase Auth SDK) |
+| `style-src`, `style-src-elem`, `style-src-attr` | `'self' 'unsafe-inline'`; `'self'`; `'unsafe-inline'` | stylesheets from the site only; the `style` attributes scripts set (a progress bar's width, the score's position, the reasons' bars) are allowed; a browser that knows neither of the two newer directives falls back to the first |
+| `img-src` | `'self' data:` | the ruler's mask in the design's CSS is a data URI |
+| `font-src` | `'self'` | the fonts are the site's own files |
+| `connect-src` | `'self'`, the API's origin, `https://identitytoolkit.googleapis.com`, `https://securetoken.googleapis.com` | the API, and the only two APIs the web API key may call (C.2) |
+| `frame-src` | `https://` and the sign-in domain | the sign-in's frame at `/__/auth/iframe` on `VITE_FIREBASE_AUTH_DOMAIN` (C.2) |
+| `object-src`, `base-uri`, `form-action`, `frame-ancestors` | `'none'`, `'none'`, `'self'`, `'none'` | no plug-ins, no other base address, no form sent elsewhere, no page framing the site |
+
+No `'unsafe-eval'`, no inline script but the one by its hash, no wildcard. The policy and `X-Frame-Options: DENY` are not on `**`: Hosting serves the sign-in's own pages under `/__/auth/` on the same host, and the sign-in puts one of them in a frame, so neither header may reach them. `X-Content-Type-Options` and `Referrer-Policy` stay on every path.
+
+**The two addresses are filled at deployment.** Hosting substitutes nothing, so the repository's `firebase.json` holds `__API_ORIGIN__` in `connect-src` and `__AUTH_DOMAIN__` in `frame-src`. Before publishing, CD's web job and CI's `website preview` job run `python infra/config.py hosting-headers`, which writes the origin of `VITE_API_BASE_URL` (scheme and host, no path) and `VITE_FIREBASE_AUTH_DOMAIN` into the file. It writes nothing, and the job stops, when either is empty, the API's address is not `https://`, or the domain is not a bare host name.
+
+**The build checks the pages against the policy.** `npm run build` in `web/` runs `shared/vite/check-dist.mjs --policy ../firebase.json`: an inline script whose hash is not in `script-src` fails the build, which prints the hash to put there; so do a script or stylesheet from another site, a `<style>` element, an `on…=` handler or a `style=` attribute in the HTML, and a page in a folder of the site, where Hosting would not send the policy (it is sent with `/` and `/*.html`). The `csp` project of the website's browser tests serves the built site with these headers (`web/README.md`).
+
+**To try on a preview channel once the project exists.** The tests use the fake sign-in, so the real one has not run under the policy. On a pull request's channel, with the browser's console open:
+
+- Google sign-in by popup;
+- email sign-up, and the links in the verification and the password-reset emails (`new-password.html`);
+- the token's renewal after an hour (a vote after the page has stayed open that long);
+- `https://<sign-in domain>/__/auth/handler` still loads;
+- the headers themselves: `curl -sI https://<channel>/` and `curl -sI https://<channel>/result.html` show `content-security-policy`, and `curl -sI https://<sign-in domain>/__/auth/handler` does not.
+
+If the sign-in's script or frame is refused, the console names the directive and the host: add that host to the directive in `firebase.json`. `docs/setup/firebase.md` does not turn on reCAPTCHA for email sign-in; turning it on would make the SDK load `https://www.google.com/recaptcha/`, which the policy refuses until it is added.
+
 ## Operating
 
 - **Rollback**: traffic back to the previous revision of both services; the commit each ran is in its name.

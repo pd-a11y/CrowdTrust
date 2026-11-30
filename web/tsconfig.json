@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["vite/client", "vitest/globals", "node"]
   },
-  "include": ["src", "tests", "../shared/src", "../shared/mock", "*.config.ts"]
+  "include": ["src", "tests", "../shared/src", "../shared/mock", "../shared/vite", "*.config.ts"]
 }

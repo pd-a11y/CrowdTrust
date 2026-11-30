@@ -37,6 +37,7 @@ htmlcov/
 # --- Node, front-end and extension builds ------------------------------------
 node_modules/
 dist/
+dist-test/
 build/
 .output/
 .wxt/

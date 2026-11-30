@@ -281,6 +281,14 @@ jobs:
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
         run: cd web && npm ci && npm run build
+      - uses: actions/setup-python@v7
+        if: steps.config.outputs.configured == 'true'
+        with:
+          python-version: "3.12"
+      - name: The content security policy names the API and the sign-in domain (4.1.7, table 4.6)
+        if: steps.config.outputs.configured == 'true'
+        # firebase.json holds two tokens; Hosting substitutes nothing, so they are filled from config/prod.env.
+        run: python infra/config.py hosting-headers
       - name: Google Cloud, as the preview account, through workload identity federation
         if: steps.config.outputs.configured == 'true'
         uses: google-github-actions/auth@v3

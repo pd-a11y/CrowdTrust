@@ -13,7 +13,20 @@ ROOT="$(cd "$INFRA_DIR/.." && pwd)"
 PROD_ENV="${CROWDTRUST_ENV_FILE:-$ROOT/config/prod.env}"
 export CROWDTRUST_ENV_FILE="$PROD_ENV"
 
-if command -v python3 >/dev/null 2>&1; then PYTHON=python3; else PYTHON=python; fi
+# The Python of the scripts: python3, else python. A name counts only when it starts an
+# interpreter: on Windows `python3` can be the Microsoft Store's placeholder, which is on PATH and
+# runs nothing.
+PYTHON=""
+for candidate in python3 python; do
+  if "$candidate" -c "" >/dev/null 2>&1; then
+    PYTHON="$candidate"
+    break
+  fi
+done
+if [ -z "$PYTHON" ]; then
+  echo "No Python runs here: neither python3 nor python on PATH starts an interpreter" >&2
+  exit 1
+fi
 
 # KEY=value lines; a value runs to the end of its line (a cron schedule has spaces).
 while IFS='=' read -r key value; do

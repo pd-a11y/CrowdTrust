@@ -159,10 +159,20 @@ def project_env(project: str) -> str:
     return re.sub(r"(?m)^GCP_PROJECT_NUMBER=.*$", "GCP_PROJECT_NUMBER=123456", env)
 
 
-def run_script(tmp_path, env_file, *args):
+# What Windows puts on PATH as `python3` while no Python came from the Microsoft Store: a
+# placeholder that says where to get one and starts no interpreter.
+PLACEHOLDER = LF.join(
+    ['echo "Python was not found; run without arguments to install it" >&2', "exit 49", ""]
+)
+
+
+def run_script(tmp_path, env_file, *args, placeholders=()):
     """infra/05-test-accounts.sh in a copy of infra/ and config/ (project crowdtrust-test), with a
     `python3` that hands infra/config.py to the real interpreter and, for infra/accounts.py, only
-    notes the project it was given and its arguments. Returns the process and those notes."""
+    notes the project it was given and its arguments. Returns the process and those notes.
+
+    `placeholders` names the interpreters that are the placeholder instead; the stand-in is then
+    the first of `python3` and `python` that is not one."""
     root = tmp_path / "repo"
     shutil.copytree(ROOT / "infra", root / "infra")
     (root / "config").mkdir()
@@ -181,7 +191,12 @@ def run_script(tmp_path, env_file, *args):
             "",
         ]
     )
-    for name, body in {"python3": python, "gcloud": "exit 0" + LF}.items():
+    stand_ins = {name: PLACEHOLDER for name in placeholders}
+    working = [name for name in ("python3", "python") if name not in placeholders]
+    if working:
+        stand_ins[working[0]] = python
+    stand_ins["gcloud"] = "exit 0" + LF
+    for name, body in stand_ins.items():
         script = "#!/usr/bin/env bash" + LF + body
         (tools / name).write_text(script, encoding="utf-8", newline=LF)
         (tools / name).chmod(0o755)
@@ -214,6 +229,27 @@ def test_the_script_run_reads_the_env_file_that_is_named(tmp_path):
     done, seen = run_script(tmp_path, other, "participant", VERIFIED, "7")
     assert done.returncode == 0, done.stderr
     assert seen == [f"crowdtrust-rehearsal participant {VERIFIED} 7"]
+
+
+@needs_bash
+def test_a_python3_that_starts_no_interpreter_is_passed_over(tmp_path):
+    """The scripts are run from Git Bash on Windows (docs/setup/deployment.md), where `python3`
+    can be on PATH and run nothing: they then use `python`."""
+    done, seen = run_script(
+        tmp_path, None, "accounts", VERIFIED, UNVERIFIED, placeholders=("python3",)
+    )
+    assert done.returncode == 0, done.stderr
+    assert seen == [f"crowdtrust-test accounts {VERIFIED} {UNVERIFIED}"]
+
+
+@needs_bash
+def test_without_an_interpreter_the_script_stops_and_says_so(tmp_path):
+    done, seen = run_script(
+        tmp_path, None, "accounts", VERIFIED, UNVERIFIED, placeholders=("python3", "python")
+    )
+    assert done.returncode == 1
+    assert "neither python3 nor python on PATH starts an interpreter" in done.stderr
+    assert seen == []
 
 
 def test_no_real_address_is_in_the_repository():

@@ -8,8 +8,10 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
+from backend.adapters.chain import Chain, FakeChain
 from backend.adapters.memory_store import MemoryStore
 from backend.main import create_app
 from backend.pipeline.interfaces import GateResult, Unreadable
@@ -186,28 +188,37 @@ def test_a_check_taken_over_after_its_lease_writes_nothing_when_it_ends_late():
 
 
 class StoppingGate(FakeGate):
-    """The gate finds no checkable claim."""
+    """The gate stops the post: by default it finds no checkable claim; `status` not_english is
+    its other refusal (FR-RG-5)."""
+
+    def __init__(self, status="no_claim", reason="This post makes no factual claim."):
+        super().__init__()
+        self.status, self.reason = status, reason
 
     def check(self, text):
-        return self.act(GateResult("no_claim", "This post makes no factual claim."))
+        return self.act(GateResult(self.status, self.reason))
 
 
-def test_check_anyway_scores_a_post_the_gate_stopped_once_and_marks_it():
-    """FR-RG-5, FR-RG-6: a post the gate stopped is stored with its gate and no score. "Check
-    anyway" registers a new check on it, which scores it and marks the result overridden; after
-    that the stored result is the answer, with the override or without."""
+@pytest.mark.parametrize(
+    "status, reason",
+    [
+        ("no_claim", "This post makes no factual claim."),
+        ("not_english", "This post is not written in English."),
+    ],
+)
+def test_check_anyway_scores_a_post_the_gate_stopped_once_and_marks_it(status, reason):
+    """FR-RG-5, FR-RG-6: a post the gate stopped, for either of its two refusals, is stored with
+    its gate and no score. "Check anyway" registers a new check on it, which scores it and marks
+    the result overridden; after that the stored result is the answer, with the override or
+    without."""
     machine = FakeMachine()
-    client = make(machine=machine, gate=StoppingGate())
+    client = make(machine=machine, gate=StoppingGate(status, reason))
     store = client.app.state.service.store
     stopped = client.post("/checks", json={"url": BUSES})
     assert stopped.status_code == 200 and schema_errors("Check", stopped.json()) == []
     result = stopped.json()["result"]
-    assert result["gate"] == {
-        "status": "no_claim",
-        "reason": "This post makes no factual claim.",
-        "overridden": False,
-    }
-    assert result["score"] is None and machine.calls == 0
+    assert result["gate"] == {"status": status, "reason": reason, "overridden": False}
+    assert result["score"] is None and result["reasons"] is None and machine.calls == 0
     assert store.entries_of(BUSES_ID) == []
     # Without the override the stored gate result is the answer, and nothing is scored.
     again = client.post("/checks", json={"url": BUSES}).json()
@@ -218,7 +229,7 @@ def test_check_anyway_scores_a_post_the_gate_stopped_once_and_marks_it():
     scored = anyway.json()
     assert scored["from_cache"] is False and machine.calls == 1
     gate = scored["result"]["gate"]
-    assert (gate["status"], gate["overridden"]) == ("no_claim", True)
+    assert (gate["status"], gate["overridden"]) == (status, True)
     assert scored["result"]["score"] is not None
     assert scored["result"]["post"]["first_checked_at"] == result["post"]["first_checked_at"]
     assert [e.cause for e in store.entries_of(BUSES_ID)] == ["first_check"]
@@ -389,6 +400,77 @@ def test_a_first_check_that_finds_a_verdict_closes_with_four_writes():
     store.reset()
     assert client.post("/checks", json={"url": BUSES}).json()["from_cache"] is True
     assert store.reads == ["get_post"] and store.writes == []
+
+
+class CallingChain(FakeChain):
+    """A fake chain that records the name of every call the service makes to it: the nonce, the
+    two signatures, the broadcast, the receipt, the head and the balance."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls: list[str] = []
+
+    def nonce(self):
+        self.calls.append("nonce")
+        return super().nonce()
+
+    def sign_batch(self, records, nonce, bump=0):
+        self.calls.append("sign_batch")
+        return super().sign_batch(records, nonce, bump)
+
+    def sign_day(self, day, count, root, nonce, bump=0):
+        self.calls.append("sign_day")
+        return super().sign_day(day, count, root, nonce, bump)
+
+    def broadcast(self, raw):
+        self.calls.append("broadcast")
+        return super().broadcast(raw)
+
+    def receipt(self, tx_hash):
+        self.calls.append("receipt")
+        return super().receipt(tx_hash)
+
+    def head(self):
+        self.calls.append("head")
+        return super().head()
+
+    def balance_wei(self):
+        self.calls.append("balance_wei")
+        return super().balance_wei()
+
+
+def test_a_check_and_a_vote_never_call_the_chain_and_a_link_is_read_once():
+    """4.1.4 and C.1: a check and a vote write the history entry pending and leave the chain to
+    the scheduled job, so the request makes no call to Sepolia; oEmbed is called once for a link,
+    never for pasted text, and not again when the link's stored result answers."""
+    # Every call the chain's interface has is recorded: one added later fails here until it is.
+    interface = {name for name, call in vars(Chain).items() if callable(call) and name[0] != "_"}
+    assert interface and interface <= set(vars(CallingChain)), interface - set(vars(CallingChain))
+    chain, reader = CallingChain(), FakeReader()
+    pipeline = Pipeline(
+        reader=reader, gate=FakeGate(), fact_checks=FakeFactChecks(), machine=FakeMachine()
+    )
+    app = create_app(
+        Settings(firebase_project_id="test", external_timeout_s=3.0),
+        FakeVerifier(),
+        store=make_store(),
+        pipeline=pipeline,
+        scheduler=FakeScheduler(),
+        chain=chain,
+    )
+    client = agree(TestClient(app, raise_server_exceptions=False))
+    link = client.post("/checks", json={"url": BUSES})
+    assert link.status_code == 200 and link.json()["from_cache"] is False
+    assert reader.calls == 1
+    pasted = client.post("/checks", json={"text": "Buses are free from Monday."})
+    assert pasted.status_code == 200 and reader.calls == 1
+    vote = client.post(f"/posts/{BUSES_ID}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    assert vote.status_code == 200
+    assert client.get(f"/posts/{BUSES_ID}").status_code == 200
+    again = client.post("/checks", json={"url": BUSES})
+    assert again.status_code == 200 and again.json()["from_cache"] is True
+    assert reader.calls == 1
+    assert chain.calls == [] and chain.broadcasts == 0
 
 
 def test_a_recheck_that_finds_a_verdict_settles_n_voters_in_its_transaction():

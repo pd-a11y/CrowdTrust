@@ -216,6 +216,89 @@ def test_the_dockerfile_copies_what_exists_and_the_contracts_artifact():
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "USER crowdtrust" in text
     assert "backend.main:app" in text and "${PORT" in text
+    # 4.1.7: the service writes its own request line; uvicorn's access log would hold the
+    # client's address.
+    assert "--no-access-log" in image_command(8080)
+
+
+def image_command(port: int) -> list[str]:
+    """The image's CMD as a command line for this machine: the shell's variables filled in, the
+    port given, the log level at the most talkative the image allows (info), and the host bound
+    to this machine only. uvicorn runs from this interpreter."""
+    import shlex
+
+    (cmd_line,) = [
+        line
+        for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
+        if line.startswith("CMD ")
+    ]
+    shell = json.loads(cmd_line.removeprefix("CMD "))[-1]
+    shell = shell.removeprefix("exec ")
+    shell = shell.replace("${PORT:-8080}", str(port)).replace(
+        "${UVICORN_LOG_LEVEL:-warning}", "info"
+    )
+    words = shlex.split(shell.replace("--host 0.0.0.0", "--host localhost"))
+    assert words[0] == "uvicorn", words
+    return [sys.executable, "-m", *words]
+
+
+def free_port() -> int:
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_the_server_started_as_the_image_starts_it_prints_no_client_address():
+    """4.1.7 and 4.3.3: nothing the process prints holds an IP address, even at the info level
+    and for a request that came through proxies (X-Forwarded-For). The server runs with the
+    memory store as the public service, on a free port. The test skips only where no process can
+    be started or the server runs and never answers; a server that ends by itself fails it."""
+    import time
+    import urllib.request
+
+    port = free_port()
+    env = {**os.environ, "CROWDTRUST_STORE": "memory", "SERVICE_ROLE": "public"}
+    env["PYTHONUNBUFFERED"] = "1"
+    try:
+        server = subprocess.Popen(
+            image_command(port),
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+    except OSError as error:
+        pytest.skip(f"no server process: {error}")
+    forwarded = "203.0.113.9, 2001:db8::1"
+    request = urllib.request.Request(
+        f"http://localhost:{port}/health", headers={"X-Forwarded-For": forwarded}
+    )
+    status = None
+    try:
+        # Wait for the server to answer, not for a fixed time.
+        deadline = time.monotonic() + 60
+        while status is None and server.poll() is None and time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310
+                    status = response.status
+            except OSError:
+                time.sleep(0.1)
+    finally:
+        ended_by_itself = server.poll() is not None
+        server.terminate()
+        printed = server.communicate(timeout=30)[0].decode("utf-8", "replace")
+    if status is None and ended_by_itself:
+        # The image's own command does not run: a wrong option, or an application that does not
+        # load. That is what this test is here to see, so it is no reason to skip.
+        pytest.fail(f"the image's command ended with {server.returncode}: {printed[-500:]}")
+    if status is None:
+        pytest.skip(f"the server ran and did not answer within the minute: {printed[-500:]}")
+    assert status == 200
+    assert '"path": "/health"' in printed, printed  # the service's own request line is there
+    assert "203.0.113.9" not in printed and "2001:db8::1" not in printed, printed
+    assert re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", printed) == [], printed
 
 
 def test_the_docker_context_lets_every_copied_path_through():
@@ -1065,7 +1148,10 @@ def fake_api(answers: dict[str, tuple] | None = None, health_failures: int = 0):
         if path.startswith("/audit/"):
             return answers.get("/audit", NOT_FOUND)
         if method == "OPTIONS":
-            allowed = {"access-control-allow-origin": headers.get("Origin", "")}
+            # A revision configured as CD configures it: only ORIGIN is listed.
+            if headers.get("Origin") != ORIGIN:
+                return answers.get("/checks from elsewhere", (400, {}, b"Disallowed CORS origin"))
+            allowed = {"access-control-allow-origin": ORIGIN}
             return answers.get("/checks", (200, allowed, b""))
         return answers.get(path, NOT_FOUND)
 
@@ -1097,7 +1183,7 @@ def test_the_health_check_is_retried_while_the_address_is_routed():
 
 def test_a_revision_that_cannot_reach_the_store_fails():
     results = run(fake_api({"/audit": BUSY}))
-    assert [ok for _, ok, _ in results] == [True, False, True, True, True]
+    assert [ok for _, ok, _ in results] == [True, False, True, True, True, True]
 
 
 def test_a_revision_with_the_internal_routes_fails():
@@ -1125,6 +1211,17 @@ def test_a_missing_cors_header_or_a_wrong_version_or_model_fails():
         json.dumps({"status": "ok", "version": "other", "model_loaded": True}).encode(),
     )
     assert run(fake_api({"/health": other}), retries=0)[0][1] is False
+
+
+def test_a_revision_that_lets_an_unlisted_origin_in_fails():
+    """4.1.7: a preflight from an origin no deployment lists gets no CORS header; a revision
+    that answers it with one (every origin allowed, say) fails the step, and only that step."""
+    open_to_all = (200, {"access-control-allow-origin": "*"}, b"")
+    fetch = fake_api({"/checks from elsewhere": open_to_all})
+    results = run(fetch)
+    assert [ok for _, ok, _ in results] == [True, True, True, False, True, True]
+    assert results[3][0] == f"OPTIONS /checks from {smoke.UNLISTED_ORIGIN}"
+    assert fetch.calls.count(("OPTIONS", "/checks")) == 2
 
 
 def test_yesterday_is_the_malaysian_one():

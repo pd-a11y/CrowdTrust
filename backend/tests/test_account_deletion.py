@@ -18,6 +18,7 @@ from .conftest import (
     agree,
     auth,
     make_store,
+    schema_errors,
     settled,
 )
 from .test_robustness import FOUND_FALSE, FakeFactChecks
@@ -240,12 +241,18 @@ def test_an_identity_provider_failure_is_503_and_the_retry_ends_the_deletion():
 
     first = delete(client)
     assert first.status_code == 503 and first.json()["code"] == "service_unavailable"
+    assert schema_errors("Error", first.json()) == []
     assert first.headers["Retry-After"] == str(service.settings.service_retry_after_s)
     assert service.metrics.snapshot()["external_failure:error"] == failures + 1
     store = store_of(client)
     assert store.get_post(post_id).real_votes == 1 and verifier.deleted == []
+    # The first step was done before the provider failed: the record is already the tombstone.
+    tombstone = store.get_user("alice")
+    assert isinstance(tombstone, Tombstone)
 
     assert delete(client).status_code == 204
+    # The retry runs from the start (4.1.7): it leaves the same tombstone, and makes no record.
+    assert store.get_user("alice") == tombstone
     record = store.get_post(post_id)
     assert (record.real_votes, record.real_weight) == (1, 500)
     assert verifier.deleted == ["alice"]

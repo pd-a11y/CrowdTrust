@@ -17,9 +17,10 @@ from backend.times import iso
 from tools import admin, void_accounts
 
 from .conftest import SPEC, agree, auth
+from .invariants import check_invariants
 from .test_chain_runs import logged
 from .test_corrections import counts, results, settled_post
-from .test_robustness import BUSES, SCHED, Clock, ManyUsers, make
+from .test_robustness import BUSES, SCHED, STEADY, Clock, ManyUsers, make
 from .test_roles import app_for, paths
 from .test_settlement import recheck, three_votes
 
@@ -127,6 +128,8 @@ def test_after_voiding_each_posts_score_is_the_score_without_the_groups_votes():
         assert [(e.cause, e.day) for e in added] in ([], [("votes", "2026-10-13")])
     assert store.votes_of("user1") == []
     assert [len(store.votes_of_post(p)) for p in posts[voided]] == [3, 3]
+    by_hand = {f"user{n}": (3, 1) for n in others}
+    assert check_invariants(store, by_hand, check_lease_s=STEADY.check_lease_s) == []
 
 
 # ------------------------------------------------------------------ the property (4.3.6)
@@ -249,6 +252,7 @@ def test_a_store_failure_halfway_leaves_the_account_disabled_and_a_rerun_release
     assert store.get_user("user1").disabled_at == disabled_at
     for post_id in posts:
         assert counted(store.get_post(post_id)) == without[post_id], post_id
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_vote_that_is_gone_when_its_turn_comes_is_not_counted(monkeypatch):
@@ -301,6 +305,7 @@ def test_a_vote_on_a_paused_post_is_left_until_the_voiding_runs_again_the_next_d
     added = store.entries_of(post_id)[len(before[1]) :]
     assert [(e.cause, e.day) for e in added] in ([], [("votes", "2026-10-14")])
     assert store.get_vote(post_id, "user1") is None
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_correction_drops_the_vote_a_voided_account_left_on_the_closed_post():
@@ -327,6 +332,7 @@ def test_a_correction_drops_the_vote_a_voided_account_left_on_the_closed_post():
     assert counts(store, "user1") == (0, 0)
     assert store.get_user("user1").disabled_at is not None
     assert [e.cause for e in store.entries_of(post_id)[len(before) :]] == ["correction"]
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_correction_drops_a_voided_vote_that_no_verdict_settled():
@@ -344,6 +350,7 @@ def test_a_correction_drops_a_voided_vote_that_no_verdict_settled():
     assert store.get_vote(post_id, "user2") is None
     record = store.get_post(post_id)
     assert (record.real_votes, record.fake_votes) == (1, 1)
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_correction_keeps_the_votes_of_accounts_that_were_not_voided():

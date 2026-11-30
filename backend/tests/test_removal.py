@@ -17,6 +17,7 @@ from backend.pipeline.verify import check_days, check_history, passed
 from backend.times import day_of
 
 from .conftest import auth, schema_errors
+from .invariants import SETTLED_BY_HAND, check_invariants
 from .test_chain import DAY_1, DAY_2, Clock, by_day, confirm, history, in_flight, make, run
 
 AUTHOR = "sample_city_news"
@@ -141,6 +142,7 @@ def test_removing_an_author_erases_their_posts_and_leaves_only_tombstones():
     )
     # The voters keep their reputations (earned before the removal).
     assert (store.get_user("alice").r, store.get_user("bob").r) == (1, 1)
+    assert check_invariants(store, SETTLED_BY_HAND) == []
 
 
 def test_a_later_check_of_the_same_link_starts_again_with_a_new_pseudonym():
@@ -187,6 +189,7 @@ def test_a_rerun_after_a_removal_stopped_half_way_erases_the_rest_and_nothing_el
     again = service.remove_author(AUTHOR)
     assert (again["posts_erased"], again["entries_erased"]) == (0, 0)
     assert store.get_post(pasted) is not None
+    assert check_invariants(store, SETTLED_BY_HAND) == []
 
 
 def test_a_pending_entry_is_never_sent_and_one_in_flight_is_skipped_at_the_write_back():
@@ -621,3 +624,4 @@ def test_the_incremental_root_equals_the_full_rebuild_after_any_erasure(
         assert body["entry_count"] == len(every_leaf)
         assert body["merkle_root"] == merkle_root(every_leaf).hex()
     assert passed(check_days(audits, {}))
+    assert check_invariants(service.store, SETTLED_BY_HAND) == []

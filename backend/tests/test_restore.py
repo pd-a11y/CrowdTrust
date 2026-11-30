@@ -39,6 +39,7 @@ from tools import admin, lost_entries
 from tools import verify_audit as script
 
 from .conftest import auth
+from .invariants import SETTLED_BY_HAND, check_invariants
 from .test_chain import Clock, checked, confirm, in_flight, make, run
 from .test_removal import Reader
 
@@ -298,6 +299,7 @@ def test_after_a_restore_the_new_contract_takes_every_entry_and_root_the_databas
     for post_id in (posts["buses"], posts["pasted"], *posts["day_3"], posts["schools"]):
         invariants_hold(store, post_id)
     assert store.get_post(posts["parks"]) is None
+    assert check_invariants(store, SETTLED_BY_HAND) == []
 
 
 @pytest.mark.parametrize("in_flight_at_backup", [False, True])

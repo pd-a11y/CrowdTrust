@@ -27,11 +27,13 @@ from tools import admin, correct_fact_check
 
 from . import test_chain
 from .conftest import SPEC, agree, auth, make_store, schema_errors
+from .invariants import check_invariants
 from .test_check_life import CountingStore
 from .test_robustness import (
     BUSES,
     FOUND_FALSE,
     SCHED,
+    STEADY,
     Clock,
     FakeFactChecks,
     ManyUsers,
@@ -159,6 +161,7 @@ def test_after_a_correction_the_score_is_the_blended_index_and_the_settlement_is
     history = client.get(f"/posts/{post_id}/history").json()
     assert schema_errors("History", history) == []
     assert history["entries"][0]["cause"] == "correction"
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_votes_entry_still_open_is_closed_by_the_correction_first():
@@ -188,6 +191,7 @@ def test_a_votes_entry_still_open_is_closed_by_the_correction_first():
     assert (closed.seq, closed.cause) == (opened.seq, "votes")
     assert closed.prev_hash == tail.entry_hash and closed.entry_hash is not None
     assert correction.cause == "correction" and correction.prev_hash == closed.entry_hash
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 # ------------------------------------------------------------------ voting reopens (I5)
@@ -245,6 +249,9 @@ def test_voting_stays_closed_until_the_next_malaysian_day_and_one_votes_entry_a_
     assert crowd["real_votes"] == 3 and crowd["fake_votes"] == 1
     record = store.get_post(post_id)
     assert record.voting_open is True and record.real_votes == 3
+    # The two long-standing accounts were given r = 20 by hand.
+    by_hand = {"user3": (20, 0), "user4": (20, 0)}
+    assert check_invariants(store, by_hand, check_lease_s=STEADY.check_lease_s) == []
 
 
 @pytest.mark.parametrize("days_after_the_verdict", [0, 40], ids=["rechecked", "period over"])
@@ -287,6 +294,7 @@ def test_an_account_deleted_on_the_day_of_a_correction_is_anonymised_and_moves_n
     assert store.entries_of(post_id) == entries
     assert results(store, post_id) == [("", ""), ("user2", "")]
     assert [v.anonymised for v in store.votes_of_post(post_id) if v.uid is None] == [True]
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 # ------------------------------------------------------------------ the recheck after it
@@ -307,6 +315,7 @@ def test_the_recheck_finds_the_excluded_claim_again_and_nothing_applies():
     assert (counts(store, "user1"), counts(store, "user2")) == ((0, 0), (0, 0))
     assert author_counts(store) == (0, 0, 0, 0)
     assert [e.cause for e in store.entries_of(post_id)][-1] == "correction"
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_different_claim_found_later_applies_and_settles_as_any_verdict():
@@ -324,6 +333,7 @@ def test_a_different_claim_found_later_applies_and_settles_as_any_verdict():
     assert author_counts(store) == (1, 0, 1, 0)
     assert record.excluded_claims == [FOUND_FALSE.claim_hash]
     assert [e.cause for e in store.entries_of(post_id)][-2:] == ["correction", "fact_check"]
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_snapshot_of_an_excluded_claim_is_nothing_found():

@@ -16,10 +16,12 @@ from backend.times import iso, stamp
 
 from . import test_chain
 from .conftest import agree, auth, schema_errors
+from .invariants import SETTLED_BY_HAND, check_invariants
 from .test_robustness import (
     BUSES,
     FOUND_FALSE,
     SCHED,
+    STEADY,
     Clock,
     FakeFactChecks,
     ManyUsers,
@@ -126,6 +128,7 @@ def test_a_recheck_settles_the_votes_before_the_publication_day_and_the_author_o
     record = store.get_post(post_id)
     assert record.settled_fact_check == FOUND_FALSE.claim_hash
     assert record.score["basis"] == "fact_check" and record.fact_check["next_recheck_at"] is None
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_published_verdict_is_what_every_reader_is_told_signed_in_or_not():
@@ -171,6 +174,7 @@ def test_the_same_verdict_passed_through_the_recheck_again_moves_no_count():
 
     assert (results(store, post_id), counts(store, ["user1", "user2", "user3"])) == settled
     assert author_counts(store) == author and store.entries_of(post_id) == entries
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_vote_that_holds_a_result_is_never_settled_again():
@@ -206,6 +210,7 @@ def test_a_post_that_holds_a_verdict_is_left_as_it_is_by_a_later_recheck(second_
     assert store.get_post(post_id) == post and store.entries_of(post_id) == entries
     assert (results(store, post_id), counts(store, ["user1", "user2", "user3"])) == settled
     assert author_counts(store) == author
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 class CommitFails(MemoryStore):
@@ -238,6 +243,7 @@ def test_a_verdict_whose_commit_fails_writes_nothing_and_the_next_run_settles_on
     assert results(store, post_id) == {"user1": "wrong", "user3": "right", "user2": None}
     assert counts(store, ["user1", "user3"]) == {"user1": (0, 1), "user3": (1, 0)}
     assert author_counts(store) == (0, 1, 0, 1)
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_verdict_without_a_review_date_settles_the_author_only():
@@ -248,6 +254,7 @@ def test_a_verdict_without_a_review_date_settles_the_author_only():
     assert set(counts(store, ["user1", "user2", "user3"]).values()) == {(0, 0)}
     assert author_counts(store) == (0, 1, 0, 1)
     assert store.get_post(post_id).settled_fact_check == FOUND_FALSE.claim_hash
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_mixed_rating_settles_nobody_and_marks_the_post():
@@ -261,6 +268,7 @@ def test_a_mixed_rating_settles_nobody_and_marks_the_post():
     assert set(counts(store, ["user1", "user2", "user3"]).values()) == {(0, 0)}
     assert author_counts(store) is None
     assert record.settled_fact_check == mixed.claim_hash
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_removed_author_is_not_updated_and_a_tombstone_keeps_its_place():
@@ -275,6 +283,7 @@ def test_a_removed_author_is_not_updated_and_a_tombstone_keeps_its_place():
     assert store.get_user("user1") == tombstone
     assert results(store, post_id)["user1"] == "wrong"
     assert counts(store, ["user3"]) == {"user3": (1, 0)}
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_a_lookup_that_breaks_the_record_is_not_searched_at_a_recheck():
@@ -301,6 +310,7 @@ def test_a_first_check_that_finds_a_verdict_settles_the_author_once():
     again = client.post("/checks", json={"url": BUSES}).json()
     assert again["from_cache"] is True and again["result"] == first["result"]
     assert author_counts(store) == (0, 1, 0, 1)
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 @pytest.mark.parametrize(
@@ -397,6 +407,7 @@ def test_a_recheck_without_a_verdict_leaves_the_days_votes_entry_open(lookup):
     assert (votes.cause, votes.entry_hash, votes.real_votes) == ("votes", None, 2)
     assert votes.at == iso(clock())
     assert store.get_post(post_id).real_votes == 2
+    assert check_invariants(store, SETTLED_BY_HAND) == []
 
 
 def test_a_verdict_equal_to_the_index_closes_the_open_entry_in_its_transaction():
@@ -428,6 +439,7 @@ def test_a_verdict_equal_to_the_index_closes_the_open_entry_in_its_transaction()
     assert "closed_at" not in closed
     record = client.app.state.service.store.get_post(post_id)
     assert record.score["basis"] == "fact_check" and record.voting_open is False
+    assert check_invariants(client.app.state.service.store, SETTLED_BY_HAND) == []
 
 
 def test_the_settlement_reads_nothing_more_without_a_verdict():

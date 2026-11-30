@@ -1,4 +1,4 @@
-"""Item six of the runbook (system design 4.2.5): an administrator, after checking a report,
+"""docs/runbook.md, section 6 (system design 4.2.5): an administrator, after checking a report,
 undoes a fact-check that was matched to the wrong post.
 
     python tools/correct_fact_check.py x:1845000000000000000 --env config/prod.env [--yes]

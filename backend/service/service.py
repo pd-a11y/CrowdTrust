@@ -170,7 +170,7 @@ class Service:
         return self.voiding.preview(uids)
 
     # ------------------------------------------------------------------ Corrections
-    # an administrator's operation (4.2.5, item six of the runbook): a script calls it, no route
+    # an administrator's operation (4.2.5; docs/runbook.md, section 6): a script calls it, no route
 
     def correct_fact_check(self, post_id: str) -> dict:
         return self.corrections.correct(post_id)

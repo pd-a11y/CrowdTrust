@@ -1,40 +1,40 @@
 # Runbook
 
-System design 4.2.5: the ten things to know when the service is running. The deployment itself is `docs/setup/deployment.md`; the end of the project `docs/decommissioning.md`.
+System design 4.2.5 and appendix C.8: the runbook states nine things, sections 1 to 9 in the design's order: on call, maintenance mode, rollback, key rotation, incidents, correcting a wrongly matched fact-check, a personal-data breach, voiding a group of suspicious accounts, and removing an author's record. Sections 10 and 11 are what the design describes beside the nine, the ways back after lost or damaged data: restoring the database, and repairing documents from point-in-time recovery. The deployment itself is `docs/setup/deployment.md`; the drills before the user test `docs/drills.md`; the end of the project `docs/decommissioning.md`.
 
 ## 1. On call
 
-During user testing, alerts (table 4.10) go to the Extension and Backend Lead, second the Coordinator and Test Lead; a response within an hour between 09:00 and 23:00 Malaysian time (to be confirmed). `infra/06-monitoring.sh` makes them (`docs/setup/deployment.md`, step 9) and sends each to every notification channel of the project: the email channels and the console's mobile app. The two alerts of the user test are created off: `infra/06-monitoring.sh user-test on` when the user test starts, `off` when it ends.
+During user testing, alerts (table 4.10) go to the Extension and Backend Lead, second the Coordinator and Test Lead; the person on call answers within an hour between 09:00 and 23:00 Malaysian time (C.8). Who is on call when, by name, is the rota that readiness item 8 confirms (`docs/readiness.md`); it is kept outside the repository, as the members' addresses are. `infra/06-monitoring.sh` makes them (`docs/setup/deployment.md`, step 9) and sends each to every notification channel of the project: the email channels and the console's mobile app. The two alerts of the user test are created off: `infra/06-monitoring.sh user-test on` when the user test starts, `off` when it ends.
 
-| Alert (`CrowdTrust: …`) | Fires when | Look at |
-|---|---|---|
-| 5xx share above 1% | more than 1% of the public service's answers are 5xx within 5 minutes | Cloud Run, Metrics; the request lines with `jsonPayload.status>=500`; section 3 if it began with a deployment |
-| p95 of POST /checks above 10 s | the 95th percentile of `POST /checks` is over 10 s within 15 minutes; it is taken from the request line's `ms`, since Cloud Run's own latency metric has no path | the request lines of `/checks` and their `calls`, by dependency |
-| external calls failing | more than 10 `external_failure` events of one `dependency` within 15 minutes | `jsonPayload.event="external_failure"` |
-| degraded checks above 20% | `degraded_check` events are more than a fifth of the `POST /checks` request lines within an hour | `"degraded_check"` (`kind`) and `"external_failure"` |
-| chain entry pending over 2 hours | a chain run's summary has `oldest_pending_seconds` above 7200 | the chain jobs' `run_summary`; the wallet |
-| wallet balance low | any `chain_balance_low` event (`reason`: under 0.05 ETH, or under 14 days at the last week's spending) | the chain jobs' `run_summary`: `balance_wei`, `balance_days_left`; top the wallet up |
-| scheduled job failing after its retries | more than 3 failed attempts of one Cloud Scheduler job within an hour | Cloud Scheduler's last runs; the internal service's lines |
-| recheck backlog above K | a recheck run ends with `due_left` above K (`RECHECK_BATCH`, 200) | the recheck's `run_summary` |
-| Firestore use above 80% of the free allowance | over the last 24 hours, one database's reads above 40,000, or its writes or deletes above 16,000 | Firestore, that database's Usage |
-| public service at 3 instances | the public service at `CLOUD_RUN_MAX_INSTANCES` for 10 minutes | Cloud Run, Metrics (instances) |
-| requests refused for lack of an instance | any 429 "no available instance" of Cloud Run within 5 minutes | Cloud Run's request log; Metrics |
-| rate_limited answers (user test only) | any `rate_limited` event | `limit` and `window`; the limits in `config/prod.env` |
-| a post became check_failed | any `check_failed` event within an hour | `post_id` and `model_version` |
-| more than 80 new checks a day | over 24 hours, more than 80 `check_done` events with `from_cache` false (the recheck's capacity, 4.2.1) | `"check_done"`; the recheck backlog follows |
-| clients failing to recognise posts | more than 5 `client_recognition_failures` reports within an hour, or one report whose `count` is above 5 | `client_version`: a release, or X changed its pages |
-| suspicious votes reported | any `suspicious_votes` event | section 8 |
-| GET /health failing (user test only) | the uptime check of the public service, made every 5 minutes, fails from more than one location for 10 minutes | Cloud Run, Revisions and Metrics; section 3 if it began with a deployment |
+| Alert (`CrowdTrust: …`) | Fires when | Look at | Answered in |
+|---|---|---|---|
+| 5xx share above 1% | more than 1% of the public service's answers are 5xx within 5 minutes | Cloud Run, Metrics; the request lines with `jsonPayload.status>=500`; section 3 if it began with a deployment | sections 1 and 3 |
+| p95 of POST /checks above 10 s | the 95th percentile of `POST /checks` is over 10 s within 15 minutes; it is taken from the request line's `ms`, since Cloud Run's own latency metric has no path | the request lines of `/checks` and their `calls`, by dependency | section 1 |
+| external calls failing | more than 10 `external_failure` events of one `dependency` within 15 minutes | `jsonPayload.event="external_failure"` | section 1 |
+| degraded checks above 20% | `degraded_check` events are more than a fifth of the `POST /checks` request lines within an hour | `"degraded_check"` (`kind`) and `"external_failure"` | section 1 |
+| chain entry pending over 2 hours | a chain run's summary has `oldest_pending_seconds` above 7200 | the chain jobs' `run_summary`; the wallet | section 1 |
+| wallet balance low | any `chain_balance_low` event (`reason`: under 0.05 ETH, or under 14 days at the last week's spending) | the chain jobs' `run_summary`: `balance_wei`, `balance_days_left`; top the wallet up | section 1 |
+| scheduled job failing after its retries | more than 3 failed attempts of one Cloud Scheduler job within an hour | Cloud Scheduler's last runs; the internal service's lines | section 1 |
+| recheck backlog above K | a recheck run ends with `due_left` above K (`RECHECK_BATCH`, 200) | the recheck's `run_summary` | section 1 |
+| Firestore use above 80% of the free allowance | over the last 24 hours, one database's reads above 40,000, or its writes or deletes above 16,000 | Firestore, that database's Usage | section 1 |
+| public service at 3 instances | the public service at `CLOUD_RUN_MAX_INSTANCES` for 10 minutes | Cloud Run, Metrics (instances) | section 1 |
+| requests refused for lack of an instance | any 429 "no available instance" of Cloud Run within 5 minutes | Cloud Run's request log; Metrics | section 1 |
+| rate_limited answers (user test only) | any `rate_limited` event | `limit` and `window`; the limits in `config/prod.env` | section 1 |
+| a post became check_failed | any `check_failed` event within an hour | `post_id` and `model_version` | section 1 |
+| more than 80 new checks a day | over 24 hours, more than 80 `check_done` events with `from_cache` false (the recheck's capacity, 4.2.1) | `"check_done"`; the recheck backlog follows | section 1 |
+| clients failing to recognise posts | more than 5 `client_recognition_failures` reports within an hour, or one report whose `count` is above 5 | `client_version`: a release, or X changed its pages | section 1 |
+| suspicious votes reported | any `suspicious_votes` event | section 8 | section 8 |
+| GET /health failing (user test only) | the uptime check of the public service, made every 5 minutes, fails from more than one location for 10 minutes | Cloud Run, Revisions and Metrics; section 3 if it began with a deployment | sections 1 and 3 |
 
 The monthly budget sends its email at 50%, 90% and 100% of the actual spend and at 100% of the forecast, to the billing account's administrators and to the project's email channels, the first five: a budget takes no other kind of channel, so it does not reach the console's mobile app.
 
 Three more, for things that should not happen at all (not rows of table 4.10):
 
-| Alert (`CrowdTrust: …`) | Fires when | Look at |
-|---|---|---|
-| the daily report failed | any `daily_report_failed` event | compute the report by hand (section 8) and report the defect |
-| the TTL missed rate-limit records | any `expired_rate_limits_deleted` event | the TTL policy on `rate_limits` (Firestore, TTL) |
-| an unhandled error | any `unhandled_error` event | its `kind`; the request lines at 503 |
+| Alert (`CrowdTrust: …`) | Fires when | Look at | Answered in |
+|---|---|---|---|
+| the daily report failed | any `daily_report_failed` event | compute the report by hand (section 8) and report the defect | section 8 |
+| the TTL missed rate-limit records | any `expired_rate_limits_deleted` event | the TTL policy on `rate_limits` (Firestore, TTL) | section 1 |
+| an unhandled error | any `unhandled_error` event | its `kind`; the request lines at 503 | section 1 |
 
 The nightly audit check is not an alert policy: it is the GitHub Actions workflow "Nightly audit check" (`.github/workflows/audit-nightly.yml`), which runs the outsider's check of `docs/chain/README.md` every night at 01:30 Malaysian time, and a failed run is its alarm. GitHub sends the failure of a scheduled run to the person who last changed the workflow's schedule, so the person on call watches the repository's Actions tab as well. The run's summary has the steps' lines: a failed step 1 to 3 names the example post's entry, a failed step 4 the day whose root differs; a day "not closed yet" means the daily job did not anchor it (Cloud Scheduler's last runs, the chain jobs' `run_summary`). A summary that says the check stopped before its steps, with "the chain could not be read" in the run's log, means the Sepolia node refused a query or did not answer: when the node's plan takes fewer blocks in one query than the check asks for, set `CHAIN_LOG_SPAN` in `config/prod.env` (`docs/chain/README.md`, "Checking the record"). Each failure is an incident (section 5), and the readiness list's item 10 starts again from zero (`docs/readiness.md`).
 
@@ -44,7 +44,7 @@ What the alerts miss, and what they only approximate:
 - Availability: "two failures in a row" has no direct form. The alert is Google's sample policy for an uptime check: more than one checker location failing, for 10 minutes, which is two checks in a row. A failure only one location sees raises nothing.
 - The scheduled jobs: failed attempts are counted by job, not by run, within one hour. A run that is lost failed four times, once and then its three retries. With the jobs' settings (`infra/04-scheduler.sh`: waits of 1, 2 and 4 minutes, by Cloud Scheduler's rule of doubling; each attempt at most 15 minutes, `CLOUD_RUN_JOBS_TIMEOUT`) the four failures fall within 52 minutes at the longest, so the hour holds them; a longer time limit or longer waits would need a longer window. For the chain batch, which runs every 15 minutes, four failed attempts of several runs within the hour raise the alert too, though each of those runs got through in the end.
 - Firestore's use and the new checks a day: the design counts both by the day (the free allowance is a day's), the alerts over the last 24 hours. Such an alert can come before the day's own count reaches its number, never after.
-- Firestore's free allowance is one database's, the first one made in the project (Google's page on Firestore's quotas). The alert counts each database apart, against the allowance's numbers: for a database made later, such as one restored from a backup, it tells the volume only, since that one is billed from its first read.
+- The Firestore alert counts each database apart, against the free allowance's numbers. The allowance is the first database's (section 10): for a database made later, such as one restored from a backup, the alert tells the volume only, since that one is billed from its first read.
 
 Each alert handled is recorded as section 5 says.
 
@@ -64,7 +64,7 @@ Reports of a problem. "Report a problem" is the operations channel (4.1.6): fact
 python tools/reports.py --env config/prod.env --since <the last day you read them>
 ```
 
-It prints one line per report, newest first: the day it was first sent, the post, the option, how many times the same report came, and the note (`--option different_claim`, `broken_link` or `other` keeps one option). A `different_claim` goes to section 6. An `other` that asks for an author's record or a pasted text to go goes to section 7, and must be done within 21 days of the report (4.1.7); a report itself is kept only 30 days (table 4.4), so copy the request into the incident record when you take it on.
+It prints one line per report, newest first: the day it was first sent, the post, the option, how many times the same report came, and the note (`--option different_claim`, `broken_link` or `other` keeps one option). A `different_claim` goes to section 6. An `other` that asks for an author's record or a pasted text to go goes to section 9, and must be done within 21 days of the report (4.1.7); a report itself is kept only 30 days (table 4.4), so write the day it was received into the incident record when you take it on (without the handle or the link, `docs/incidents/README.md`).
 
 ## 2. Maintenance mode
 
@@ -74,7 +74,7 @@ For work that must stop writes (a database restore, a contract change). Every pu
 infra/maintenance.sh on
 ```
 
-It pauses `crowdtrust-recheck`, `crowdtrust-chain-batch` and `crowdtrust-chain-daily`, then sets `MAINTENANCE_MODE=true` on `crowdtrust-api` and `crowdtrust-jobs` (`gcloud run services update <service> --update-env-vars MAINTENANCE_MODE=true`: a new revision of the same image, no build). Back with `infra/maintenance.sh off`, which sets it to `false` on both, then resumes the jobs. A merge meanwhile deploys the value in `config/prod.env`, so set it there too when the mode must outlast one.
+It pauses `crowdtrust-recheck`, `crowdtrust-chain-batch` and `crowdtrust-chain-daily`, then sets `MAINTENANCE_MODE=true` on `crowdtrust-api` and `crowdtrust-jobs` (`gcloud run services update <service> --update-env-vars MAINTENANCE_MODE=true`: a new revision of the same image, no build). Back with `infra/maintenance.sh off`, which sets it to `false` on both, then resumes the jobs that are paused (Cloud Scheduler pauses only a running job and resumes only a paused one, so the script reads each job's state first and leaves the others as they are). `infra/maintenance.sh public-on` is for the end of the project (`docs/decommissioning.md`, step 2): `MAINTENANCE_MODE=true` on `crowdtrust-api` alone, no job paused, so that the internal service still closes the last day; `off` undoes it too. A merge meanwhile deploys the value in `config/prod.env`, so set it there too when the mode must outlast one.
 
 The switch is a new revision, and a new revision gets the traffic only while the service's traffic follows its latest revision, as it does after a deployment that finished. After a rollback (section 3), or a deployment that stopped half-way, the traffic is pinned to an older revision and the switch would not reach it: the script then stops before it changes anything and names the service. Send the traffic to the latest revision first, once you are sure of that revision (`gcloud run services update-traffic <service> --region asia-southeast1 --to-latest`), or deploy, and run the script again.
 
@@ -97,11 +97,11 @@ The CD run's summary prints both commands with the services' names. The next mer
 Which service reads which key (4.1.7): `crowdtrust-api` reads `audit-hmac-key` and `factcheck-api-key`; `crowdtrust-jobs` reads all four, so `chain-private-key` and `chain-rpc-url` never reach the public process. Neither service starts without the HMAC key when it uses Firestore.
 
 - The fact-check API key, the RPC URL, the HMAC key: add a version in Secret Manager, then deploy a revision of every service that reads it (a merge, or `gcloud run services update <service> … --update-env-vars DEPLOYED_AT=$(date +%s)`); a service reads its secrets once at start. Rotating the HMAC key changes every post's pseudonym: the old events on the chain stay valid for the days they cover, the new ones use the new keys, and the outsider's check needs both (4.1.8).
-- The signing key: the contract's recorder is immutable, so a new key means a new contract: `python chain/deploy.py` with the new key, the address into `config/prod.env` and `docs/chain/README.md`, the key into `chain-private-key`.
+- The signing key: the contract's recorder is immutable, so a new key means a new contract: `python chain/deploy.py` with the new key, the address into `config/prod.env` and `docs/chain/README.md`, the key into `chain-private-key`. It is a contract change, so it is done in maintenance mode (section 2): with the jobs paused, no root goes to the old contract after its last day is read. In the same `config/prod.env`, `CHAIN_AUDIT_CONTRACTS` takes both contracts for the nightly audit check, `<the old contract> <the new contract>@<first day>` (`docs/chain/README.md`, "After a database restore": a new signing key takes the same line). The first day is the day after the last one whose root the old contract holds. The restore's report prints it for any old contract, in its line "The new contract's first day", and after a rotation it lists nothing lost: `CHAIN_RPC_URL=<the RPC URL> python tools/lost_entries.py --env config/prod.env --contract <the old contract> --from-block <its deployment block> --since <today>`, signed in as in section 6, step 2. The same day goes into the new contract's row in `docs/chain/README.md`. Without the two contracts the nightly check names the new one alone and fails on the days the old one holds.
 
 ## 5. Incidents
 
-Each alert handled leaves a file in `docs/incidents/` (`YYYY-MM-DD-<slug>.md`): the timeline, the cause, what was done, what changes. These are the evaluation chapter's material.
+4.2.5, C.8: each alert handled leaves a record in `docs/incidents/`, and so does each operation of sections 6 to 11 and each drill (`docs/drills.md`): the timeline, in Malaysian time, the cause, what was done, and what follows. `docs/incidents/README.md` says how a record is named, what each kind adds, and what a record never holds (an email, an IP address, a removed author's handle or text). The records are the evaluation chapter's material. A record is a pull request like any other change; during a restore (section 10) it waits until the restore's own pull request is merged.
 
 ## 6. Correcting a wrongly matched fact-check
 
@@ -134,29 +134,30 @@ A "Report a problem" with the option `different_claim` says a fact-check was mat
 
 The script writes through the store with your credentials, not through the API: the Data Access audit logs of Firestore record the writes under your account (C.2). Maintenance mode (section 2), which holds the routes, does not hold the script, and none is needed: the correction is one transaction, so a vote or a recheck on the same post comes either before it or after it. The script needs no key: the pseudonym comes from the post's history.
 
-## 7. Removing an author's record or a pasted text
+## 7. A personal-data breach
 
-UC-12 (4.1.7, table 4.4, C.2): an author asks for their record to go, or a report asks for a pasted text to go. It is done within 21 days of receiving the request, by one of the two administrators, with a personal account; the Data Access audit logs record the writes under that account.
+4.2.5: personal data held by the service (table 4.4) reached, or may have reached, someone it was not meant for. The design gives the steps and the deadlines of the PDPA's 2024 amendment (Personal Data Protection Commissioner, 2025):
 
-Checking an author's request. The author posts, publicly on their own account, the fixed sentence "Please remove my CrowdTrust record.", then sends Report a problem with Something else and the link of that post in the note. Read the proof post the way the system reads a post, through oEmbed:
+1. Maintenance mode on (section 2), so that nothing more is written while the rest is done:
 
-```bash
-curl -s "https://publish.twitter.com/oembed?url=<the proof post's link>"
-```
+   ```bash
+   infra/maintenance.sh on
+   ```
 
-Two things must hold: `author_url` is the account whose record is to be removed, and `html` contains the sentence. A post that is not public gives no answer, so the request cannot be checked; ask nothing more of the author, since the team does not reply to requests. Without both, nothing is removed: anyone could otherwise erase the record of an author with a poor one. A pasted text needs no proof post (table 4.4): the report itself names the text.
+2. Rotate the keys (section 4). Which of them depends on what leaked; what each rotation does:
+   - the fact-check API key (`factcheck-api-key`) and the node's address (`chain-rpc-url`): a new version in Secret Manager replaces the old one, and the next revision reads it; nothing else changes;
+   - the signing key (`chain-private-key`): the contract's recorder is immutable, so a new signing key means a new contract (`python chain/deploy.py`, its address in `config/prod.env` and `docs/chain/README.md`, and both contracts in `CHAIN_AUDIT_CONTRACTS`, as section 4 says); the old contract's events stay valid for the days they cover;
+   - the HMAC key (`audit-hmac-key`): a new version changes every post's pseudonym from then on; the events already on the chain keep the old one, and the outsider's check needs both (4.1.8).
+3. Tell the Personal Data Protection Commissioner within 72 hours.
+4. Where the breach causes or may cause significant harm to the people whose data it is, tell them too, within seven days after telling the Commissioner.
+5. Record it (section 5): what leaked, from where and when, which keys were rotated, and when the Commissioner and the people concerned were told.
 
-Running the removal. From a plain shell (no `CROWDTRUST_STORE` of its own), signed in with `gcloud auth application-default login` and with `GOOGLE_CLOUD_PROJECT` set to the project, first without `--yes`, which only reads and prints the posts, their history entries and votes, and the writes each takes:
+Section 2 ends maintenance mode once the keys are rotated.
 
-```bash
-python tools/erase.py author <handle> --env config/prod.env
-```
+What the design leaves open, for a person to settle before the user test (readiness item 8, `docs/readiness.md`):
 
-then the same with `--yes`. For a pasted text, `post <post_id>` (the `text:` id the report names) in place of `author <handle>`. The author's tombstone, `{handle, removed}`, is written first; then each post is erased in one transaction: its history entries become tombstones that keep their leaves in the Merkle log, and its document, its `k_post` and its votes are deleted. A post too large for one transaction (2E + V + 1 writes above 500: E history entries, V votes) is printed and not erased; the exit status is then 1. A run that stops half-way is run again: it writes the same tombstone and finds only the posts not yet erased.
-
-The script writes through the store, not through the API, so maintenance mode (section 2), which holds the routes, does not hold it, and it needs none: each post is erased in one transaction, which a vote or a check of the same post either precedes or follows, and the author's tombstone is written before any post, so a check meanwhile already scores the author as removed.
-
-Afterwards. Run the removal once more without `--yes`: it must report 0 posts. A check of one of the author's posts that was running during the removal can leave that post behind, and the same command with `--yes` erases it. Then run the outsider's check (`tools/verify_audit.py`) on any other post, with `--day` yesterday and `--from-block` the contract's deployment block (`docs/chain/README.md`): every step passes, and step 4 prints the erased entries of each day and in all. The removed posts answer 404; a later check of one of them starts again with a new `k_post`, so a new pseudonym and history, and scores the author as removed. The events already on the chain stay; nobody can tie them to the post once its `k_post` is gone. The removal is complete once the backups' and PITR's retention has passed (4.2.5). Record the request and the run in `docs/incidents/`; the author may then delete the proof post.
+- who tells the Commissioner, and through which form, as the Commissioner's own guidance gives it;
+- who judges whether the breach causes or may cause significant harm, and so whether the people concerned are told.
 
 ## 8. Voiding a group of suspicious accounts
 
@@ -189,9 +190,33 @@ Afterwards. Run the removal once more without `--yes`: it must report 0 posts. A
 
 The script writes through the store with your credentials, not through the API (as in section 6): the Data Access audit logs record the writes under your account, and maintenance mode does not hold it. Unlike deleting an account, voiding keeps the record and the votes on closed posts, and the account cannot vote again.
 
-## 9. Restoring the database
+## 9. Removing an author's record or a pasted text
 
-4.2.5, C.8. When data is lost or corrupted and a point repair (section 10) cannot mend it: many documents, an error whose minute is not known, a post whose history has moved on since, or a whole collection gone. A restore always takes the whole database to one moment, never one collection: a post and its history are written by the same transaction (I1). It writes a new database; the old one is kept, as it is, and never deleted by the restore.
+UC-12 (4.1.7, table 4.4, C.2): an author asks for their record to go, or a report asks for a pasted text to go. It is done within 21 days of receiving the request, by one of the two administrators, with a personal account; the Data Access audit logs record the writes under that account.
+
+Checking an author's request. The author posts, publicly on their own account, the fixed sentence "Please remove my CrowdTrust record.", then sends Report a problem with Something else and the link of that post in the note. Read the proof post the way the system reads a post, through oEmbed:
+
+```bash
+curl -s "https://publish.twitter.com/oembed?url=<the proof post's link>"
+```
+
+Two things must hold: `author_url` is the account whose record is to be removed, and `html` contains the sentence. A post that is not public gives no answer, so the request cannot be checked; ask nothing more of the author, since the team does not reply to requests. Without both, nothing is removed: anyone could otherwise erase the record of an author with a poor one. A pasted text needs no proof post (table 4.4): the report itself names the text.
+
+Running the removal. From a plain shell (no `CROWDTRUST_STORE` of its own), signed in with `gcloud auth application-default login` and with `GOOGLE_CLOUD_PROJECT` set to the project, first without `--yes`, which only reads and prints the posts, their history entries and votes, and the writes each takes:
+
+```bash
+python tools/erase.py author <handle> --env config/prod.env
+```
+
+then the same with `--yes`. For a pasted text, `post <post_id>` (the `text:` id the report names) in place of `author <handle>`. The author's tombstone, `{handle, removed}`, is written first; then each post is erased in one transaction: its history entries become tombstones that keep their leaves in the Merkle log, and its document, its `k_post` and its votes are deleted. A post too large for one transaction (2E + V + 1 writes above 500: E history entries, V votes) is printed and not erased; the exit status is then 1. A run that stops half-way is run again: it writes the same tombstone and finds only the posts not yet erased.
+
+The script writes through the store, not through the API, so maintenance mode (section 2), which holds the routes, does not hold it, and it needs none: each post is erased in one transaction, which a vote or a check of the same post either precedes or follows, and the author's tombstone is written before any post, so a check meanwhile already scores the author as removed.
+
+Afterwards. Run the removal once more without `--yes`: it must report 0 posts. A check of one of the author's posts that was running during the removal can leave that post behind, and the same command with `--yes` erases it. Then run the outsider's check (`tools/verify_audit.py`) on any other post, with `--day` yesterday and `--from-block` the contract's deployment block (`docs/chain/README.md`): every step passes, and step 4 prints the erased entries of each day and in all. The removed posts answer 404; a later check of one of them starts again with a new `k_post`, so a new pseudonym and history, and scores the author as removed. The events already on the chain stay; nobody can tie them to the post once its `k_post` is gone. The removal is complete once the backups' and PITR's retention has passed (4.2.5). Record the request and the run in `docs/incidents/` (section 5), without the handle, the text or a link; the author may then delete the proof post.
+
+## 10. Restoring the database
+
+4.2.5, C.8. When data is lost or corrupted and a point repair (section 11) cannot mend it: many documents, an error whose minute is not known, a post whose history has moved on since, or a whole collection gone. A restore always takes the whole database to one moment, never one collection: a post and its history are written by the same transaction (I1). It writes a new database; the old one is kept, as it is, and never deleted by the restore. Firestore's free allowance is one database's, the first one made in the project; when that one is deleted, the next database created gets it (Google's page on Firestore's quotas, read on 30 November 2026): from the restore on, the service's reads and writes go to the new database and are billed from the first one, and deleting the old database later does not move the allowance to the restored one. The monthly budget of section 1 is what watches that cost; the Firestore alert of section 1 counts each database apart (it reads the per-database metrics), so it goes on with the new database.
 
 Two sources. A daily backup, kept 14 days, loses everything since it was taken: at most a day. Point-in-time recovery, the database as it was at a whole minute of the last 7 days, loses at most the minute before the error. Prefer the minute when the error's time is known. The minute cannot be earlier than the database's earliest version (`gcloud firestore databases describe --database=<FIRESTORE_DATABASE>` shows `earliestVersionTime`): a database that was itself restored keeps no minute from before its restore, and earlier minutes are in the database it replaced.
 
@@ -234,7 +259,7 @@ What users see meanwhile: maintenance mode, every route 503 with `Retry-After: 3
    ```
 
    It prints each lost entry, the days whose roots the new contract will hold instead, and the new contract's first day.
-7. The contracts' table in `docs/chain/README.md`: a row for the new contract, with its deployment block, the first day step 6 printed and "database restore" as the reason.
+7. The contracts' table in `docs/chain/README.md`: a row for the new contract, with its deployment block, the first day step 6 printed and "database restore" as the reason. In the same `config/prod.env`, `CHAIN_AUDIT_CONTRACTS` takes both contracts for the nightly audit check, `<the old contract> <the new contract>@<first day>` (`docs/chain/README.md`, "After a database restore").
 8. The pull request with the three files. Its merge deploys, in CD's step 4, the rules, the indexes and the TTL policies to the new database (a backup holds no TTL policy and no security rules, C.8), then revisions of both services that use the new database and the new contract; once the smoke test passes they take the traffic and the routes reopen.
 9. Maintenance off: the three jobs resume.
 
@@ -250,11 +275,11 @@ What users see meanwhile: maintenance mode, every route 503 with `Retry-After: 3
 
 11. The incident record (section 5): the cause, the source and the moment restored to, the new database's id, the old and the new contract, the lost entries step 6 printed, the check of step 10, and the times of steps 1 and 8.
 
-What comes back with the restore, and is done again: anything erased after the restore moment. An author's record or a pasted text removed since (section 7) and accounts voided since (section 8) are in the incident records: run them again. An account deleted since (`DELETE /me`) is gone from Firebase Authentication, but its record and votes are back in the restored database, and no tool here finds them: write it in the incident record as open, with the restore moment.
+What comes back with the restore, and is done again: anything erased after the restore moment. An author's record or a pasted text removed since (section 9) and accounts voided since (section 8) are in the incident records: run them again. An account deleted since (`DELETE /me`) is gone from Firebase Authentication, but its record and votes are back in the restored database, and no tool here finds them: write it in the incident record as open, with the restore moment.
 
-The restored database is a second database in the project, billed by Firestore's pricing (4.2.5): the free quota belongs to the database created first. The old database is deleted only once the restore is checked, by hand (`docs/decommissioning.md` names every database to delete at the end).
+The old database is deleted only once the restore is checked, by hand (`docs/decommissioning.md` names every database to delete at the end).
 
-## 10. Repairing documents from point-in-time recovery
+## 11. Repairing documents from point-in-time recovery
 
 4.2.5: for the system's own errors, such as a job that wrote a wrong field into some posts at a known time. The documents are read as they were at the whole minute before the error and written back. The minute is one that point-in-time recovery still keeps: within the last 7 days and not before the database's earliest version, which after a restore is the restore itself (`gcloud firestore databases describe --database=<FIRESTORE_DATABASE>` shows `earliestVersionTime`; earlier minutes are in the database the restore replaced). The rest of the database is not touched, and no maintenance mode is needed: the writes of a call are one transaction, which writes only while every document still is the version the script read, so a vote or a check that arrives in between is never overwritten.
 
@@ -279,12 +304,12 @@ What it refuses, for the whole call and before any write (exit 1):
 - a collection the store does not have, and more than 100 documents;
 - a minute that is not whole, is in the future, or is older than 7 days (point-in-time recovery keeps one version a minute for 7 days), and a minute the database cannot be read at, which is what a minute from before its earliest version gives;
 - a document that did not exist at that minute: the script writes documents back and never deletes one;
-- a document that does not exist now: an erasure (section 7), an account's deletion (`DELETE /me`) or the TTL removed it after that minute, and writing it back would undo that;
-- a `users` document that is now the tombstone of a deleted account, and an `authors` document that is now the mark of a removed author (section 7): neither record is ever written again;
+- a document that does not exist now: an erasure (section 9), an account's deletion (`DELETE /me`) or the TTL removed it after that minute, and writing it back would undo that;
+- a `users` document that is now the tombstone of a deleted account, and an `authors` document that is now the mark of a removed author (section 9): neither record is ever written again;
 - a post (`posts` or `history`) whose history has an entry written after that minute, including the day's votes entry, whose time moves with each vote (table 4.7). Writing the post back alone would leave a score that is not its last entry's (I1) and a hash chain that no longer continues (I6);
 - a `history` entry that was closed or recorded on the chain after that minute, and a `day_anchors` document whose root was sent or recorded after it: written back, either would be sent to the chain a second time (I4).
 
-For the last two, restore the whole database to that minute instead (section 9).
+For the last two, restore the whole database to that minute instead (section 10).
 
 What it does not check, and you do: a vote written back alone does not change its post's totals.
 

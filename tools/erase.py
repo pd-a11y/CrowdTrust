@@ -1,5 +1,6 @@
 """Remove an author's record, or erase one post (UC-12, table 4.4, system design C.2), as an
-administrator, with a personal account, after the request has been checked (docs/runbook.md).
+administrator, with a personal account, after the request has been checked (docs/runbook.md,
+section 9).
 
     python tools/erase.py author sample_city_news --env config/prod.env
     python tools/erase.py author sample_city_news --env config/prod.env --yes

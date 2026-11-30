@@ -1,5 +1,5 @@
 """Repairing documents from point-in-time recovery (system design 4.2.5, docs/runbook.md section
-10): after one of the system's own errors, such as a job that wrote a wrong field, an
+11): after one of the system's own errors, such as a job that wrote a wrong field, an
 administrator reads the affected documents as they were at the minute before the error and writes
 them back.
 
@@ -30,7 +30,7 @@ It refuses the whole call, before any write, for:
   nothing but its chain status (I4), and written back either would be sent a second time.
 
 For the last two the answer is the whole database to one moment, infra/restore.sh (docs/runbook.md,
-section 9).
+section 10).
 
 The writes of a call are one transaction, which writes only while every one of the documents
 still is the version the script read and checked: all are written, or none. A vote or a check

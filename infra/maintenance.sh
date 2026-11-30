@@ -7,7 +7,18 @@
 # writes" would not hold. Each service change is a new revision of the running image, with no
 # build (C.8).
 #
-#   infra/maintenance.sh on|off
+#   infra/maintenance.sh on|off|public-on
+#
+# `public-on` is for the end of the project (docs/decommissioning.md, step 2): MAINTENANCE_MODE=true
+# on the public service only, and no job paused, so that the extensions still installed are refused
+# while the internal service still closes the last day and sends its root. `off` undoes it as it
+# undoes `on`.
+#
+# Cloud Scheduler pauses only a job that is ENABLED and resumes only one that is PAUSED (the
+# reference pages of the API's pause and resume), so each job's state is read first: `on` pauses
+# the jobs that run, `off` resumes the jobs that are paused, and the others are left as they are.
+# After `public-on` no job is paused, so `off` resumes none. The state is read with
+# `--format 'value(state)'`, the Job resource's field: to be confirmed on the real project.
 #
 # A merge to main meanwhile deploys the value in config/prod.env: set MAINTENANCE_MODE=true there
 # too when the mode must outlast one.
@@ -29,9 +40,9 @@ traffic = json.load(sys.stdin)["spec"].get("traffic") or []
 sys.exit(0 if any(t.get("latestRevision") and t.get("percent") == 100 for t in traffic) else 1)'
 }
 
-reachable() { # stops unless the switch would reach the serving revision of both services
+reachable() { # services...: stops unless the switch would reach the serving revision of each
   local service pinned=0
-  for service in "${SERVICES[@]}"; do
+  for service in "$@"; do
     if ! follows_latest "$service"; then
       echo "$service: its traffic is pinned to an older revision, so a new revision would get none." >&2
       pinned=1
@@ -45,38 +56,57 @@ reachable() { # stops unless the switch would reach the serving revision of both
   fi
 }
 
-set_mode() { # true or false
-  local service
-  for service in "${SERVICES[@]}"; do
+set_mode() { # true or false, then the services
+  local mode="$1" service
+  shift
+  for service in "$@"; do
     gcloud run services update "$service" --region "$GCP_REGION" \
-      --update-env-vars "MAINTENANCE_MODE=$1" --quiet >/dev/null
-    echo "$service: MAINTENANCE_MODE=$1"
+      --update-env-vars "MAINTENANCE_MODE=$mode" --quiet >/dev/null
+    echo "$service: MAINTENANCE_MODE=$mode"
   done
 }
 
-scheduler_jobs() { # pause or resume
-  local name
+job_state() { # job: ENABLED, PAUSED or another state of Cloud Scheduler's
+  gcloud scheduler jobs describe "$1" --location "$GCP_REGION" --format 'value(state)' | tr -d '\r'
+}
+
+scheduler_jobs() { # pause or resume: each job in the state the action takes, the others left
+  local action="$1" from name state
+  if [ "$action" = pause ]; then from=ENABLED; else from=PAUSED; fi
   for name in "${JOBS[@]}"; do
-    gcloud scheduler jobs "$1" "$name" --location "$GCP_REGION" --quiet >/dev/null
-    echo "$name: $1d"
+    # Read in an assignment of its own: inside the test of the `if`, a failed describe would leave
+    # the state empty with no error, and the script would go on with the job neither paused nor
+    # resumed. Here `set -euo pipefail` (lib.sh) stops it.
+    state="$(job_state "$name")"
+    if [ "$state" = "$from" ]; then
+      gcloud scheduler jobs "$action" "$name" --location "$GCP_REGION" --quiet >/dev/null
+      echo "$name: ${action}d"
+    else
+      echo "$name: not $from, left as it is"
+    fi
   done
 }
 
 case "${1:-}" in
   on)
-    reachable
+    reachable "${SERVICES[@]}"
     say "The three jobs paused, then both services in maintenance"
     scheduler_jobs pause
-    set_mode true
+    set_mode true "${SERVICES[@]}"
+    ;;
+  public-on)
+    reachable "$CLOUD_RUN_SERVICE"
+    say "The public service in maintenance; the internal service and the jobs go on"
+    set_mode true "$CLOUD_RUN_SERVICE"
     ;;
   off)
-    reachable
-    say "Both services out of maintenance, then the three jobs resumed"
-    set_mode false
+    reachable "${SERVICES[@]}"
+    say "Both services out of maintenance, then the paused jobs resumed"
+    set_mode false "${SERVICES[@]}"
     scheduler_jobs resume
     ;;
   *)
-    echo "usage: infra/maintenance.sh on|off" >&2
+    echo "usage: infra/maintenance.sh on|off|public-on" >&2
     exit 2
     ;;
 esac

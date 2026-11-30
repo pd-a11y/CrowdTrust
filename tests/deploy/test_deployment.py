@@ -407,7 +407,7 @@ def test_maintenance_pauses_the_three_jobs_and_holds_both_services():
     jobs = set(re.findall(r"^job (crowdtrust-[a-z-]+) ", scheduler, re.MULTILINE))
     assert len(jobs) == 3 and all(job in script for job in jobs)
     assert 'SERVICES=("$CLOUD_RUN_SERVICE" "$CLOUD_RUN_JOBS_SERVICE")' in script
-    assert '--update-env-vars "MAINTENANCE_MODE=$1"' in script
+    assert '--update-env-vars "MAINTENANCE_MODE=$mode"' in script
     on = script[script.index("  on)") : script.index("  off)")]
     off = script[script.index("  off)") :]
     assert on.index("scheduler_jobs pause") < on.index("set_mode true")
@@ -424,10 +424,11 @@ FOLLOWS_LATEST = [{"latestRevision": True, "percent": 100}]
 PINNED = [{"revisionName": "crowdtrust-api-0a1b2c3-41", "percent": 100}]
 
 
-def run_maintenance(tmp_path, mode, traffic):
+def run_maintenance(tmp_path, mode, traffic, jobs="ENABLED", describe_fails=False):
     """infra/maintenance.sh in a copy of the repository's infra/ and config/, with a project named,
-    and a `gcloud` that answers `run services describe` with `traffic` and logs every call.
-    Returns the finished process and the calls that change something."""
+    and a `gcloud` that answers `run services describe` with `traffic`, `scheduler jobs describe`
+    with the state `jobs` for every job (or, with `describe_fails`, with an error and exit 1), and
+    logs every call. Returns the finished process and the calls that change something."""
     root = tmp_path / "repo"
     shutil.copytree(ROOT / "infra", root / "infra")
     (root / "config").mkdir()
@@ -440,9 +441,15 @@ def run_maintenance(tmp_path, mode, traffic):
     log = tmp_path / "gcloud.log"
     described = tmp_path / "service.json"
     described.write_text(json.dumps({"spec": {"traffic": traffic}}), encoding="utf-8")
+    job_answer = (
+        'echo "ERROR: (gcloud.scheduler.jobs.describe) PERMISSION_DENIED" >&2; exit 1'
+        if describe_fails
+        else f'echo "{jobs}"'
+    )
     scripts = {
         "gcloud": f'echo "$*" >> "{log.as_posix()}"\n'
-        f'if [ "$1 $2 $3" = "run services describe" ]; then cat "{described.as_posix()}"; fi\n',
+        f'if [ "$1 $2 $3" = "run services describe" ]; then cat "{described.as_posix()}"; fi\n'
+        f'if [ "$1 $2 $3" = "scheduler jobs describe" ]; then {job_answer}; fi\n',
         # The scripts take python3 when there is one; this is the interpreter running the tests.
         "python3": f'exec "{pathlib.Path(sys.executable).as_posix()}" "$@"\n',
     }
@@ -474,7 +481,7 @@ def test_maintenance_on_pauses_the_jobs_and_then_switches_both_services(tmp_path
 
 @needs_bash
 def test_maintenance_off_switches_both_services_and_then_resumes_the_jobs(tmp_path):
-    done, changes = run_maintenance(tmp_path, "off", FOLLOWS_LATEST)
+    done, changes = run_maintenance(tmp_path, "off", FOLLOWS_LATEST, jobs="PAUSED")
     assert done.returncode == 0, done.stderr
     kinds = [" ".join(call.split()[:3]) for call in changes]
     assert kinds == ["run services update"] * 2 + ["scheduler jobs resume"] * 3
@@ -492,6 +499,73 @@ def test_maintenance_changes_nothing_while_traffic_is_pinned_to_an_older_revisio
     assert "crowdtrust-api: its traffic is pinned" in done.stderr
     assert "crowdtrust-jobs: its traffic is pinned" in done.stderr
     assert "Nothing was changed" in done.stderr
+
+
+@needs_bash
+def test_public_maintenance_holds_the_public_service_alone_and_pauses_no_job(tmp_path):
+    """The end of the project (docs/decommissioning.md, step 2): the extensions still installed are
+    refused, while the internal service and its jobs close the last day."""
+    done, changes = run_maintenance(tmp_path, "public-on", FOLLOWS_LATEST)
+    assert done.returncode == 0, done.stderr
+    assert len(changes) == 1
+    (update,) = changes
+    assert update.startswith("run services update crowdtrust-api ")
+    assert "--update-env-vars MAINTENANCE_MODE=true" in update
+
+
+@needs_bash
+def test_public_maintenance_changes_nothing_while_the_public_traffic_is_pinned(tmp_path):
+    done, changes = run_maintenance(tmp_path, "public-on", PINNED)
+    assert done.returncode == 1
+    assert changes == []
+    assert "crowdtrust-api: its traffic is pinned" in done.stderr
+    assert "Nothing was changed" in done.stderr
+
+
+@needs_bash
+def test_off_after_public_maintenance_reopens_both_services_and_resumes_no_running_job(tmp_path):
+    """After public-on every job still runs (ENABLED); Cloud Scheduler resumes only a PAUSED job,
+    so off leaves them as they are."""
+    done, changes = run_maintenance(tmp_path, "off", FOLLOWS_LATEST, jobs="ENABLED")
+    assert done.returncode == 0, done.stderr
+    assert [" ".join(call.split()[:4]) for call in changes] == [
+        "run services update crowdtrust-api",
+        "run services update crowdtrust-jobs",
+    ]
+    assert all("MAINTENANCE_MODE=false" in call for call in changes)
+    assert done.stdout.count("not PAUSED, left as it is") == 3
+
+
+@needs_bash
+def test_on_leaves_a_job_that_is_already_paused(tmp_path):
+    """A job paused by hand (the recheck at the end of the project) is not paused again: Cloud
+    Scheduler pauses only an ENABLED job."""
+    done, changes = run_maintenance(tmp_path, "on", FOLLOWS_LATEST, jobs="PAUSED")
+    assert done.returncode == 0, done.stderr
+    assert [" ".join(call.split()[:3]) for call in changes] == ["run services update"] * 2
+
+
+@needs_bash
+def test_on_stops_before_any_service_changes_when_a_job_state_cannot_be_read(tmp_path):
+    """A failed `scheduler jobs describe` (permission, network, a job that does not exist) stops
+    `on` before the services go to 503: "no writes" would not hold with the jobs still running."""
+    done, changes = run_maintenance(tmp_path, "on", FOLLOWS_LATEST, describe_fails=True)
+    assert done.returncode != 0
+    assert not any(call.startswith("run services update") for call in changes)
+    assert not any(call.startswith("scheduler jobs pause") for call in changes)
+    assert "left as it is" not in done.stdout
+    assert "PERMISSION_DENIED" in done.stderr
+
+
+@needs_bash
+def test_off_fails_rather_than_leave_the_jobs_paused_in_silence(tmp_path):
+    """After a restore, a failed `scheduler jobs describe` must not end `off` with success and the
+    three jobs still paused: it exits non-zero, and no job is said to be resumed or left."""
+    done, changes = run_maintenance(tmp_path, "off", FOLLOWS_LATEST, describe_fails=True)
+    assert done.returncode != 0
+    assert not any(call.startswith("scheduler jobs resume") for call in changes)
+    assert not re.search(r"(?m)^crowdtrust-[a-z-]+: resumed$", done.stdout)
+    assert "left as it is" not in done.stdout
 
 
 # ---------------------------------------------------------------- 01-project.sh: logs, audit logs

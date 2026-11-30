@@ -8,11 +8,18 @@ and the event's vote counts; step 4 rebuilds the Merkle log day by day and compa
 and count with its DayRecorded event. A removed post's entries are tombstones: their leaves, marked
 erased, are checked by their place in the log only, and step 4 reports how many there are, so a
 lawful erasure is told apart from tampering (4.1.8).
+
+After a database restore the contract is replaced (4.2.5, table 4.14 R16), so the record can span
+more than one contract: each is a `Segment`, the contract and the first day whose root it holds.
+Steps 2 and 3 take an entry's event from whichever contract holds it; step 4 takes each day's root
+from the contract whose segment covers the day. What an earlier contract holds after the next one
+began (entries the restore lost, roots it superseded) is reported as information, never a failure.
 """
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
+from ..times import day_of
 from .audit import CAUSES, ZERO, MerkleLog, audit_fields, entry_hash, leaf_hash, unix_seconds
 
 # Table 4.10: an entry waiting for the chain longer than this is late. The script reports it
@@ -186,6 +193,93 @@ def passed(findings: list[Finding]) -> bool:
 def late(findings: list[Finding]) -> list[Finding]:
     """The entries recorded, or still waiting, more than two hours after their time."""
     return [f for f in findings if f.late]
+
+
+def day_label(day: int) -> str:
+    """A DayRecorded event's day (YYYYMMDD, an integer) as YYYY-MM-DD."""
+    text = str(day)
+    return f"{text[:4]}-{text[4:6]}-{text[6:]}"
+
+
+def malaysian_day(at: int) -> str:
+    """The Malaysian day (4.1.4) of a ScoreRecorded event's `at`, in Unix seconds: the event
+    carries no day of its own, and an entry's day is the day of its time."""
+    return day_of(datetime.fromtimestamp(int(at), UTC))
+
+
+# ---- more than one contract (4.2.5: a restore replaces the contract)
+
+
+@dataclass(frozen=True)
+class Segment:
+    """One contract of the audit trail and the first day (YYYY-MM-DD, Malaysian) whose root it
+    holds. The contract in use from the beginning has no first day; each later one starts on the
+    day after the last one whose root the contract before it holds as the database has it, and
+    the log's count goes on from there (tools/lost_entries.py prints that day).
+    """
+
+    address: str
+    first_day: str | None = None
+
+
+def segment_of(segments: list[Segment], day: str) -> int:
+    """The index of the segment that covers `day`: the last one whose first day is on or before
+    it, or the first segment for a day before every later one began."""
+    covering = 0
+    for index, segment in enumerate(segments):
+        if segment.first_day is not None and segment.first_day <= day:
+            covering = index
+    return covering
+
+
+def roots_by_segment(segments: list[Segment], day_events: list[list[dict]]) -> dict[str, dict]:
+    """Step 4's DayRecorded event of each day, by YYYY-MM-DD, taken from the contract whose
+    segment covers the day. `day_events[i]` are the events of `segments[i]`'s contract; a root an
+    earlier contract holds for a day a later one covers is left out (`superseded_roots`)."""
+    chosen = {}
+    for index, events in enumerate(day_events):
+        for event in events:
+            label = day_label(event["day"])
+            if segment_of(segments, label) == index:
+                chosen[label] = event
+    return chosen
+
+
+def lost_after_restore(
+    segments: list[Segment], score_events: list[list[dict]], history: dict
+) -> list[str]:
+    """For one post: the ScoreRecorded events of an earlier contract, timed on or after the next
+    contract's first day, whose hash is no entry of the history. They were recorded before the
+    restore and the restored database no longer has them (4.2.5, the third layer). Information:
+    it fails no step. `score_events[i]` are the post's events on `segments[i]`'s contract."""
+    hashes = {e["entry_hash"] for e in history["entries"] if e["entry_hash"]}
+    notes = []
+    for index, events in enumerate(score_events[:-1]):
+        start = segments[index + 1].first_day
+        for event in events:
+            day = malaysian_day(event["at"])
+            if day >= start and _hex(event["entryHash"]) not in hashes:
+                notes.append(
+                    f"{day}: the entry {_hex(event['entryHash'])} on {segments[index].address} "
+                    "was recorded before the restore; no longer in the history"
+                )
+    return notes
+
+
+def superseded_roots(segments: list[Segment], day_events: list[list[dict]]) -> list[str]:
+    """The days from a later contract's first day on for which an earlier contract also holds a
+    root: the restore superseded those roots, and step 4 reads the later contract's.
+    Information: it fails no step."""
+    notes = []
+    for index, events in enumerate(day_events[:-1]):
+        start = segments[index + 1].first_day
+        for event in events:
+            label = day_label(event["day"])
+            if label >= start:
+                notes.append(
+                    f"{label}: the root on {segments[index].address} was superseded by the restore"
+                )
+    return notes
 
 
 def collect_days(fetch, day: str, limit: int = 3660) -> list[dict]:

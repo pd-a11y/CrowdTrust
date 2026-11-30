@@ -15,6 +15,18 @@ lawful erasure is not taken for tampering. A removed post's own history is 404, 
 cannot run: the script then stops with "no history". Entries recorded or waiting more than two hours
 after their time are listed as late, which fails no step. The exit status is 0 when every step
 passes and 1 otherwise.
+
+After a database restore the service records on a new contract (system design 4.2.5, table 4.14
+R16), and the record spans both. Name each contract with its own --contract, in the order they
+were used: the first as its address, every later one as its address, `@`, and the first day whose
+root it holds (YYYY-MM-DD, Malaysian; docs/chain/README.md lists them):
+
+    python tools/verify_audit.py ... --contract 0xOld --contract 0xNew@2026-12-02 <post>
+
+Steps 2 and 3 then find each entry's event on whichever contract holds it, and step 4 takes each
+day's root from the contract in use on that day. What an earlier contract holds from the next one's
+first day on is printed after the steps: the entries recorded before the restore and no longer in
+the history, and the roots the restore superseded. Neither fails a step.
 """
 
 import argparse
@@ -24,17 +36,21 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from backend.pipeline.verify import (  # noqa: E402
     Finding,
+    Segment,
     check_days,
     check_history,
     collect_days,
     late,
+    lost_after_restore,
     passed,
+    roots_by_segment,
+    superseded_roots,
 )
 from backend.service.post_id import x_post_id  # noqa: E402
 
@@ -64,35 +80,77 @@ def api_fetcher(base: str):
     return fetch
 
 
-def day_label(day: int) -> str:
-    text = str(day)
-    return f"{text[:4]}-{text[4:6]}-{text[6:]}"
-
-
 def yesterday() -> str:
     return (datetime.now(UTC).astimezone(MALAYSIA).date() - timedelta(days=1)).isoformat()
 
 
-def run(args, fetch=None, reader=None, now=None) -> int:
-    """The four steps. `fetch(path)`, `reader` (score_events, day_events) and `now` can be
-    injected, so the tests run this against the test client and an in-process chain.
+def contract_argument(text: str) -> Segment:
+    """One --contract: an address, or an address, `@` and the first day whose root that contract
+    holds (YYYY-MM-DD). A malformed day is a usage error."""
+    address, at, first_day = text.partition("@")
+    if not address:
+        raise argparse.ArgumentTypeError(f"no address in {text!r}")
+    if not at:
+        return Segment(address)
+    try:
+        well_formed = date.fromisoformat(first_day).isoformat() == first_day
+    except ValueError:
+        well_formed = False
+    if not well_formed:
+        raise argparse.ArgumentTypeError(f"not a day (YYYY-MM-DD) after @: {first_day!r}")
+    return Segment(address, first_day)
+
+
+def order_problem(segments: list[Segment]) -> str | None:
+    """Why the contracts cannot be the record's segments, or None: the first has no day, every
+    later one has one, each day is later than the one before, and no contract is named twice."""
+    if segments[0].first_day is not None:
+        return "the first --contract is the one in use from the beginning: give it no day"
+    previous = None
+    for segment in segments[1:]:
+        if segment.first_day is None:
+            return f"--contract {segment.address} needs @ and the first day whose root it holds"
+        if previous is not None and segment.first_day <= previous:
+            return f"--contract {segment.address}: its day must be later than {previous}"
+        previous = segment.first_day
+    addresses = [segment.address.lower() for segment in segments]
+    if len(set(addresses)) != len(addresses):
+        return "--contract names one contract twice: each contract of the record is given once"
+    return None
+
+
+def reader_of(segment: Segment, args, reader=None, readers=None):
+    """The chain reader of one contract: the tests' own (`readers` by address, or one `reader`
+    for a single contract), or a keyless EthereumChain on the node --rpc names."""
+    if readers is not None:
+        return readers[segment.address]
+    if reader is not None:
+        return reader
+    from backend.adapters.ethereum import EthereumChain
+
+    return EthereumChain(args.rpc, 0, segment.address, None, args.timeout)
+
+
+def run(args, fetch=None, reader=None, now=None, readers=None) -> int:
+    """The four steps. `fetch(path)`, the chain readers (score_events, day_events) and `now` can
+    be injected, so the tests run this against the test client and an in-process chain.
     """
     fetch = fetch or api_fetcher(args.api)
-    if reader is None:
-        from backend.adapters.ethereum import EthereumChain
-
-        reader = EthereumChain(args.rpc, 0, args.contract, None, args.timeout)
+    segments = args.contract or [Segment("")]
+    chains = [reader_of(segment, args, reader, readers) for segment in segments]
     post_id = post_id_of(args.post)
     history = fetch("/posts/" + urllib.parse.quote(post_id, safe="") + "/history")
     if history is None:
         raise SystemExit(f"no history for {post_id}")
     now = now or datetime.now(UTC)
-    findings = check_history(history, reader.score_events(history["post_key"]), now)
+    score_events = [chain.score_events(history["post_key"]) for chain in chains]
+    every_score = [event for events in score_events for event in events]
+    findings = check_history(history, every_score, now)
+    day_events = [chain.day_events() for chain in chains]
     day = args.day or yesterday()
     days = collect_days(lambda d: fetch(f"/audit/{d}"), day)
     if days:
-        day_events = {day_label(e["day"]): e for e in reader.day_events()}
-        findings += check_days(days, day_events)
+        findings += check_days(days, roots_by_segment(segments, day_events))
     else:
         findings.append(Finding(4, False, f"{day}: no anchor; the day is not closed yet"))
     for finding in findings:
@@ -100,24 +158,41 @@ def run(args, fetch=None, reader=None, now=None) -> int:
         sys.stdout.write(f"step {finding.step} {mark} {finding.detail}\n")
     for finding in late(findings):
         sys.stdout.write(f"late: {finding.detail}\n")
+    restore = lost_after_restore(segments, score_events, history)
+    restore += superseded_roots(segments, day_events)
+    for note in restore:
+        sys.stdout.write(f"restore: {note}\n")
     ok = passed(findings)
     sys.stdout.write("PASS: every step checks out\n" if ok else "FAIL: see the steps above\n")
     return 0 if ok else 1
 
 
-def main(argv=None, fetch=None, reader=None, now=None) -> int:
+def main(argv=None, fetch=None, reader=None, now=None, readers=None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    injected = reader is not None or readers is not None
     parser.add_argument("post", help="an X link, or a post id such as x:1845000000000000000")
     parser.add_argument("--api", required=fetch is None, help="the API's base URL")
-    parser.add_argument("--rpc", required=reader is None, help="a Sepolia JSON-RPC URL")
-    parser.add_argument("--contract", required=reader is None, help="the CrowdTrustAudit address")
+    parser.add_argument("--rpc", required=not injected, help="a Sepolia JSON-RPC URL")
+    parser.add_argument(
+        "--contract",
+        action="append",
+        type=contract_argument,
+        required=reader is None,
+        help="a CrowdTrustAudit address; after a restore, once per contract, every later one as "
+        "ADDRESS@YYYY-MM-DD with the first day whose root it holds",
+    )
     parser.add_argument(
         "--day", help="the last day to check, YYYY-MM-DD in Asia/Kuala_Lumpur; default yesterday"
     )
     parser.add_argument("--timeout", type=float, default=20.0, help="seconds per RPC call")
-    return run(parser.parse_args(argv), fetch, reader, now)
+    args = parser.parse_args(argv)
+    if args.contract:
+        problem = order_problem(args.contract)
+        if problem:
+            parser.error(problem)
+    return run(args, fetch, reader, now, readers)
 
 
 if __name__ == "__main__":

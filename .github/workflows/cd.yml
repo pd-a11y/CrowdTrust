@@ -84,6 +84,13 @@ jobs:
           echo "image: $image"
           ACCESS_TOKEN=$(gcloud auth print-access-token) \
             python .github/scripts/image_scan.py --project "$GCP_PROJECT_ID" --image "$image" --wait 900
+      - name: The golden samples, inside the image just built; a failure stops the deployment here
+        run: |
+          # 4.3.2: each sample through POST /checks of the image's own service, in memory, with the
+          # image's model. The script and the samples are mounted read-only: the image gains no
+          # test file (tests/golden/README.md).
+          docker run --rm -v "$PWD/tools:/app/tools:ro" -v "$PWD/tests/golden:/app/tests/golden:ro" \
+            "$IMAGE:$GITHUB_SHA" python tools/golden.py
       - uses: actions/setup-node@v7
         with:
           node-version: "22"

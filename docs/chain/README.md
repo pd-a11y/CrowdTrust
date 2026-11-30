@@ -39,7 +39,7 @@ Gas, measured on an in-process chain (eth-tester, py-evm) with the committed byt
    It prints the address and the transaction. `--recorder 0x...` sets a different recorder. The transaction is in a block, which the explorer's page of that transaction shows: it is the contract's deployment block, from which every read of its events starts (no event is older).
 3. `CHAIN_CONTRACT_ADDRESS` takes the address in the service's configuration (`config/prod.env` when it exists, a local `.env` otherwise). With `CHAIN_RPC_URL` set the backend uses `EthereumChain`; without it nothing is sent and the entries stay pending.
 4. Verify the source on the explorer (Sepolia Etherscan, *Verify and publish*: a single Solidity file, compiler 0.8.26, optimization on with 200 runs, EVM version paris, the recorder's address as the constructor argument), so that readers see the code behind the events.
-5. Record the address and the deployment block below.
+5. Record the address and the deployment block below. The first contract's block also goes into `config/prod.env` as `CHAIN_FIRST_BLOCK`: the nightly audit check reads the events from it.
 
 One row per contract, oldest first. The recorder is immutable (table 4.14, R16), so a new signing key or a database restore means a new contract; the first contract holds the roots from the first day, and each later one from the day in its row on. The old contract's events stay valid for the days before that.
 
@@ -90,3 +90,5 @@ python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --
 One `--from-block` serves both contracts: the first contract's deployment block. The new contract has no events before its own deployment, so reading it from the old one's block only costs empty queries. `--span` works as in the check above.
 
 Steps 2 and 3 find each entry's event on whichever contract holds it; step 4 takes each day's root from the contract whose row covers it. The old contract's entries that are no longer in the history and its superseded roots are printed after the steps, as `restore:` lines, and fail nothing. With only one of the two contracts the check fails, on the entries and the days the other holds.
+
+The nightly audit check (`.github/workflows/audit-nightly.yml`) names the same contracts. In the pull request that sets the new `CHAIN_CONTRACT_ADDRESS`, `CHAIN_AUDIT_CONTRACTS` in `config/prod.env` takes every `--contract` value above, in order, separated by spaces: `0x<old> 0x<new>@<first day>`. `python infra/config.py check` refuses a list whose last address is not `CHAIN_CONTRACT_ADDRESS`. While the key is empty the check names the contract in use alone. A new signing key means a new contract too, and the same line. `CHAIN_FIRST_BLOCK` does not change: it stays the first contract's deployment block, which serves every contract.

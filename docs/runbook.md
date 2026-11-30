@@ -4,12 +4,54 @@ System design 4.2.5: the eight things to know when the service is running. The d
 
 ## 1. On call
 
-During user testing, alerts (table 4.10) go to the Extension and Backend Lead, second the Coordinator and Test Lead; a response within an hour between 09:00 and 23:00 Malaysian time (to be confirmed). Where to look:
+During user testing, alerts (table 4.10) go to the Extension and Backend Lead, second the Coordinator and Test Lead; a response within an hour between 09:00 and 23:00 Malaysian time (to be confirmed). `infra/06-monitoring.sh` makes them (`docs/setup/deployment.md`, step 9) and sends each to every notification channel of the project: the email channels and the console's mobile app. The two alerts of the user test are created off: `infra/06-monitoring.sh user-test on` when the user test starts, `off` when it ends.
+
+| Alert (`CrowdTrust: …`) | Fires when | Look at |
+|---|---|---|
+| 5xx share above 1% | more than 1% of the public service's answers are 5xx within 5 minutes | Cloud Run, Metrics; the request lines with `jsonPayload.status>=500`; section 3 if it began with a deployment |
+| p95 of POST /checks above 10 s | the 95th percentile of `POST /checks` is over 10 s within 15 minutes; it is taken from the request line's `ms`, since Cloud Run's own latency metric has no path | the request lines of `/checks` and their `calls`, by dependency |
+| external calls failing | more than 10 `external_failure` events of one `dependency` within 15 minutes | `jsonPayload.event="external_failure"` |
+| degraded checks above 20% | `degraded_check` events are more than a fifth of the `POST /checks` request lines within an hour | `"degraded_check"` (`kind`) and `"external_failure"` |
+| chain entry pending over 2 hours | a chain run's summary has `oldest_pending_seconds` above 7200 | the chain jobs' `run_summary`; the wallet |
+| wallet balance low | any `chain_balance_low` event (`reason`: under 0.05 ETH, or under 14 days at the last week's spending) | the chain jobs' `run_summary`: `balance_wei`, `balance_days_left`; top the wallet up |
+| scheduled job failing after its retries | more than 3 failed attempts of one Cloud Scheduler job within an hour | Cloud Scheduler's last runs; the internal service's lines |
+| recheck backlog above K | a recheck run ends with `due_left` above K (`RECHECK_BATCH`, 200) | the recheck's `run_summary` |
+| Firestore use above 80% of the free allowance | over the last 24 hours, one database's reads above 40,000, or its writes or deletes above 16,000 | Firestore, that database's Usage |
+| public service at 3 instances | the public service at `CLOUD_RUN_MAX_INSTANCES` for 10 minutes | Cloud Run, Metrics (instances) |
+| requests refused for lack of an instance | any 429 "no available instance" of Cloud Run within 5 minutes | Cloud Run's request log; Metrics |
+| rate_limited answers (user test only) | any `rate_limited` event | `limit` and `window`; the limits in `config/prod.env` |
+| a post became check_failed | any `check_failed` event within an hour | `post_id` and `model_version` |
+| more than 80 new checks a day | over 24 hours, more than 80 `check_done` events with `from_cache` false (the recheck's capacity, 4.2.1) | `"check_done"`; the recheck backlog follows |
+| clients failing to recognise posts | more than 5 `client_recognition_failures` reports within an hour, or one report whose `count` is above 5 | `client_version`: a release, or X changed its pages |
+| suspicious votes reported | any `suspicious_votes` event | section 8 |
+| GET /health failing (user test only) | the uptime check of the public service, made every 5 minutes, fails from more than one location for 10 minutes | Cloud Run, Revisions and Metrics; section 3 if it began with a deployment |
+
+The monthly budget sends its email at 50%, 90% and 100% of the actual spend and at 100% of the forecast, to the billing account's administrators and to the project's email channels, the first five: a budget takes no other kind of channel, so it does not reach the console's mobile app.
+
+Three more, for things that should not happen at all (not rows of table 4.10):
+
+| Alert (`CrowdTrust: …`) | Fires when | Look at |
+|---|---|---|
+| the daily report failed | any `daily_report_failed` event | compute the report by hand (section 8) and report the defect |
+| the TTL missed rate-limit records | any `expired_rate_limits_deleted` event | the TTL policy on `rate_limits` (Firestore, TTL) |
+| an unhandled error | any `unhandled_error` event | its `kind`; the request lines at 503 |
+
+What the alerts miss, and what they only approximate:
+
+- Recognition failures: table 4.10 asks for more than 5 within an hour, but an alert cannot add up the `count` of the reports, so three reports of two posts each (six in all) raise nothing.
+- Availability: "two failures in a row" has no direct form. The alert is Google's sample policy for an uptime check: more than one checker location failing, for 10 minutes, which is two checks in a row. A failure only one location sees raises nothing.
+- The scheduled jobs: failed attempts are counted by job, not by run, within one hour. A run that is lost failed four times, once and then its three retries. With the jobs' settings (`infra/04-scheduler.sh`: waits of 1, 2 and 4 minutes, by Cloud Scheduler's rule of doubling; each attempt at most 15 minutes, `CLOUD_RUN_JOBS_TIMEOUT`) the four failures fall within 52 minutes at the longest, so the hour holds them; a longer time limit or longer waits would need a longer window. For the chain batch, which runs every 15 minutes, four failed attempts of several runs within the hour raise the alert too, though each of those runs got through in the end.
+- Firestore's use and the new checks a day: the design counts both by the day (the free allowance is a day's), the alerts over the last 24 hours. Such an alert can come before the day's own count reaches its number, never after.
+- Firestore's free allowance is one database's, the first one made in the project (Google's page on Firestore's quotas). The alert counts each database apart, against the allowance's numbers: for a database made later, such as one restored from a backup, it tells the volume only, since that one is billed from its first read.
+
+Each alert handled is recorded as section 5 says.
+
+Where to look:
 
 - Cloud Run → `crowdtrust-api` (the public service: the routes the clients call) and `crowdtrust-jobs` (the internal service: the three routes Cloud Scheduler calls) → Metrics (requests, latency, instances, 5xx) and Revisions (what runs, since when, from which commit).
 - Cloud Logging, `resource.type="cloud_run_revision"`, in the log bucket `crowdtrust-logs` (asia-southeast1, kept 30 days), where the `_Default` sink writes (in Logs Explorer, refine the scope to that bucket's storage): the service's lines are JSON (`backend/README.md` lists every field).
   - Requests: `jsonPayload.status>=500` for failures; `jsonPayload.post_id="x:…"` for the checks of one post; `jsonPayload.calls.errors` for the external calls that failed in a request, by dependency.
-  - `jsonPayload.event="external_failure"` (`dependency`: `oembed`, `fact_check_tools`, `auth`, `chain`) for the outside services; `"degraded_check"` and `"check_done"` for the share of degraded checks; `"check_failed"` for a post the model fails on (`post_id`, `model_version`); `"rate_limited"` (`limit`, `window`) and `"checks_daily_limit"` for the rate limits; `"client_recognition_failures"` (`count`, `client_version`) for the posts the extension failed to recognise, the sign that X changed its pages (alert: a sum of `count` above 5 within an hour).
+  - `jsonPayload.event="external_failure"` (`dependency`: `oembed`, `fact_check_tools`, `auth`, `chain`) for the outside services; `"degraded_check"` and `"check_done"` for the share of degraded checks; `"check_failed"` for a post the model fails on (`post_id`, `model_version`); `"rate_limited"` (`limit`, `window`) and `"checks_daily_limit"` for the rate limits; `"client_recognition_failures"` (`count`, `client_version`) for the posts the extension failed to recognise, the sign that X changed its pages (alert: more than 5 reports within an hour, or one report of more than 5).
   - `jsonPayload.event="suspicious_votes"` (`day`, `post_id`, `votes`, `new_share`, `surge`, `concentration`, `same_email_accounts`): one line per post the daily report listed (table 4.10, alert above 0); section 8 says what to do. `"accounts_voided"` (`accounts`, `votes_released`) for each voiding run. `"daily_report_failed"` (`kind`): the report broke and the day was anchored without it; compute it by hand (`tools/void_accounts.py report <day>`, section 8) and report the failure as a defect.
   - `jsonPayload.event="run_summary"`, one per scheduled run, with `job`: `pending` and `oldest_pending_seconds` for the chain backlog (alert at 7200), `balance_wei` and `balance_days_left` for the wallet, `due_left` for the recheck backlog (alert above 200). `jsonPayload.event="chain_balance_low"` (`reason`: `threshold` or `runway`) for the wallet's warning.
 - Cloud Scheduler: the three jobs' last runs and failures.

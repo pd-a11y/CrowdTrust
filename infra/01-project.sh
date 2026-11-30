@@ -9,7 +9,8 @@
 #
 # Before it: the project was created in the Firebase console (so Hosting and Authentication are
 # on), billing is linked, config/prod.env names it, and `gcloud auth login` was done by an owner.
-# After it: infra/02-secrets.sh, infra/03-github.sh, infra/04-scheduler.sh, infra/05-test-accounts.sh.
+# After it: infra/02-secrets.sh, infra/03-github.sh, infra/04-scheduler.sh, infra/06-monitoring.sh,
+# infra/05-test-accounts.sh.
 
 source "$(dirname "$0")/lib.sh"
 

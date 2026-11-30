@@ -3,6 +3,9 @@ import { h } from '@shared/ui/h';
 import { voteRows } from '@shared/ui/parts';
 import { api, auth, links, pageView, resultUrl, startSite } from '../site';
 
+// Only a verified reader stays (26), and the page's own request needs the token: Firebase has the state a moment after
+// the start, so the gate waits for it, at most STATE_WAIT_MS.
+await auth.ready();
 const user = auth.current();
 if (!user?.emailVerified) location.replace('./');
 

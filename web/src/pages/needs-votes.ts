@@ -4,6 +4,9 @@ import { h } from '@shared/ui/h';
 import { rowScore, rowText } from '@shared/ui/parts';
 import { api, auth, resultUrl, startSite } from '../site';
 
+// Only a verified reader stays (24), and the page's own request needs the token: Firebase has the state a moment after
+// the start, so the gate waits for it, at most STATE_WAIT_MS.
+await auth.ready();
 if (!auth.current()?.emailVerified) location.replace('./');
 startSite('needs');
 

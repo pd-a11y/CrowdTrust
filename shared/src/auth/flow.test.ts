@@ -6,6 +6,7 @@ import { Panel } from '../panel/controller';
 import { renderSheet, type SheetHandlers, type SheetLinks } from '../ui/sheets';
 import { fakeAuth, type FakeOptions } from './fake';
 import { VoteFlow } from './flow';
+import { STATE_WAIT_MS } from './port';
 
 /** `agreed`: the notice version this browser remembers; `me`: what GET /me answers; `voteErrorOnce`: the first vote only fails. */
 interface Extra {
@@ -13,6 +14,14 @@ interface Extra {
   me?: () => Promise<User>;
   voteErrorOnce?: boolean;
   consentError?: ApiError;
+  /** The host tells the flow when a result is shown, as the website's result page and the panel do (`onResult`). */
+  shown?: boolean;
+  /** GET /posts/{id} answers only once this has settled. */
+  postAnswers?: Promise<void>;
+  /** POST /posts/{id}/vote answers only once this has settled. */
+  voteAnswers?: Promise<void>;
+  /** The host has dialogs of its own over the result, as the website's 22e and 22f: open while `open` is true. */
+  hostDialog?: { open: boolean };
 }
 
 function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLinks = { howItWorks: '/h', privacy: '/privacy' }, extra: Extra = {}) {
@@ -24,10 +33,13 @@ function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLink
     getHistory: async () => f.history.b13,
     getPost: async () => {
       calls.push(`getPost ${await auth.token()}`);
-      return f.b13(auth.current() !== null);
+      const signedIn = auth.current() !== null;
+      if (extra.postAnswers) await extra.postAnswers;
+      return f.b13(signedIn);
     },
     vote: async (id: string, vote: Vote) => {
       calls.push(`vote ${id} ${vote} ${await auth.token()}`);
+      if (extra.voteAnswers) await extra.voteAnswers;
       if (voteError && !(extra.voteErrorOnce && failed++ > 0)) throw voteError;
       return f.b13Voted();
     },
@@ -50,13 +62,17 @@ function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLink
     links: { howItWorks: '/h', weighting: '/h#e', privacy: '/h#d' },
     onVote: (r, v) => void ref.flow!.start(r, v),
     onMenu: () => ref.flow!.menu(),
+    onResult: (r) => void (r && extra.shown && ref.flow!.resultShown()),
     account: { myVotes: () => void ref.flow!.account.myVotes(), signOut: () => void ref.flow!.account.signOut(), delete: () => ref.flow!.account.delete() },
   });
+  const hostDialog = extra.hostDialog;
+  if (hostDialog) Object.assign(panel, { hostDialogOpen: () => hostDialog.open });
   ref.flow = new VoteFlow({ panel, api, auth, consent: { get: async () => agreed, set: async (version: string) => void (agreed = version) }, links });
-  return { root, panel, calls, auth, consents };
+  return { root, panel, calls, auth, consents, flow: ref.flow };
 }
 
-const settle = () => new Promise((r) => setTimeout(r, 0));
+// Under fake timers a click's work is let run by advancing them, so no test depends on how fast the machine is.
+const settle = () => (vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : new Promise((r) => setTimeout(r, 0)));
 const click = async (root: Element, text: string) => {
   const scope = root.querySelector('dialog[open]') ?? root;
   const el = Array.from(scope.querySelectorAll<HTMLElement>('button, a')).find((b) => b.textContent?.trim() === text || b.getAttribute('aria-label') === text);
@@ -388,4 +404,209 @@ test('when recording the agreement fails, the vote is dropped and the result rea
   await click(root, 'Agree and continue');
   expect(sheetTitle(root)).toBeNull();
   expect(calls).toEqual(['getPost mock-token-sample-email']);
+});
+
+/**
+ * The sign-in state arrives late, as Firebase's does: the first request of a page load, or of the panel, went out
+ * without the token, so the open result is read again with it once, when the state is known and the reader signed in.
+ */
+describe('the sign-in state, known a moment after the start', () => {
+  const READER = { uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, provider: 'google' } as const;
+  const LATE = 300;
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  test('arriving after the result is shown: the result is read again with the token, once', async () => {
+    const { panel, calls } = setup({ user: READER, late: LATE }, undefined, undefined, { shown: true });
+    await panel.showResult(f.b13());
+    await flush();
+    expect(calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(LATE);
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+    await panel.showResult(f.b13());
+    await vi.advanceTimersByTimeAsync(STATE_WAIT_MS);
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+  });
+
+  test('arriving before the first result is shown: that result is read again with the token, once', async () => {
+    const { panel, calls } = setup({ user: READER, late: LATE }, undefined, undefined, { shown: true });
+    await vi.advanceTimersByTimeAsync(LATE);
+    expect(calls).toEqual([]);
+    await panel.showResult(f.b13());
+    await flush();
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+    await panel.showResult(f.b13());
+    await flush();
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+  });
+
+  test('a reader signed out asks for nothing again', async () => {
+    const { panel, calls } = setup({ late: LATE }, undefined, undefined, { shown: true });
+    await panel.showResult(f.b13());
+    await vi.advanceTimersByTimeAsync(LATE);
+    await panel.showResult(f.b13());
+    await vi.advanceTimersByTimeAsync(STATE_WAIT_MS);
+    expect(calls).toEqual([]);
+  });
+
+  test('a state that does not arrive within STATE_WAIT_MS asks for nothing again, when it comes or after', async () => {
+    const { panel, calls, auth } = setup({ user: READER, late: STATE_WAIT_MS * 2 }, undefined, undefined, { shown: true });
+    await panel.showResult(f.b13());
+    await vi.advanceTimersByTimeAsync(STATE_WAIT_MS * 2);
+    expect(auth.current()).toEqual(READER);
+    await panel.showResult(f.b13());
+    await flush();
+    expect(calls).toEqual([]);
+  });
+
+  test('a sign-in in the flow before the state arrives reads the result itself: the arrival asks for nothing more', async () => {
+    const { root, panel, calls } = setup({ late: LATE }, undefined, undefined, { shown: true });
+    await openResult(root, panel);
+    root.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!.click();
+    await click(root, 'Sign in');
+    await click(root, 'Continue with Google');
+    await click(root, 'Agree and continue');
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+    await vi.advanceTimersByTimeAsync(LATE + STATE_WAIT_MS);
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+  });
+
+  test('a reader known at once: the first result shown causes no second read', async () => {
+    const { panel, calls } = setup({ user: READER }, undefined, undefined, { shown: true });
+    await panel.showResult(f.b13());
+    await vi.advanceTimersByTimeAsync(STATE_WAIT_MS);
+    expect(calls).toEqual([]);
+  });
+
+  test('arriving while a sheet is open (Sign in to vote): the sheet stays, and the result is redrawn once it closes', async () => {
+    const { root, panel, calls } = setup({ user: READER, late: LATE }, undefined, undefined, { shown: true });
+    await openResult(root, panel);
+    await click(root, 'Real');
+    const sheet = root.querySelector('dialog')!;
+    expect(sheetTitle(root)).toBe('Sign in to vote');
+    await vi.advanceTimersByTimeAsync(LATE);
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+    expect(sheet.isConnected).toBe(true);
+    expect(sheetTitle(root)).toBe('Sign in to vote');
+    expect(panel.currentResult?.crowd).toEqual(f.b13().crowd);
+    await click(root, 'Close');
+    expect(sheetTitle(root)).toBeNull();
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+  });
+
+  test('an answer that lands while Menu is open waits for it to close', async () => {
+    let answer!: () => void;
+    const postAnswers = new Promise<void>((r) => (answer = r));
+    const { root, panel, calls } = setup({ user: READER, late: LATE }, undefined, undefined, { shown: true, postAnswers });
+    await openResult(root, panel);
+    await vi.advanceTimersByTimeAsync(LATE);
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+    root.querySelector<HTMLButtonElement>('[aria-label="Menu"]')!.click();
+    answer();
+    await settle();
+    expect(sheetTitle(root)).toBe('Menu');
+    expect(panel.currentResult?.crowd).toEqual(f.b13().crowd);
+    await click(root, 'Close');
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+  });
+
+  test('an answer for a result that has changed since (a vote) is not drawn', async () => {
+    let answer!: () => void;
+    const postAnswers = new Promise<void>((r) => (answer = r));
+    const { root, panel, calls } = setup({ user: READER, late: LATE }, undefined, undefined, { shown: true, postAnswers });
+    await openResult(root, panel);
+    await vi.advanceTimersByTimeAsync(LATE);
+    await click(root, 'Real');
+    expect(calls).toEqual(['getPost mock-token-sample-google', `vote ${f.ids.b} real mock-token-sample-google`]);
+    expect(root.textContent).toContain('You voted Real.');
+    answer();
+    await settle();
+    expect(root.textContent).toContain('You voted Real.');
+  });
+
+  test('arriving while Details is open: Back shows the result read with the token', async () => {
+    const { root, panel, calls } = setup({ user: READER, late: LATE }, undefined, undefined, { shown: true });
+    await openResult(root, panel);
+    root.querySelector<HTMLAnchorElement>('.ct-links a:first-child')!.click();
+    await settle();
+    expect(panel.current.kind).toBe('details');
+    await vi.advanceTimersByTimeAsync(LATE);
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+    expect(panel.current.kind).toBe('details');
+    root.querySelector<HTMLAnchorElement>('.ct-appbar a')!.click();
+    const view = panel.current;
+    expect(view.kind === 'result' && view.result.crowd).toEqual(f.b13(true).crowd);
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+  });
+
+  test('arriving while a dialog of the host is open (22e): the answer waits, and the host’s closed draws it, once', async () => {
+    const hostDialog = { open: false };
+    const { root, panel, calls, flow } = setup({ user: READER, late: LATE }, undefined, undefined, { shown: true, hostDialog });
+    await openResult(root, panel);
+    hostDialog.open = true;
+    const update = vi.spyOn(panel, 'update');
+    await vi.advanceTimersByTimeAsync(LATE);
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+    expect(update).not.toHaveBeenCalled();
+    expect(panel.currentResult?.crowd).toEqual(f.b13().crowd);
+    hostDialog.open = false;
+    flow.hostDialogClosed();
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+    flow.hostDialogClosed();
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  test('an answer kept while a dialog of the host was open is not drawn over another result shown since', async () => {
+    const hostDialog = { open: false };
+    const { root, panel, calls, flow } = setup({ user: READER, late: LATE }, undefined, undefined, { shown: true, hostDialog });
+    await openResult(root, panel);
+    hostDialog.open = true;
+    await vi.advanceTimersByTimeAsync(LATE);
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+    expect(panel.currentResult?.crowd).toEqual(f.b13().crowd);
+    const other = f.b13();
+    await panel.showResult(other);
+    hostDialog.open = false;
+    flow.hostDialogClosed();
+    expect(panel.currentResult).toBe(other);
+  });
+
+  test('too many votes (17) is drawn on the result read with the token, when it landed while the vote was out', async () => {
+    let answer!: () => void;
+    const postAnswers = new Promise<void>((r) => (answer = r));
+    let refuse!: () => void;
+    const voteAnswers = new Promise<void>((r) => (refuse = r));
+    const { root, panel, calls } = setup({ user: READER, late: LATE }, new ApiError(429, 'rate_limited'), undefined, { shown: true, postAnswers, voteAnswers });
+    await openResult(root, panel);
+    await vi.advanceTimersByTimeAsync(LATE);
+    await click(root, 'Real');
+    expect(calls).toEqual(['getPost mock-token-sample-google', `vote ${f.ids.b} real mock-token-sample-google`]);
+    answer();
+    await settle();
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+    refuse();
+    await settle();
+    expect(root.textContent).toContain('Too many votes. Try again later.');
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+  });
+
+  test('too many votes (17) stays when the post read with the token lands after it', async () => {
+    let answer!: () => void;
+    const postAnswers = new Promise<void>((r) => (answer = r));
+    const { root, panel } = setup({ user: READER, late: LATE }, new ApiError(429, 'rate_limited'), undefined, { shown: true, postAnswers });
+    await openResult(root, panel);
+    await vi.advanceTimersByTimeAsync(LATE);
+    await click(root, 'Real');
+    await settle();
+    expect(root.textContent).toContain('Too many votes. Try again later.');
+    expect(panel.currentResult?.crowd).toEqual(f.b13().crowd);
+    answer();
+    await settle();
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+    expect(root.textContent).toContain('Too many votes. Try again later.');
+  });
 });

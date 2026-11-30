@@ -22,6 +22,8 @@ export interface DialogHost {
   /** The open result's How it works page, at The record on Ethereum (22f). */
   howItWorks: string;
   currentResult(): Result | null;
+  /** A dialog has closed: the vote flow draws the result it kept while the dialog was open. */
+  closed?(): void;
 }
 
 /** Whether a press or a click landed on the dialog's scrim: on the dialog itself (the scrim is its backdrop), outside its box. */
@@ -39,13 +41,21 @@ export class ResultDialogs {
 
   constructor(private readonly host: DialogHost) {}
 
+  /** Whether one of the two dialogs is open. */
+  get isOpen(): boolean {
+    return this.dialog !== null;
+  }
+
   /** 22e: the panel's 11d, as a dialog. Which words mattered is asked inside it (22i to 22l). */
   async details(): Promise<void> {
     const result = this.target();
     if (!result) return;
     const history = await this.host.api.getHistory(result.post.post_id).catch(() => null);
     if (this.dialog) return;
-    answerWords(this.open(BUILT, unwrap(ledger(result, history))), (signal) => this.host.api.explanation(result.post.post_id, { signal }));
+    // The result open now, when it is still this post's: the page may have drawn the post again since the click.
+    const open = this.host.currentResult();
+    const shown = open?.post.post_id === result.post.post_id ? open : result;
+    answerWords(this.open(BUILT, unwrap(ledger(shown, history))), (signal) => this.host.api.explanation(result.post.post_id, { signal }));
   }
 
   /** 22f: the panel's 18, as a dialog; without a history to list there is nothing to open. */
@@ -73,6 +83,8 @@ export class ResultDialogs {
       dialog.close();
       dialog.remove();
       this.dialog = null;
+      // Before the focus goes back: a redraw of the result replaces the link that opened the dialog.
+      this.host.closed?.();
       document.querySelector<HTMLElement>(kind.opener)?.focus();
     };
     // A click on the scrim closes these two dialogs, which only show (22e, 22f); the website's forms stay open, so a stray

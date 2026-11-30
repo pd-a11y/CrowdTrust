@@ -15,10 +15,40 @@ export class AuthError extends Error {
   }
 }
 
+/**
+ * How long the sign-in state is waited for at most: by the two pages for a signed-in reader (account, Needs votes),
+ * and by the flow, which asks for the open result again with the token once the state is known. Firebase reads the
+ * stored session a moment after the start; on a phone and on Safari it first loads Google's sign-in frame, and for a
+ * stored user it checks the account with Google before it gives it, so on a slow link the state can take several round
+ * trips. A state that takes longer than this, or never comes, leaves the reader signed out, and the header follows
+ * when it does come (onChange).
+ */
+export const STATE_WAIT_MS = 10_000;
+
+/** Settles when `known` does, resolved or rejected, or after `ms`, whichever is first; never rejects. */
+export function settle(known: Promise<unknown>, ms = STATE_WAIT_MS): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    known.then(done, done);
+  });
+}
+
 export interface AuthPort {
+  /**
+   * Settles once the sign-in state is known, or once STATE_WAIT_MS has passed; never rejects. Until then `current()`
+   * is null even for a reader who is signed in: what cannot decide without the state waits for it.
+   */
+  ready(): Promise<void>;
   current(): AuthUser | null;
   onChange(listener: (user: AuthUser | null) => void): () => void;
-  /** Firebase refreshes the ID token when needed; `force` after verifying the email. */
+  /**
+   * The state as it is, without waiting for `ready()`: null while it is not known. Firebase refreshes the ID token
+   * when needed; `force` after verifying the email.
+   */
   token(force?: boolean): Promise<string | null>;
   signInWithGoogle(): Promise<AuthUser>;
   signUpWithEmail(email: string, password: string): Promise<AuthUser>;
@@ -33,6 +63,38 @@ export interface AuthPort {
   verifyEmail(code: string): Promise<string>;
   reload(): Promise<AuthUser | null>;
   signOut(): Promise<void>;
+}
+
+/** A reader who stays signed out: every sign-in fails as Google not reached would (14e). */
+export function signedOutAuth(): AuthPort {
+  const failed = async (): Promise<never> => {
+    throw new AuthError('failed');
+  };
+  return {
+    ready: async () => {},
+    current: () => null,
+    onChange: () => () => {},
+    token: async () => null,
+    signInWithGoogle: failed,
+    signUpWithEmail: failed,
+    signInWithEmail: failed,
+    resendVerification: failed,
+    sendPasswordReset: failed,
+    checkResetLink: failed,
+    confirmPasswordReset: failed,
+    verifyEmail: failed,
+    reload: async () => null,
+    signOut: async () => {},
+  };
+}
+
+/** The app's sign-in; a start that throws, or whose module fails to load, leaves the page working with a reader signed out. */
+export async function startAuth(make: () => AuthPort | Promise<AuthPort>): Promise<AuthPort> {
+  try {
+    return await make();
+  } catch {
+    return signedOutAuth();
+  }
 }
 
 /**

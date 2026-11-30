@@ -4,7 +4,8 @@ import '@ui/js/ct.js';
 import '@shared/styles/fixes.css';
 import { createApi } from '@shared/api/client';
 import { VoteFlow } from '@shared/auth/flow';
-import type { AuthPort } from '@shared/auth/port';
+import type { FakeOptions } from '@shared/auth/fake';
+import { startAuth, type AuthPort } from '@shared/auth/port';
 import { config } from '@shared/config';
 import { apiFeedback } from '@shared/feedback';
 import { isXPost } from '@shared/model/input';
@@ -16,11 +17,26 @@ import { chromeLastSeen } from './last-seen';
 
 let tabId: number | null = null;
 
-const testGoogle = import.meta.env.MODE === 'test' ? (new URLSearchParams(location.search).get('google') as 'ok' | 'cancelled' | 'failed' | null) : null;
-const auth: AuthPort =
-  import.meta.env.VITE_AUTH_MODE === 'fake'
-    ? (await import('@shared/auth/fake')).fakeAuth({ google: testGoogle ?? 'ok' })
-    : (await import('../auth/firebase')).extensionAuth();
+/**
+ * The fake sign-in's options. In tests, `google` picks how Google answers, `signed-in` starts the panel with a verified
+ * reader, `late` delays the state as Firebase's arrives, and `broken` makes the start throw (tests/sign-in-state.spec.ts).
+ */
+function fakeOptions(): FakeOptions {
+  if (import.meta.env.MODE !== 'test') return { google: 'ok' };
+  const query = new URLSearchParams(location.search);
+  return {
+    google: (query.get('google') as FakeOptions['google'] | null) ?? 'ok',
+    user: query.has('signed-in') ? { uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, provider: 'google' } : undefined,
+    late: Number(query.get('late')) || undefined,
+    broken: query.has('broken'),
+  };
+}
+
+// Firebase has the sign-in state a moment after the start: the panel does not wait for it, and the flow reads the open
+// result again with the token once it is known. A start that throws leaves the panel working, signed out.
+const auth: AuthPort = await startAuth(async () =>
+  import.meta.env.VITE_AUTH_MODE === 'fake' ? (await import('@shared/auth/fake')).fakeAuth(fakeOptions()) : (await import('../auth/firebase')).extensionAuth(),
+);
 // The manifest's version changes exactly when a new version goes to the store (system design 4.1.3). The next request
 // reports the posts Check with CrowdTrust failed to recognise (table 4.10, appendix B.13).
 const api = createApi({
@@ -71,6 +87,7 @@ const panel = new Panel(document.body, {
   // View record on Sepolia Etherscan), so each opens in a tab of its own.
   openExternal: (url) => void chrome.tabs.create({ url }),
   onResult: (result) => {
+    if (result) flow?.resultShown();
     if (tabId === null) return;
     const score = result?.score ?? null;
     void chrome.runtime.sendMessage({ type: 'ct:band', tabId, band: score?.band ?? null, score: score?.trust_index ?? null } satisfies Message);

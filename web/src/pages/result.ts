@@ -16,7 +16,8 @@ const mount = (content: HTMLElement) => {
 let flow: ReturnType<typeof startSite> | null = null;
 
 // How this score was built and Score history open as dialogs over the result, not as pages of their own (22e, 22f).
-const dialogs = new ResultDialogs({ api, howItWorks: links.howItWorks, currentResult: () => panel.currentResult });
+// While one is open, the vote flow keeps the result it reads again with the token, and draws it when the dialog closes.
+const dialogs = new ResultDialogs({ api, howItWorks: links.howItWorks, currentResult: () => panel.currentResult, closed: () => flow?.hostDialogClosed() });
 
 const panel = new Panel(root, {
   api,
@@ -29,6 +30,7 @@ const panel = new Panel(root, {
   onReport: () => flow?.report(),
   onResult: (result) => {
     if (!result) return;
+    flow?.resultShown();
     history.replaceState(null, '', `result.html?post=${encodeURIComponent(result.post.post_id)}`);
     document.title = `CrowdTrust: Trust Index ${result.score?.trust_index ?? ''}`.trim();
   },
@@ -42,6 +44,7 @@ flow = startSite(
       return panel.currentResult;
     },
     update: (result, notice, isNew) => panel.update(result, notice, isNew),
+    hostDialogOpen: () => dialogs.isOpen,
   }),
 );
 

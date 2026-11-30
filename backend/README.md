@@ -149,13 +149,14 @@ Checking works without signing in. Voting needs a real Firebase account, because
 
 ### The administrator's scripts
 
-Three operations have no route: an administrator runs them with a personal account (C.2), each through a script that shows what it would do and writes only with `--yes`; `tools/reports.py` and `tools/lost_entries.py` only read.
+Four operations have no route: an administrator runs them with a personal account (C.2), each through a script that shows what it would do and writes only with `--yes`; `tools/reports.py` and `tools/lost_entries.py` only read.
 
 | Script | What it does | Runbook |
 |---|---|---|
 | `tools/correct_fact_check.py <post_id>` | Undoes a fact-check that was matched to the wrong post (4.2.5) | section 6 |
 | `tools/erase.py author <handle>`, `tools/erase.py post <post_id>` | Removes an author's record, or erases one post (UC-12) | section 7 |
 | `tools/reports.py [--option <option>] [--since <day>]` | Lists the stored reports of a problem, newest first, for the person on call (reads only, UC-14) | section 1 |
+| `tools/repair_from_pitr.py <collection>/<id> ... --at <minute>` | Writes a few documents back as they were at a whole UTC minute of the last 7 days, from point-in-time recovery, after one of the system's own errors, all of a call's documents in one transaction or none; refuses a post whose history has moved on since, an entry or a day's root that reached the chain since, and a document that an erasure or an account's deletion removed (4.2.5) | section 10 |
 | `tools/void_accounts.py report <day>`, `tools/void_accounts.py void <uid> ...` | Prints a day's report of suspicious votes with its account groups (reads only); voids a group of accounts (4.1.7) | section 8 |
 | `tools/lost_entries.py --contract <old> --from-block <its deployment block> [--span <blocks>] --since <day>` | After a database restore: the entries the old contract holds and the restored database lost, the days whose roots the new contract will hold instead, and the new contract's first day (reads only, 4.2.5; needs `CHAIN_RPC_URL` in the environment; the events are read from the deployment block, `--span` blocks a query) | `docs/chain/README.md` |
 

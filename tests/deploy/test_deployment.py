@@ -510,12 +510,12 @@ def project_env(project: str) -> str:
     return re.sub(r"(?m)^GCP_PROJECT_NUMBER=.*$", "GCP_PROJECT_NUMBER=123456", env)
 
 
-def run_project(tmp_path, policy, bucket_exists=False, env_file=None):
+def run_project(tmp_path, policy, bucket_exists=False, env_file=None, database_exists=True):
     """infra/01-project.sh in a copy of infra/ and config/ (project crowdtrust-test), against a
     `gcloud` that logs every call, fails `logging buckets describe` unless the bucket exists,
     answers `projects get-iam-policy` with `policy` and keeps the file `set-iam-policy` is given.
-    With env_file, CROWDTRUST_ENV_FILE names it. Returns the process, the calls and the policy
-    written (None when none was)."""
+    With env_file, CROWDTRUST_ENV_FILE names it; without database_exists, `firestore databases
+    describe` fails. Returns the process, the calls and the policy written (None when none was)."""
     root = tmp_path / "repo"
     shutil.copytree(ROOT / "infra", root / "infra")
     (root / "config").mkdir()
@@ -527,10 +527,12 @@ def run_project(tmp_path, policy, bucket_exists=False, env_file=None):
     log, held, written = tmp_path / "gcloud.log", tmp_path / "policy.json", tmp_path / "set.json"
     held.write_text(json.dumps(policy), encoding="utf-8")
     bucket = "exit 0" if bucket_exists else "exit 1"
+    database = "exit 0" if database_exists else "exit 1"
     gcloud = (
         f'echo "$*" >> "{log.as_posix()}"\n'
         'case "$1 $2 $3" in\n'
         f'  "logging buckets describe") {bucket} ;;\n'
+        f'  "firestore databases describe") {database} ;;\n'
         f'  "projects get-iam-policy "*) cat "{held.as_posix()}" ;;\n'
         f'  "projects set-iam-policy "*) cat "$4" > "{written.as_posix()}" ;;\n'
         "esac\n"
@@ -777,6 +779,120 @@ def test_a_script_reads_the_env_file_that_is_named(tmp_path):
     sink = calls[position(calls, "logging sinks update _Default")]
     assert "projects/crowdtrust-rehearsal/locations" in sink
     assert not any("crowdtrust-test" in call for call in calls)
+
+
+# ---------------------------------------------------------------- the database in use (4.2.5, C.8)
+
+
+def database_env(tmp_path, database: str) -> str:
+    """An env file of the project crowdtrust-test whose FIRESTORE_DATABASE is `database`."""
+    env = re.sub(
+        r"(?m)^FIRESTORE_DATABASE=.*$",
+        f"FIRESTORE_DATABASE={database}",
+        project_env("crowdtrust-test"),
+    )
+    path = tmp_path / "restored.env"
+    path.write_text(env, encoding="utf-8", newline="\n")
+    return path.as_posix()
+
+
+def firestore_calls(calls: list[str]) -> list[str]:
+    return [call for call in calls if call.startswith("firestore ")]
+
+
+@needs_bash
+@pytest.mark.parametrize("database", ["(default)", ""])
+def test_with_the_default_database_the_project_script_sets_it_up_as_before(tmp_path, database):
+    """An empty FIRESTORE_DATABASE is (default), as it is for the service."""
+    done, calls, _ = run_project(tmp_path, POLICY, env_file=database_env(tmp_path, database))
+    assert done.returncode == 0, done.stderr
+    assert firestore_calls(calls) == [
+        "firestore databases describe --database (default)",
+        "firestore databases update --database (default) --enable-pitr --quiet",
+        "firestore backups schedules list --database (default) --format value(name)",
+        "firestore backups schedules create --database (default) --recurrence daily "
+        "--retention 14d --quiet",
+    ]
+
+
+@needs_bash
+def test_a_missing_default_database_is_created(tmp_path):
+    done, calls, _ = run_project(tmp_path, POLICY, database_exists=False)
+    assert done.returncode == 0, done.stderr
+    create = calls[position(calls, "firestore databases create")]
+    assert (
+        create
+        == "firestore databases create --location asia-southeast1 --type firestore-native --quiet"
+    )
+    assert position(calls, "firestore databases create") < position(
+        calls, "firestore databases update"
+    )
+
+
+@needs_bash
+def test_a_restored_database_gets_the_recovery_setting_and_the_schedule(tmp_path):
+    """4.2.5: after a restore the same script, with the new id, sets up the new database."""
+    env_file = database_env(tmp_path, "restored-20261201")
+    done, calls, _ = run_project(tmp_path, POLICY, env_file=env_file)
+    assert done.returncode == 0, done.stderr
+    firestore = firestore_calls(calls)
+    assert not any(call.startswith("firestore databases create") for call in firestore)
+    assert (
+        "firestore databases update --database restored-20261201 --enable-pitr --quiet" in firestore
+    )
+    schedule = calls[position(calls, "firestore backups schedules create")]
+    assert "--database restored-20261201 --recurrence daily --retention 14d" in schedule
+    assert not any("(default)" in call for call in firestore)
+
+
+@needs_bash
+def test_a_named_database_that_does_not_exist_is_never_created(tmp_path):
+    env_file = database_env(tmp_path, "restored-20261201")
+    done, calls, _ = run_project(tmp_path, POLICY, env_file=env_file, database_exists=False)
+    assert done.returncode == 1
+    assert "infra/restore.sh" in done.stderr
+    assert firestore_calls(calls) == ["firestore databases describe --database restored-20261201"]
+
+
+def test_the_database_step_names_the_database_in_use():
+    """C.8: the rules, the indexes and the TTL policies go to FIRESTORE_DATABASE."""
+    step = database_step()
+    assert 'database="${FIRESTORE_DATABASE:-(default)}"' in step
+    assert step.index("python infra/config.py firestore-database") < step.index(
+        "deploy --only firestore"
+    )
+    commands = [line for line in step.splitlines() if not line.strip().startswith("#")]
+    ttls = [i for i, line in enumerate(commands) if "gcloud firestore fields ttls" in line]
+    assert len(ttls) == 2
+    for start in ttls:
+        command = " ".join(commands[start : start + 2])
+        assert '--database "$database"' in command, command
+
+
+def test_firebase_json_names_a_restored_database_and_is_left_alone_for_the_default(tmp_path):
+    copy = tmp_path / "firebase.json"
+    original = (ROOT / "firebase.json").read_bytes()
+    copy.write_bytes(original)
+    default = {**NAMED, "FIRESTORE_DATABASE": "(default)"}
+    assert config.main(["firestore-database", str(copy)], path=env_for(tmp_path, default)) == 0
+    assert copy.read_bytes() == original
+    empty = {**NAMED, "FIRESTORE_DATABASE": ""}
+    assert config.main(["firestore-database", str(copy)], path=env_for(tmp_path, empty)) == 0
+    assert copy.read_bytes() == original
+    named = {**NAMED, "FIRESTORE_DATABASE": "restored-20261201"}
+    assert config.main(["firestore-database", str(copy)], path=env_for(tmp_path, named)) == 0
+    written = json.loads(copy.read_text(encoding="utf-8"))
+    kept = json.loads(original)
+    assert written["firestore"] == {**kept["firestore"], "database": "restored-20261201"}
+    assert {key: value for key, value in written.items() if key != "firestore"} == {
+        key: value for key, value in kept.items() if key != "firestore"
+    }
+
+
+def env_for(tmp_path, values: dict[str, str]) -> pathlib.Path:
+    path = tmp_path / "values.env"
+    path.write_text("".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8")
+    return path
 
 
 def test_the_secrets_are_the_same_everywhere():

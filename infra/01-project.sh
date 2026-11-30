@@ -32,13 +32,23 @@ fi
 gcloud artifacts repositories set-cleanup-policies "$ARTIFACT_REPOSITORY" --location "$GCP_REGION" \
   --policy "$INFRA_DIR/cleanup-policy.json" --no-dry-run --quiet
 
-say "Firestore: the default database in $GCP_REGION; daily backups kept 14 days; point-in-time recovery (4.2.5)"
-if ! gcloud firestore databases describe --database '(default)' >/dev/null 2>&1; then
+# 4.2.5: the database FIRESTORE_DATABASE names. Only (default) is created here; a database with
+# another id is the one a restore wrote (infra/restore.sh), so after a restore this script, run
+# again with the new id in config/prod.env, gives the new database its recovery setting and its
+# schedule, which a restore does not carry over (C.8).
+say "Firestore: the database $FIRESTORE_DATABASE in $GCP_REGION; daily backups kept 14 days; point-in-time recovery (4.2.5)"
+if gcloud firestore databases describe --database "$FIRESTORE_DATABASE" >/dev/null 2>&1; then
+  echo "$FIRESTORE_DATABASE exists"
+elif [ "$FIRESTORE_DATABASE" = "(default)" ]; then
   gcloud firestore databases create --location "$GCP_REGION" --type firestore-native --quiet
+else
+  echo "There is no database $FIRESTORE_DATABASE. A database other than (default) is made by a restore:" >&2
+  echo "infra/restore.sh (docs/runbook.md, \"Restoring the database\"). Nothing below was run." >&2
+  exit 1
 fi
-gcloud firestore databases update --database '(default)' --enable-pitr --quiet >/dev/null
-if [ -z "$(gcloud firestore backups schedules list --database '(default)' --format 'value(name)')" ]; then
-  gcloud firestore backups schedules create --database '(default)' --recurrence daily --retention 14d --quiet
+gcloud firestore databases update --database "$FIRESTORE_DATABASE" --enable-pitr --quiet >/dev/null
+if [ -z "$(gcloud firestore backups schedules list --database "$FIRESTORE_DATABASE" --format 'value(name)')" ]; then
+  gcloud firestore backups schedules create --database "$FIRESTORE_DATABASE" --recurrence daily --retention 14d --quiet
 fi
 
 if [ -n "${MODEL_BUCKET:-}" ]; then

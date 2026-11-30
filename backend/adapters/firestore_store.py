@@ -138,6 +138,22 @@ class _Access:
         else:
             ref.delete(**self._store._bound())
 
+    def replace_documents(self, items: list[tuple]) -> list[int]:
+        """In a transaction, for the point repair (4.2.5): each item is (ref, expected, data), and
+        every raw document `data` takes the place of the one at its `ref`, but only if every one
+        of those documents still is its `expected` (a document that is gone reads as None, so it
+        is not). The positions of the items whose document is not: when there is none all were
+        written, and otherwise none was."""
+        moved = []
+        for position, (ref, expected, _) in enumerate(items):
+            snapshot = ref.get(transaction=self._tx, **self._store._bound())
+            if snapshot.to_dict() != expected:
+                moved.append(position)
+        if not moved:
+            for ref, _, data in items:
+                self._tx.set(ref, data)
+        return moved
+
     def get_post(self, post_id):
         data = self._get("posts", post_id)
         return record_from(PostRecord, data) if data else None
@@ -618,3 +634,40 @@ class FirestoreStore:
         except (gexc.FailedPrecondition, gexc.NotFound):
             return 0
         return 1
+
+    # ---- the point repair from point-in-time recovery (4.2.5, tools/repair_from_pitr.py): raw
+    # documents, not records, so a document is written back exactly as it was; on Firestore only,
+    # since the memory store keeps no past.
+
+    def document_at(self, collection: str, key: str, moment: datetime | None) -> dict | None:
+        """The document `collection/key` as it was at `moment`, or as it is now when `moment` is
+        None; None when it did not exist. A moment older than an hour must be a whole minute that
+        point-in-time recovery still keeps: within the last 7 days and not before the database's
+        earliest version (the client's `read_time`). The server refuses any other moment, and
+        which error it answers with is not documented: every error of this read is therefore a
+        StoreUnavailable that carries the server's words."""
+        from google.api_core import exceptions as gexc
+
+        ref = self._col(collection).document(key)
+        past = {} if moment is None else {"read_time": moment}
+        try:
+            snapshot = self._guard(lambda: ref.get(**past, **self._bound()))
+        except gexc.GoogleAPICallError as error:
+            raise StoreUnavailable(f"{type(error).__name__}: {error}") from error
+        return snapshot.to_dict() if snapshot.exists else None
+
+    def write_documents(
+        self, documents: list[tuple[str, str, dict, dict]]
+    ) -> list[tuple[str, str]]:
+        """For a list of (collection, key, data, expected): writes each `data` as the whole
+        document `collection/key`, as document_at read it, but only while every one of the
+        documents still is its `expected`, the version the caller read and checked. The reads and
+        the writes are one transaction, so a write that arrived in between is not overwritten.
+        The (collection, key) of the documents that changed: when there is none all were written,
+        and otherwise none was."""
+        items = [
+            (self._col(collection).document(key), expected, data)
+            for collection, key, data, expected in documents
+        ]
+        moved = self.transaction(lambda access: access.replace_documents(items))
+        return [documents[position][:2] for position in moved]

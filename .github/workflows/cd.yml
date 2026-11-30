@@ -93,17 +93,22 @@ jobs:
           # firebase-tools creates what is new and leaves in place the indexes and field settings
           # that are not in the file; an index no release uses any more is deleted by hand in a
           # later release (docs/setup/deployment.md).
+          # 4.2.5, C.8: all of it goes to the database in use, FIRESTORE_DATABASE, which after a
+          # restore is a new one; firebase.json cannot read a setting, so it is written into the
+          # file's firestore section first (unchanged for (default)).
+          database="${FIRESTORE_DATABASE:-(default)}"
+          python infra/config.py firestore-database
           npx --yes "$FIREBASE_TOOLS" deploy --only firestore --project "$GCP_PROJECT_ID" --non-interactive
           # Tables 4.3 and 4.4: finished checks, reports, the fact-check cache, the rate-limit counts
           # and the tombstones of deleted accounts are removed by a TTL policy on expires_at.
           for group in checks reports factcheck_cache rate_limits users; do
-            state=$(gcloud firestore fields ttls list --collection-group "$group" --project "$GCP_PROJECT_ID" \
-              --format 'value(ttlConfig.state)' 2>/dev/null || true)
+            state=$(gcloud firestore fields ttls list --collection-group "$group" --database "$database" \
+              --project "$GCP_PROJECT_ID" --format 'value(ttlConfig.state)' 2>/dev/null || true)
             if [ "$state" != "ACTIVE" ] && [ "$state" != "CREATING" ]; then
               gcloud firestore fields ttls update expires_at --collection-group "$group" --enable-ttl \
-                --project "$GCP_PROJECT_ID" --quiet
+                --database "$database" --project "$GCP_PROJECT_ID" --quiet
             fi
-            echo "TTL on $group.expires_at: ${state:-enabled now}"
+            echo "TTL on $group.expires_at in $database: ${state:-enabled now}"
           done
       - name: The secrets each service gets, each one that has a version (the HMAC key must, for both)
         run: |

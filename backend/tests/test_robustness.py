@@ -41,6 +41,7 @@ from .conftest import (
     make_store,
     schema_errors,
 )
+from .invariants import check_invariants
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
 # The limits of a test in which no dependency hangs: N = 2 s for the lookup and the model, 1 s for
@@ -324,6 +325,7 @@ def test_twenty_concurrent_checks_of_one_post_run_the_pipeline_once():
     polled = client.get(f"/checks/{ran.json()['check_id']}")
     assert polled.json()["status"] == "done"
     assert count_documents(client.app.state.service.store, "posts") == 1
+    assert check_invariants(client.app.state.service.store) == []
 
 
 class HeldMachine(FakeMachine):
@@ -396,6 +398,7 @@ def test_a_check_whose_lease_expired_is_taken_over():
     assert late["from_cache"] is True and late["result"] == second.json()["result"]
     assert store.get_post(post_id) == stored and store.entries_of(post_id) == history
     assert [e.cause for e in history] == ["first_check"]
+    assert check_invariants(store, check_lease_s=lease) == []
 
 
 def test_fifty_concurrent_votes_count_once_each_and_score_like_a_sequential_run():
@@ -430,6 +433,8 @@ def test_fifty_concurrent_votes_count_once_each_and_score_like_a_sequential_run(
             assert response.json()["code"] == "service_unavailable"
             assert float(response.headers["Retry-After"]) >= 1
         print(f"{len(landed)} of {len(choices)} votes landed")
+        store = client.app.state.service.store
+        assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
         viewer = auth(f"tok-user-{landed[0][1]}")
         return landed, client.get(f"/posts/{post_id}", headers=viewer).json()
 
@@ -481,6 +486,7 @@ def test_a_deletion_racing_other_votes_on_the_same_post_leaves_the_right_totals(
         mine = [v for v in votes if v.choice == choice]
         assert getattr(record, f"{choice}_votes") == len(mine)
         assert getattr(record, f"{choice}_weight") == sum(v.weight for v in mine)
+    assert check_invariants(store, check_lease_s=STEADY.check_lease_s) == []
 
 
 def test_replaying_a_request_leaves_the_store_as_it_was():

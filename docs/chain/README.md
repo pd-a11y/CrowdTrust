@@ -16,6 +16,8 @@ What goes on the chain, how the contract is deployed, and how anyone checks the 
 
 Gas, measured on an in-process chain (eth-tester, py-evm) with the committed bytecode: deployment 290,800; `recordBatch` 26,985 for one record, 73,677 for ten, 540,585 for a hundred, about 5,400 a record once the 21,000 of a transaction is shared; `recordDay` 24,043. A batch of a hundred is under a fiftieth of a 30 M block. Decision 0002 estimated 2,900 a record from the event's data alone; the calldata of each record is the rest.
 
+`backend/tests/test_contract_batch.py` measures `recordBatch` again on every run, from the `gasUsed` of each receipt, and prints it (`pytest backend/tests/test_contract_batch.py -s`): with records whose pseudonym and hash are 32 bytes of hash-like data and whose other fields vary, 27,345 for one record and 577,641 for a hundred, 5,776 a record, or 5,559 for each record after the first. A calldata byte costs 16 gas when it is not zero and 4 when it is, so records with fewer zero bytes cost more than the ones above. The test asserts that the hundred are mined in one transaction, each record emitted as given; there they use under a fiftieth of the block's limit (30,029,122 on eth-tester).
+
 ## How the service sends
 
 - One transaction at a time. The two chain jobs share one lease, and the transaction in flight is kept in their registration (`checks/running__job:chain`), saved with its hash before it is broadcast, so a run that stops anywhere leaves the hash for the next run to ask about. Only once it is settled does a run sign another.

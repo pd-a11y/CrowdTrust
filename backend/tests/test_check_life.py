@@ -28,6 +28,7 @@ from .conftest import (
     schema_errors,
     settled,
 )
+from .invariants import check_invariants
 from .test_robustness import (
     BUSES,
     FOUND_FALSE,
@@ -181,6 +182,7 @@ def test_a_check_taken_over_after_its_lease_writes_nothing_when_it_ends_late():
     # Its registration reads failed: the lease is over.
     assert client.get(f"/checks/{late_id}").json()["status"] == "failed"
     assert client.app.state.service.metrics.snapshot()["lease_taken_over:check"] == 1
+    assert check_invariants(store, check_lease_s=lease) == []
 
 
 class StoppingGate(FakeGate):
@@ -558,6 +560,7 @@ def test_when_t_passes_the_check_is_503_stays_running_and_is_taken_over_after_it
     again = client.post("/checks", json={"url": BUSES})
     assert again.status_code == 200 and again.json()["check_id"] != check_id
     assert client.app.state.service.metrics.snapshot()["lease_taken_over:check"] == 1
+    assert check_invariants(store, check_lease_s=lease) == []
 
 
 class SlowLimits(MemoryStore):

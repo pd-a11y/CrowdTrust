@@ -16,6 +16,7 @@ from backend.pipeline.verify import check_days, passed
 from backend.times import iso
 
 from .conftest import auth
+from .invariants import SETTLED_BY_HAND, check_invariants
 from .test_chain import (
     DAY_1,
     DAY_2,
@@ -241,6 +242,7 @@ def test_a_batch_run_stopped_anywhere_records_each_entry_once(row, monkeypatch):
     scores = [e["entryHash"] for e in events(chain, "ScoreRecorded")]
     assert sorted(scores) == sorted(e["entry_hash"] for e in entries)
     assert in_flight(client) is None
+    assert check_invariants(client.app.state.service.store, SETTLED_BY_HAND) == []
 
 
 @pytest.mark.parametrize("row", ROWS)
@@ -265,6 +267,7 @@ def test_a_daily_run_stopped_anywhere_records_the_days_root_once(row, monkeypatc
     scores = [e["entryHash"] for e in events(chain, "ScoreRecorded")]
     assert sorted(scores) == sorted(e["entry_hash"] for e in entries)
     assert in_flight(client) is None
+    assert check_invariants(client.app.state.service.store, SETTLED_BY_HAND) == []
 
 
 def test_a_used_nonce_whose_transaction_was_mined_is_waited_for_not_sent_again():

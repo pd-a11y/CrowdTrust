@@ -211,6 +211,7 @@ IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 IPV6 = re.compile(r"\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){2,7}\b")
 
 
+@pytest.mark.threat("personal_data")
 def test_no_line_of_a_run_of_many_routes_holds_an_email_an_ip_or_a_posts_text(caplog):
     """4.3.3: the whole log of a session, matched for emails and IP addresses, has no hit, and no
     line carries a post's text."""

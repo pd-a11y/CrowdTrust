@@ -119,10 +119,10 @@ python -m pip install -r backend/requirements.txt -r backend/requirements-dev.tx
 pytest backend
 ```
 
-The same tests run on the Firestore emulator, as CI does (Node 22 and Java 21 needed; `firebase.json` has the emulator's port and the paths of the rules and indexes):
+The same tests run on the Firestore and Authentication emulators, as CI does (Node 22 and Java 21 needed; `firebase.json` has the emulators' ports and the paths of the rules and indexes). The tests of the security rules and of the Authentication emulator's accounts run only there:
 
 ```bash
-CROWDTRUST_TEST_STORE=firestore npx --yes firebase-tools@14 emulators:exec --only firestore --project demo-crowdtrust "python -m pytest backend -q"
+CROWDTRUST_TEST_STORE=firestore npx --yes firebase-tools@14 emulators:exec --only firestore,auth --project demo-crowdtrust "python -m pytest backend -q"
 ```
 
 In PowerShell, set `$env:CROWDTRUST_TEST_STORE="firestore"` first.

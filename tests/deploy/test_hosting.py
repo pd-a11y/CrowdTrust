@@ -85,6 +85,7 @@ def test_the_sites_pages_carry_the_policy_and_nothing_more():
     assert directives(first) == expected
 
 
+@pytest.mark.threat("untrusted_rendering")
 def test_the_policy_allows_no_eval_no_inline_script_and_no_wildcard():
     for policy in policies():
         parsed = directives(policy)

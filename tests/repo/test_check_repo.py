@@ -36,6 +36,7 @@ def test_normal_names_pass(path):
     assert check_repo.name_problems(path) == []
 
 
+@pytest.mark.threat("secret_leak")
 @pytest.mark.parametrize("secret", [FAKE_API_KEY, FAKE_DB_URL, FAKE_KEY_BLOCK])
 def test_secret_is_reported_without_its_value(tmp_path, capsys, secret):
     file = tmp_path / "config.js"

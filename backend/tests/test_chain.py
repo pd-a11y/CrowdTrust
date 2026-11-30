@@ -6,6 +6,7 @@ UC-13). The fake chain mines a block on `mine()`; a test that wants confirmation
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.adapters.chain import FakeChain
@@ -160,6 +161,7 @@ def test_an_open_vote_entry_is_stored_open_shown_pending_and_never_sent():
     assert service.store.get_entry(post_id, 2).batch_id is None
 
 
+@pytest.mark.threat("chain_personal_data")
 def test_the_batch_job_sends_closed_entries_in_batches_and_marks_them_on_chain_once_mined():
     chain, clock = FakeChain(), Clock()
     client = make(chain, clock)
@@ -395,6 +397,7 @@ def four_steps_pass_and_fail_on_tampering(client, store, buses, pasted, scores, 
     )
 
 
+@pytest.mark.threat("operator_or_stolen_account")
 def test_the_outsiders_four_steps_pass_on_complete_data_and_fail_on_tampering():
     chain, clock, store = FakeChain(), Clock(), MemoryStore()
     client, buses, pasted, _ = two_days(chain, clock, store)

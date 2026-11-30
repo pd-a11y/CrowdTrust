@@ -47,6 +47,7 @@ def assert_not_found(response):
     assert schema_errors("Error", response.json()) == []
 
 
+@pytest.mark.threat("internal_routes")
 def test_the_public_service_has_no_internal_route():
     """The public service is built without the scheduler's verifier: it has nothing to guard."""
     client = agree(TestClient(app_for("public", verifier=FakeVerifier())))

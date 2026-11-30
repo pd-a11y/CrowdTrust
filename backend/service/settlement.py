@@ -326,7 +326,7 @@ class Rehearsal:
 
 
 class Corrections(UseCase):
-    """Item six of the runbook (4.2.5): an administrator, after checking a report, undoes a
+    """docs/runbook.md, section 6 (4.2.5): an administrator, after checking a report, undoes a
     fact-check that was matched to the wrong post. It runs under no lease: it is not a job, and
     one transaction is enough for a vote or a recheck on the same post to come before or after
     it, never in between (4.1.8)."""

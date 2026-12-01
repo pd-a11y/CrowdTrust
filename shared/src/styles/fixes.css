@@ -8,6 +8,13 @@ dialog.ct-sheet::backdrop { background: var(--ct-color-scrim, rgb(21 24 28 / 45%
 /* ---- Interaction, beyond the package. Nothing below changes how a screen looks at rest, so the package's renders
    stay the reference. With reduced motion only the marker and the progress bar move, as the package says. */
 
+/* A tooltip shows to a pointer that rests on the button, and at once on the keyboard's focus (package README). In Safari a
+   focus the code moves after a tap or a click, as to the Close button of a dialog that opens, is `:focus-visible` too: on
+   the website the tooltip waits for the keyboard (web/src/keyboard.ts). On a phone or a tablet, where nothing rests on a
+   button, there is none; the button's name is in its label. */
+html:not([data-keyboard]) .ct-web .ct-iconbutton:focus-visible:not(:hover) > .ct-tip { visibility: hidden; }
+@media (hover: none) { .ct .ct-iconbutton:focus-visible > .ct-tip { visibility: hidden; } }
+
 /* A pressed control gives way by a pixel; a control busy with a request says so to the pointer; no tap flash on touch. */
 .ct .ct-button:active:not(:disabled), .ct .ct-iconbutton:active { transform: translateY(1px); }
 .ct [aria-busy="true"] { cursor: progress; }

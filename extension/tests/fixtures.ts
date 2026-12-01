@@ -25,6 +25,10 @@ const xPage = xPostPage('sample_city_news', '1845000000000000000', 'From next mo
 /** Picks what the mock plays (shared/README.md, `mock/`). */
 export const scenario = (name: string) => fetch(`http://localhost:4010/__mock/scenario?name=${name}`);
 
+/** How often the mock was asked each thing since it was reset, such as `POST /checks`. */
+export const requests = async () => (await (await fetch('http://localhost:4010/__mock/requests')).json()) as Record<string, number>;
+export const resetRequests = () => fetch('http://localhost:4010/__mock/requests', { method: 'DELETE' });
+
 interface Fixtures {
   context: BrowserContext;
   worker: Worker;

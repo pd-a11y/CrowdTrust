@@ -3,7 +3,7 @@ import type { Api } from '../api/client';
 import { ApiError } from '../api/errors';
 import type { CheckRequest, History, Result, Vote, VoteList } from '../api/types';
 import type { Feedback } from '../feedback';
-import { MAX_TEXT, toRequest } from '../model/input';
+import { MAX_TEXT, sameSubmission, toRequest } from '../model/input';
 import { drawable } from '../model/known';
 import { draftOf, type Change, type Draft, type Notice } from '../ui/parts';
 import { answerWords } from '../ui/words';
@@ -63,12 +63,19 @@ function inputOf(result: Result | null): CheckInput | null {
   return { request: post.url ? { url: post.url } : { text: post.text }, draft: draftOf(post) };
 }
 
+/** What the box holds of a check: its link, or its text. */
+const textOf = ({ request }: CheckInput): string => request.url ?? request.text ?? '';
+
 export class Panel {
   private view: View = { kind: 'start', text: '', alert: null };
   private last: CheckInput | null = null;
   private result: Result | null = null;
   private history: History | null = null;
   private abort: AbortController | null = null;
+  /** The check on its way, until its answer is drawn, it fails or it is called off. */
+  private running: { request: CheckRequest; signal: AbortSignal } | null = null;
+  /** The row of Your votes tapped last, until another row or a check takes its place. */
+  private opening: AbortController | null = null;
   private progress: CtProgress | null = null;
   private stack: { view: View; focus: string | null }[] = [];
 
@@ -111,10 +118,33 @@ export class Panel {
     void this.run({ request, draft });
   }
 
-  /** From the toolbar or the context menu, with what the page showed. */
+  /**
+   * From the toolbar or the context menu, with what the page showed. The post that is being checked already is left to its
+   * check; another post takes its place (4.1.3, B.5).
+   */
   async run(input: CheckInput): Promise<void> {
-    this.abort?.abort();
+    if (this.running && !this.running.signal.aborted && sameSubmission(this.running.request, input.request)) return;
+    this.callOff();
     const abort = (this.abort = new AbortController());
+    const running = (this.running = { request: input.request, signal: abort.signal });
+    try {
+      await this.check(input, abort);
+    } finally {
+      if (this.running === running) this.running = null;
+    }
+  }
+
+  /** Ends the check on its way and the read of a row of Your votes: only the request made next is drawn (4.1.3, B.5). */
+  private callOff(): void {
+    const { abort, opening } = this;
+    this.abort = null;
+    this.running = null;
+    this.opening = null;
+    abort?.abort();
+    opening?.abort();
+  }
+
+  private async check(input: CheckInput, abort: AbortController): Promise<void> {
     this.last = input;
     this.result = null;
     this.history = null;
@@ -128,7 +158,7 @@ export class Panel {
       if (this.abort !== abort) return;
       this.progress?.finish();
       if (!drawable(result)) return this.showError(new ApiError(200, 'unknown'), input);
-      await this.showResult(result);
+      await this.present(result, () => this.abort === abort);
     } catch (e) {
       if (this.abort !== abort) return;
       this.showError(e, input);
@@ -137,11 +167,19 @@ export class Panel {
 
   /** A result, from a check, a row of Your votes or a stored result; one this version can't draw gives 20e. */
   async showResult(result: Result, notice: Notice | null = null, isNewAccount = false): Promise<void> {
+    await this.present(result, () => true, notice, isNewAccount);
+  }
+
+  /** `wanted`: what the result needs is read first, and in that time the reader can go on to another post. */
+  private async present(result: Result, wanted: () => boolean, notice: Notice | null = null, isNewAccount = false): Promise<void> {
     if (!drawable(result)) return this.unknownAnswer(result);
+    const [{ change, history }, helpful] = await Promise.all([this.change(result), this.helpfulAnswer(result)]);
+    if (!wanted()) return;
+    // Seen from here on: a result that was dropped has not been (13).
+    if (result.score) void this.host.lastSeen?.set(result.post.post_id, result.score.trust_index).catch(() => undefined);
     this.stack = [];
     this.result = result;
-    this.history = null;
-    const [change, helpful] = await Promise.all([this.change(result), this.helpfulAnswer(result)]);
+    this.history = history;
     this.show({ kind: 'result', result, change, notice, isNewAccount, helpful });
     this.host.onResult?.(result);
     window.CT?.glide(this.root.querySelector('.ct-strip'));
@@ -149,7 +187,7 @@ export class Panel {
 
   /**
    * Re-render the open result, for example after a vote. Under a page with Back (details, history, account), the result
-   * the page will go back to takes it, for the same post, so Back shows it.
+   * the page will go back to takes it, so Back shows it. Another post's is dropped.
    */
   update(result: Result, notice: Notice | null = null, isNewAccount = false): void {
     if (this.view.kind !== 'result') {
@@ -159,15 +197,16 @@ export class Panel {
       under.view = { ...under.view, result, notice, isNewAccount };
       return;
     }
+    // Asked before drawable(), which is what finds an answer without a post.
+    const { post } = (result ?? {}) as Partial<Result>;
+    if (post && post.post_id !== this.view.result.post.post_id) return;
     if (!drawable(result)) return this.unknownAnswer(result);
     this.result = result;
     this.show({ ...this.view, result, notice, isNewAccount });
   }
 
   newCheck(text = ''): void {
-    const running = this.abort;
-    this.abort = null;
-    running?.abort();
+    this.callOff();
     this.result = null;
     this.host.onResult?.(null);
     this.show({ kind: 'start', text, alert: null });
@@ -192,16 +231,16 @@ export class Panel {
     this.show({ kind: 'start', text: post?.url ?? post?.text ?? '', alert: 'unknown' });
   }
 
-  private async change(result: Result): Promise<Change | null> {
+  /** What changed since this post was last seen here, with the history read for it. */
+  private async change(result: Result): Promise<{ change: Change | null; history: History | null }> {
     const store = this.host.lastSeen;
-    if (!store || !result.score) return null;
+    if (!store || !result.score) return { change: null, history: null };
     const id = result.post.post_id;
     const before = await store.get(id);
-    await store.set(id, result.score.trust_index);
-    if (before === null || before === result.score.trust_index) return null;
-    const history = await this.loadHistory().catch(() => null);
+    if (before === null || before === result.score.trust_index) return { change: null, history: null };
+    const history = await this.host.api.getHistory(id).catch(() => null);
     const newest = history?.entries[0];
-    return newest ? { from: before, at: newest.at, cause: newest.cause } : null;
+    return { change: newest ? { from: before, at: newest.at, cause: newest.cause } : null, history };
   }
 
   private helpfulAnswer(result: Result): Promise<boolean | null> {
@@ -229,7 +268,7 @@ export class Panel {
    */
   private showError(e: unknown, input: CheckInput): void {
     const error = e instanceof ApiError ? e : new ApiError(0, 'unknown');
-    const text = input.request.url ?? input.request.text ?? '';
+    const text = textOf(input);
     if (error.code === 'aborted') return this.show({ kind: 'start', text, alert: null });
     if (error.code === 'post_unreadable') return this.show({ kind: 'unreadable', text, reason: error.reason });
     this.show({ kind: 'start', text, alert: checkAlert(error.code) });
@@ -263,7 +302,9 @@ export class Panel {
     this.push({ kind: 'account', email, provider, cleared: false }, '.ct-post__tools button:last-child');
   }
 
+  /** Your votes, when they have come: only on the account page they were asked from. */
   showVotes(votes: VoteList): void {
+    if (this.view.kind !== 'account') return;
     this.push({ kind: 'votes', votes }, '.ct-account__links a');
   }
 
@@ -322,16 +363,28 @@ export class Panel {
     }
   }
 
-  /** A row in Your votes (19c) opens that post's result. Without it the box says busy, or no connection (20d) or too many checks (20b). */
+  /**
+   * A row in Your votes (19c) opens that post's result. Without it the box says busy, or no connection (20d) or too many
+   * checks (20b). It is the current request from the tap on: a check still running under the list is called off, and
+   * Back finds the box with its text, as after Cancel. An answer that comes after the reader has left the list, or tapped
+   * another row, is dropped.
+   */
   async openPost(postId: string): Promise<void> {
+    this.callOff();
+    const called: View = { kind: 'start', text: this.last ? textOf(this.last) : '', alert: null };
+    for (const entry of this.stack) if (entry.view.kind === 'checking') entry.view = called;
+    const from = this.view;
+    const { signal } = (this.opening = new AbortController());
+    const wanted = () => this.view === from && !signal.aborted;
     let result: Result;
     try {
-      result = await this.host.api.getPost(postId);
+      result = await this.host.api.getPost(postId, { signal });
     } catch (e) {
+      if (!wanted()) return;
       const code = e instanceof ApiError ? e.code : null;
       return this.show({ kind: 'start', text: '', alert: code === 'network' || code === 'rate_limited' ? code : 'busy' });
     }
-    await this.showResult(result);
+    if (wanted()) await this.present(result, wanted);
   }
 
   private async open(kind: 'details' | 'history', from: string): Promise<void> {

@@ -19,6 +19,11 @@ const port = Number(process.env.MOCK_PORT ?? 4010);
  * - The account has agreed to the privacy notice in every scenario but `no_consent` (14b before a vote): there
  *   `GET /me` answers `privacy_notice_version: null` and a vote is 403 `consent_required` until `POST /me/consent`
  *   arrives; picking a scenario resets it.
+ * - The clients' own retries (system design 4.1.3, B.4): `platform_busy` answers the first two requests after it is
+ *   picked as the hosting platform does when no instance is free, 429 with no body and no CORS headers, and
+ *   `platform_full` every request; `busy_once` answers the first request with 503 and `retry_after` 1. The rest is as in
+ *   `normal`. `vote_slow` answers a vote after 2 s.
+ * `GET /__mock/requests` counts the API's requests by method and path, and `DELETE /__mock/requests` starts again.
  */
 export const SCENARIOS = [
   'normal',
@@ -38,6 +43,10 @@ export const SCENARIOS = [
   'words_busy',
   'words_rate_limited',
   'no_consent',
+  'platform_busy',
+  'platform_full',
+  'busy_once',
+  'vote_slow',
 ] as const;
 type Scenario = (typeof SCENARIOS)[number];
 
@@ -53,6 +62,10 @@ const explained = new Set<string>();
 const NOTICE_VERSION = '1';
 let agreed: string | null = NOTICE_VERSION;
 let checks = 0;
+/** The requests since the scenario was picked, which `platform_busy` and `busy_once` go by. */
+let played = 0;
+/** Every request of the API by method and path, such as `POST /checks`, until a test resets it; preflights aren't counted. */
+const requests = new Map<string, number>();
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 const delay = () => new Promise((r) => setTimeout(r, Number(process.env.MOCK_DELAY_MS ?? 2500)));
@@ -160,8 +173,16 @@ function send(res: ServerResponse, status: number, body?: unknown, headers: Reco
   res.end(body === undefined ? undefined : JSON.stringify(body));
 }
 
-const error = (res: ServerResponse, status: number, code: string, extra: Record<string, unknown> = {}) =>
-  send(res, status, { code, message: `Mock: ${code}.`, reason: null, retry_after: null, ...extra });
+/** An error that says how long to wait also says so in Retry-After, as the service's do. */
+const error = (res: ServerResponse, status: number, code: string, extra: { reason?: string | null; retry_after?: number } = {}) =>
+  send(res, status, { code, message: `Mock: ${code}.`, reason: null, retry_after: null, ...extra }, extra.retry_after === undefined ? {} : { 'Retry-After': String(extra.retry_after) });
+
+/** The hosting platform's 429: the request never reached the service, so there is no Error object and there are no CORS headers (B.4). */
+function refuse(res: ServerResponse) {
+  for (const name of res.getHeaderNames()) res.removeHeader(name);
+  res.writeHead(429);
+  res.end();
+}
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
   let raw = '';
@@ -179,6 +200,7 @@ export const server = createServer(async (req, res) => {
   // The clients' version and their recognition failures (system design 4.1.3, table 4.10), allowed as the real service does.
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Client-Version, X-Client-Recognition-Failures');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Expose-Headers', 'Location, Retry-After');
   if (req.method === 'OPTIONS') return send(res, 204);
 
   const url = new URL(req.url ?? '/', 'http://localhost');
@@ -187,13 +209,27 @@ export const server = createServer(async (req, res) => {
   const route = `${req.method} ${path.replace(/^\/posts\/[^/]+/, '/posts/{id}').replace(/^\/checks\/.+/, '/checks/{id}')}`;
   const postId = /^\/posts\/([^/]+)/.exec(path)?.[1] ?? '';
 
+  if (!path.startsWith('/__mock/')) {
+    const request = `${req.method} ${path}`;
+    requests.set(request, (requests.get(request) ?? 0) + 1);
+    played++;
+    if (scenario === 'platform_full' || (scenario === 'platform_busy' && played <= 2)) return refuse(res);
+    if (scenario === 'busy_once' && played === 1) return error(res, 503, 'service_unavailable', { retry_after: 1 });
+  }
+
   switch (route) {
+    case 'GET /__mock/requests':
+      return send(res, 200, Object.fromEntries(requests));
+    case 'DELETE /__mock/requests':
+      requests.clear();
+      return send(res, 204);
     case 'GET /__mock/scenario': {
       // A name the mock doesn't know plays `normal`; the answer says which scenario is on.
       const name = url.searchParams.get('name') ?? 'normal';
       scenario = (SCENARIOS as readonly string[]).includes(name) ? (name as Scenario) : 'normal';
       votes.clear();
       explained.clear();
+      played = 0;
       agreed = scenario === 'no_consent' ? null : NOTICE_VERSION;
       return send(res, 200, { scenario });
     }
@@ -256,6 +292,7 @@ export const server = createServer(async (req, res) => {
       if (votes.has(postId)) return error(res, 409, 'already_voted');
       const { vote } = (await readJson(req)) as { vote: Vote };
       votes.set(postId, vote);
+      if (scenario === 'vote_slow') await new Promise((r) => setTimeout(r, 2000));
       const voted = f.b13Voted();
       return send(res, 200, { ...voted, post_id: postId, vote, crowd: { ...voted.crowd, user_vote: vote } });
     }

@@ -3,7 +3,7 @@
 // no test changes the mock's scenario under another.
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { texts, urls } from '../../shared/mock/fixtures';
-import { axe, home, matchesReference, overflowX, ready, settled } from './helpers';
+import { axe, checksSent, clockUntil, home, matchesReference, overflowX, ready, settled } from './helpers';
 
 const box = (page: Page) => page.getByRole('textbox', { name: 'Paste a link to a post, or the text itself' });
 
@@ -184,19 +184,24 @@ for (const [name, link, message, invalid] of unreadable) {
   });
 }
 
+// How often the check is sent: a wait of 30 or 60 s is the reader's, and no connection is tried three times more (B.4).
 const failures = [
-  ['busy (20)', (p: Page) => answer(p, 503, error('service_unavailable', { retry_after: 30 })), 'CrowdTrust is busy right now. Your text is kept. Try again in a moment.'],
-  ['too many checks (20b)', (p: Page) => answer(p, 429, error('rate_limited', { retry_after: 60 })), 'Too many checks in a short time. Try again in a minute.'],
-  ['a post that can’t be checked (20c)', (p: Page) => answer(p, 422, error('check_failed')), 'CrowdTrust can’t check this post. The service is working, so trying again won’t help. Change the text, or check another post.'],
-  ['no connection (20d)', (p: Page) => serve(p, (route) => route.abort('connectionrefused')), 'Can’t reach CrowdTrust. Your text is kept. Check your connection, then try again.'],
-  ['an answer this version doesn’t know (20e)', (p: Page) => answer(p, 200, { check_id: 'chk_test', post_id: 'text:test', status: 'queued' }), 'This version can’t show the answer. Your text is kept. Update CrowdTrust, then try again.'],
+  ['busy (20)', (p: Page) => answer(p, 503, error('service_unavailable', { retry_after: 30 })), 'CrowdTrust is busy right now. Your text is kept. Try again in a moment.', 1],
+  ['too many checks (20b)', (p: Page) => answer(p, 429, error('rate_limited', { retry_after: 60 })), 'Too many checks in a short time. Try again in a minute.', 1],
+  ['a post that can’t be checked (20c)', (p: Page) => answer(p, 422, error('check_failed')), 'CrowdTrust can’t check this post. The service is working, so trying again won’t help. Change the text, or check another post.', 1],
+  ['no connection (20d)', (p: Page) => serve(p, (route) => route.abort('connectionrefused')), 'Can’t reach CrowdTrust. Your text is kept. Check your connection, then try again.', 4],
+  ['an answer this version doesn’t know (20e)', (p: Page) => answer(p, 200, { check_id: 'chk_test', post_id: 'text:test', status: 'queued' }), 'This version can’t show the answer. Your text is kept. Update CrowdTrust, then try again.', 1],
 ] as const;
 
-for (const [name, serve, message] of failures) {
+for (const [name, serve, message, tries] of failures) {
   test(`${name}: the text stays in the box, with the message under it`, async ({ page }) => {
+    const sent = checksSent(page);
+    if (tries > 1) await page.clock.install();
     await serve(page);
     await check(page, texts.buses);
+    if (tries > 1) await clockUntil(page, () => expect(page.getByRole('alert')).toBeVisible({ timeout: 100 }));
     await expect(page.getByRole('alert')).toHaveText(message);
+    expect(sent).toHaveLength(tries);
     await expect(box(page)).toHaveValue(texts.buses);
     // About the service, not the box: the box isn't marked invalid.
     await expect(box(page)).not.toHaveAttribute('aria-invalid', 'true');

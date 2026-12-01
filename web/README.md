@@ -25,7 +25,7 @@ Each page is a header, one `main` and a footer, all children of `body`, so a sho
 - Enter in the box is `js/ct.js`'s: it submits the form. 22b's Check this post comes back to the home and checks there.
 - No form on the site is sent by the browser (`src/site.ts`): until a page's script is ready, Enter or Check does nothing, and the text never ends up in the address.
 
-`src/home.test.ts` compares the home's markup with 21, 21b and 21c, and the dialogs' with 26b and 27 to 27g, after the documented fixes (`shared/src/test/parity.ts`); `tests/` compares screenshots of every page and dialog with its screen at 1280 and 390 px.
+`src/home.test.ts` compares the home's markup with 21, 21b and 21c, and the dialogs' with 26b and 27 to 27g, after the documented fixes (`shared/src/test/parity.ts`); `tests/` compares screenshots of every page and dialog with its screen at 1280 and 390 px. `tests/retries.spec.ts` tests the client's own retries, the 30 s a running check is polled, and the vote buttons while a vote is out (`shared/README.md`).
 
 ## The result page
 

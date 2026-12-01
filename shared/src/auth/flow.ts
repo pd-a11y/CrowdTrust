@@ -55,6 +55,10 @@ export class VoteFlow {
    * open then is still the one read without the token.
    */
   private reread: { result: Result; fresh: Result } | null = null;
+  /** A vote's answer, or the post read again, kept as `reread` is, and drawn if the result open then is still that one. */
+  private late: { result: Result | null; draw: () => void } | null = null;
+  /** From the tap until the vote's answer is drawn: until then the two buttons don't respond (B.5). */
+  private sending = false;
   /** The result the too-many-votes line (17) was drawn on: the read with the token, drawn over it, keeps the line. */
   private refused: Result | null = null;
 
@@ -80,12 +84,32 @@ export class VoteFlow {
 
   /** The host's dialog over the result has closed: what was kept while it was open is drawn now. */
   hostDialogClosed(): void {
+    this.drawKept();
+  }
+
+  /** A sheet, or a dialog of the host's, is open. A sheet the panel has drawn over meanwhile is not. */
+  private get covered(): boolean {
+    return this.dialog?.isConnected === true || this.o.panel.hostDialogOpen?.() === true;
+  }
+
+  /** Draws now, or once nothing is open over the result. */
+  private draw(draw: () => void): void {
+    if (this.covered) this.late = { result: this.o.panel.currentResult, draw };
+    else draw();
+  }
+
+  /** The vote's answer first: the read with the token is older, and is dropped once the answer has taken its result's place. */
+  private drawKept(): void {
+    if (this.covered) return;
+    const late = this.late;
+    this.late = null;
+    if (late && late.result === this.o.panel.currentResult) late.draw();
     this.drawReread();
   }
 
   /** Draws the answer of the read with the token, unless a sheet or a dialog is open, or the result it was read for has gone. */
   private drawReread(): void {
-    if (!this.reread || this.sheets.length || this.o.panel.hostDialogOpen?.()) return;
+    if (!this.reread || this.covered) return;
     const { result, fresh } = this.reread;
     this.reread = null;
     if (this.o.panel.currentResult !== result) return;
@@ -110,6 +134,7 @@ export class VoteFlow {
 
   /** A Fake or Real tap. */
   async start(result: Result, vote: Vote): Promise<void> {
+    if (this.sending) return;
     this.target = result;
     this.vote = vote;
     this.open();
@@ -156,7 +181,11 @@ export class VoteFlow {
   }
 
   readonly account = {
-    myVotes: async () => this.o.panel.showVotes(await this.o.api.listMyVotes()),
+    myVotes: async () => {
+      const votes = await this.o.api.listMyVotes();
+      // A sheet opened since, such as Delete account, stays, and the list is dropped: the reader asks for it again.
+      if (!this.covered) this.o.panel.showVotes(votes);
+    },
     signOut: async () => {
       await this.o.auth.signOut();
       this.me = null;
@@ -255,7 +284,7 @@ export class VoteFlow {
     this.dialog?.remove();
     this.dialog = null;
     this.sheets = [];
-    this.drawReread();
+    this.drawKept();
     if (this.opener instanceof HTMLElement && this.opener.isConnected) {
       if (this.opener.hasAttribute('aria-expanded')) this.opener.setAttribute('aria-expanded', 'false');
       this.opener.focus();
@@ -353,21 +382,40 @@ export class VoteFlow {
     } else if (this.sheet?.kind === 'verify') this.show({ ...this.sheet, notYet: true }, true);
   }
 
+  /** Whether another sheet than `dialog` is open: the reader has left that one since. */
+  private left(dialog: HTMLDialogElement | null): boolean {
+    return this.dialog !== dialog && this.dialog?.isConnected === true;
+  }
+
   private async signedIn(user: AuthUser): Promise<void> {
+    const dialog = this.dialog;
     // System design 4.1.7: the notice came before sign-up, when the server didn't know the user, so the agreement this
     // browser remembers is recorded now. A failure is left for the vote, which brings the notice back.
     if ((await this.o.consent.get()) === NOTICE_VERSION) await this.o.api.recordConsent(NOTICE_VERSION).catch(() => undefined);
     this.me = null;
     // The result is read again below, or the vote's answer redraws it: the state's arrival asks for nothing more.
     this.retoken = 'done';
+    // The sheet open now, and a vote held there, are not this sign-in's to end.
+    if (this.left(dialog)) return this.refresh();
     if (!user.emailVerified) return this.show({ kind: 'verify', email: user.email, vote: this.vote, notYet: false });
     this.finish();
     if (this.vote && this.target) await this.send();
     else await this.refresh();
   }
 
-  /** FR-VT-1: the API checks the ID token on every vote. */
+  /** Sends the held vote, one at a time: the account read before it and after it, the vote and the drawing of its answer. */
   private async send(): Promise<void> {
+    if (this.sending) return;
+    this.sending = true;
+    try {
+      await this.sendVote();
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  /** FR-VT-1: the API checks the ID token on every vote. */
+  private async sendVote(): Promise<void> {
     const result = this.target;
     const vote = this.vote;
     if (!result || !vote) return;
@@ -379,7 +427,8 @@ export class VoteFlow {
     try {
       const voted = await this.o.api.vote(result.post.post_id, vote);
       this.me ??= await this.o.api.getMe().catch(() => null);
-      this.o.panel.update({ ...result, score: voted.score, reasons: voted.reasons, crowd: voted.crowd }, null, this.me?.is_new_account ?? false);
+      const isNewAccount = this.me?.is_new_account ?? false;
+      this.draw(() => this.o.panel.update({ ...result, score: voted.score, reasons: voted.reasons, crowd: voted.crowd }, null, isNewAccount));
     } catch (e) {
       const code = e instanceof ApiError ? e.code : null;
       // Three refusals the user can put right: the vote is held again, and sent after signing in, verifying or agreeing.
@@ -387,40 +436,47 @@ export class VoteFlow {
       if (code === 'unauthorized') return this.show({ kind: 'vote_sign_in', vote });
       if (code === 'email_not_verified') return this.show({ kind: 'verify', email: this.o.auth.current()?.email ?? '', vote, notYet: false });
       if (code === 'rate_limited') {
-        // On the result open now: the post read with the token may have been drawn while the vote was out.
-        const open = this.o.panel.currentResult;
-        this.refused = open?.post.post_id === result.post.post_id ? open : result;
-        return this.o.panel.update(this.refused, 'too_many_votes');
+        return this.draw(() => {
+          // On the result open then: the post read with the token may have been drawn while the vote was out.
+          const open = this.o.panel.currentResult;
+          this.refused = open?.post.post_id === result.post.post_id ? open : result;
+          this.o.panel.update(this.refused, 'too_many_votes');
+        });
       }
       if (code === 'consent_required') {
         this.me = null;
         return this.show({ kind: 'privacy', next: 'vote' });
       }
-      await this.refresh();
+      // Read once: the buttons wait for it.
+      await this.refresh({ retry: false });
     }
   }
 
   /** Agree on the notice shown before a vote: the agreement is recorded, then the held vote is sent. */
   private async agreedBeforeVote(): Promise<void> {
+    const dialog = this.dialog;
     try {
       await this.o.api.recordConsent(NOTICE_VERSION);
     } catch {
+      // The sheet open now, and a vote held there, are not this agreement's to end.
+      if (this.left(dialog)) return;
       // As a vote that failed: the vote is dropped and the result read again.
       this.finish();
       this.vote = null;
       return this.refresh();
     }
     this.me = null;
+    if (this.left(dialog)) return;
     this.finish();
     await this.send();
   }
 
   /** Reads the open post again, with or without the token. */
-  private async refresh(): Promise<void> {
+  private async refresh(options?: { retry: boolean }): Promise<void> {
     const result = this.o.panel.currentResult;
     if (!result) return;
-    const fresh = await this.o.api.getPost(result.post.post_id).catch(() => null);
-    if (fresh) this.o.panel.update(fresh);
+    const fresh = await this.o.api.getPost(result.post.post_id, options).catch(() => null);
+    if (fresh) this.draw(() => this.o.panel.update(fresh));
   }
 
   private async deleteAccount(): Promise<void> {

@@ -19,6 +19,20 @@ export async function home(page: Page) {
   await ready(page);
 }
 
+/** The page's clock, installed before, runs until `done` holds: the waits between the client's retries pass at once. */
+export const clockUntil = (page: Page, done: () => Promise<unknown>) =>
+  expect(async () => {
+    await page.clock.runFor(1000);
+    await done();
+  }).toPass({ timeout: 25_000, intervals: [50] });
+
+/** Every POST /checks the page sends from now on; a CORS preflight is not one. */
+export function checksSent(page: Page) {
+  const sent: string[] = [];
+  page.on('request', (r) => r.method() === 'POST' && r.url().endsWith('/checks') && sent.push(r.postData() ?? ''));
+  return sent;
+}
+
 export async function settled(page: Page) {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(100);

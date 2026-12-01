@@ -16,6 +16,9 @@ function fakeFetch(responses: (Response | Error)[]) {
   return { f, calls };
 }
 
+/** The retries don't wait; what they wait is in retries.test.ts. */
+const pause = async () => {};
+
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const running: Check = { check_id: 'chk_01', post_id: 'x:1', status: 'running', progress: { stage: 'scoring', typical_seconds: 4.8 } };
 const result = { post: { post_id: 'x:1' } };
@@ -64,23 +67,32 @@ test.each([
   [422, { code: 'post_unreadable', message: 'm', reason: 'deleted' }, { code: 'post_unreadable', reason: 'deleted' }],
   [422, { code: 'check_failed', message: 'm' }, { code: 'check_failed' }],
   [429, { code: 'rate_limited', message: 'm', retry_after: 60 }, { code: 'rate_limited', retryAfter: 60 }],
-  [503, { code: 'service_unavailable', message: 'm' }, { code: 'service_unavailable' }],
+  [503, { code: 'service_unavailable', message: 'm', retry_after: 30 }, { code: 'service_unavailable', retryAfter: 30 }],
 ])('maps HTTP %i to its error code', async (status, body, expected) => {
-  const { f } = fakeFetch([json(status, body)]);
+  const { f, calls } = fakeFetch([json(status, body)]);
   const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f });
-  await expect(api.check({ text: 'x' })).rejects.toMatchObject({ status, ...expected });
+  await expect(api.check({ text: 'x' })).rejects.toMatchObject({ status, platform: false, ...expected });
+  expect(calls).toHaveLength(1);
+});
+
+test.each([429, 503])('a %i whose JSON has a number for a code is the platform’s too', async (status) => {
+  const { f } = fakeFetch(Array.from({ length: 4 }, () => Response.json({ code: status, message: 'm' }, { status })));
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, pause });
+  await expect(api.check({ text: 'x' })).rejects.toMatchObject({ status, code: 'service_unavailable', platform: true });
 });
 
 test.each([429, 503])('a %i without an Error object comes from the platform, so it is busy (B.4)', async (status) => {
-  const { f } = fakeFetch([new Response('Rate exceeded.', { status })]);
-  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f });
-  await expect(api.check({ text: 'x' })).rejects.toMatchObject({ status, code: 'service_unavailable' });
+  const { f, calls } = fakeFetch(Array.from({ length: 4 }, () => new Response('Rate exceeded.', { status })));
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, pause });
+  await expect(api.check({ text: 'x' })).rejects.toMatchObject({ status, code: 'service_unavailable', platform: true });
+  expect(calls).toHaveLength(4);
 });
 
 test('a network failure is `network`', async () => {
-  const { f } = fakeFetch([new TypeError('Failed to fetch')]);
-  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f });
+  const { f, calls } = fakeFetch(Array.from({ length: 4 }, () => new TypeError('Failed to fetch')));
+  const api = createApi({ baseUrl: 'https://api.test', token: async () => null, fetch: f, pause });
   await expect(api.getPost('x:1')).rejects.toMatchObject({ status: 0, code: 'network' });
+  expect(calls).toHaveLength(4);
 });
 
 test('Cancel aborts the poll', async () => {

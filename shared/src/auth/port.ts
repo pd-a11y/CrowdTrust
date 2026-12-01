@@ -50,7 +50,19 @@ export interface AuthPort {
    * when needed; `force` after verifying the email.
    */
   token(force?: boolean): Promise<string | null>;
-  signInWithGoogle(): Promise<AuthUser>;
+  /**
+   * On the website the sign-in can be a full-page redirect (system design 4.1.7): `beforeLeave` runs right before the
+   * page leaves, and the promise then never settles; `redirected()` on the next page load has the answer. A redirect
+   * that fails to start rejects, after `beforeLeave`; one whose `beforeLeave` throws is not asked for, and rejects. In
+   * the extension `beforeLeave` is never called.
+   */
+  signInWithGoogle(beforeLeave?: () => void): Promise<AuthUser>;
+  /**
+   * Who a full-page sign-in with Google came back with on this page load; null when there was none, or the reader came
+   * back without signing in. Rejects with an AuthError. Asked once a load: Firebase gives its answer to the first
+   * caller only. The extension has none.
+   */
+  redirected?(): Promise<AuthUser | null>;
   signUpWithEmail(email: string, password: string): Promise<AuthUser>;
   signInWithEmail(email: string, password: string): Promise<AuthUser>;
   resendVerification(): Promise<void>;
@@ -76,6 +88,7 @@ export function signedOutAuth(): AuthPort {
     onChange: () => () => {},
     token: async () => null,
     signInWithGoogle: failed,
+    redirected: async () => null,
     signUpWithEmail: failed,
     signInWithEmail: failed,
     resendVerification: failed,

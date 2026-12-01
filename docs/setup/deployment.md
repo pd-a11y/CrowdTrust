@@ -144,11 +144,19 @@ No `'unsafe-eval'`, no inline script but the one by its hash, no wildcard. The p
 
 **To try on a preview channel once the project exists.** The tests use the fake sign-in, so the real one has not run under the policy. On a pull request's channel, with the browser's console open:
 
-- Google sign-in by popup;
+- Google sign-in by popup, on a desktop;
 - email sign-up, and the links in the verification and the password-reset emails (`new-password.html`);
 - the token's renewal after an hour (a vote after the page has stayed open that long);
 - `https://<sign-in domain>/__/auth/handler` still loads;
 - the headers themselves: `curl -sI https://<channel>/` and `curl -sI https://<channel>/result.html` show `content-security-policy`, and `curl -sI https://<sign-in domain>/__/auth/handler` does not.
+
+**To try on the live site.** Google's full-page redirect, which phones use and a desktop browser that blocks the popup (4.1.7, C.2), can be tried only on `https://<project id>.web.app`. A preview channel's host is another site than the sign-in domain, as `localhost` and the `firebaseapp.com` host are, so a browser that blocks third-party storage gives the sign-in's frame none there, and the redirect comes back signed out where the live site's would not. By hand, on one Android phone with Chrome and one iPhone with Safari (4.3.2, UC-06), and on a desktop browser set to block pop-ups:
+
+- on a result, signed out: Real or Fake, then Continue with Google. The page goes to Google and comes back to the result, signed in, and the vote is sent once: the result says so, and loading the page again sends nothing;
+- Back, or Cancel, on Google's page: the result shows "Sign-in cancelled. Your vote wasn't sent.", and its buttons answer;
+- Sign in in the header, without a vote: the page comes back signed in.
+
+The links sent to participants name only this host (4.1.7).
 
 If the sign-in's script or frame is refused, the console names the directive and the host: add that host to the directive in `firebase.json`. `docs/setup/firebase.md` does not turn on reCAPTCHA for email sign-in; turning it on would make the SDK load `https://www.google.com/recaptcha/`, which the policy refuses until it is added.
 

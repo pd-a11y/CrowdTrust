@@ -13,6 +13,8 @@ import { apiFeedback, webStorage } from '@shared/feedback';
 import { h, s } from '@shared/ui/h';
 import { icon } from '@shared/ui/icons';
 import { tip } from '@shared/ui/parts';
+import { reloadOnReturn } from './auth/google';
+import { heldVote } from './auth/held';
 import { dialogTitleId } from './view';
 
 // No form on the website is sent by the browser: each page's script handles its own. Set before the sign-in module
@@ -28,7 +30,8 @@ export const auth: AuthPort = await startAuth(async () =>
 
 /**
  * The fake sign-in's options: the user is kept across page loads. In tests only, `ct:fake-late` delays the state as
- * Firebase's arrives and `ct:fake-broken` makes the start throw (tests/sign-in-state.spec.ts).
+ * Firebase's arrives and `ct:fake-broken` makes the start throw (tests/sign-in-state.spec.ts); `ct:fake-google` picks how
+ * Google answers, and `ct:fake-redirected` what a full-page sign-in comes back with (tests/redirect-sign-in.spec.ts).
  */
 function fakeOptions(): FakeOptions {
   if (import.meta.env.MODE !== 'test') return { storage: sessionStorage };
@@ -36,6 +39,8 @@ function fakeOptions(): FakeOptions {
     storage: sessionStorage,
     late: Number(sessionStorage.getItem('ct:fake-late')) || undefined,
     broken: sessionStorage.getItem('ct:fake-broken') !== null,
+    google: (sessionStorage.getItem('ct:fake-google') as FakeOptions['google'] | null) ?? 'ok',
+    redirected: (sessionStorage.getItem('ct:fake-redirected') as FakeOptions['redirected'] | null) ?? 'ok',
   };
 }
 
@@ -152,10 +157,13 @@ export function pageView(view: Partial<FlowView> = {}): FlowView {
 /** The dialogs over a page (26b, 27 to 27g, 22c, 22d) take the ids their screens draw; the privacy policy opens in the same tab (27c). */
 export function startSite(page: PageName, view: FlowView = pageView()) {
   const sheetLinks = { howItWorks: links.howItWorks, privacy: links.privacy, privacyOpens: 'same_tab' } as const;
-  const flow = new VoteFlow({ panel: view, api, auth, consent, feedback, links: sheetLinks, titleId: dialogTitleId });
+  const flow = new VoteFlow({ panel: view, api, auth, consent, held: heldVote(), feedback, links: sheetLinks, titleId: dialogTitleId });
   const draw = () => document.querySelector('header.ct-site')?.replaceWith(header(auth.current(), page, () => flow.signIn()));
   draw();
   auth.onChange(draw);
+  // A full-page sign-in with Google comes back to the page it left; only the result page can send the vote held for it.
+  void flow.resumeRedirect(page === 'result');
+  reloadOnReturn(flow);
   document.documentElement.dataset.ready = 'true';
   return flow;
 }

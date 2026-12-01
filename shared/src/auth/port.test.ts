@@ -21,3 +21,8 @@ for (const [how, make] of [
     await expect(auth.signInWithEmail('sample.reader@example.com', 'samplepassword')).rejects.toEqual(new AuthError('failed'));
   });
 }
+
+test('a reader signed out that way came back from no full-page sign-in', async () => {
+  const auth = await startAuth(() => fakeAuth({ broken: true }));
+  await expect(auth.redirected!()).resolves.toBeNull();
+});

@@ -126,3 +126,40 @@ describe('an error from Firebase', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 });
+
+describe('a full-page sign-in with Google', () => {
+  const fbUser = { uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, providerData: [{ providerId: 'google.com' }], getIdToken: async () => 'id-token-sample-google' };
+  const READER = { uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, provider: 'google' };
+  const AUTH = { currentUser: null, authStateReady: async () => {} };
+  const back = (redirected?: () => Promise<{ user: typeof fbUser } | null>) => firebaseAuthPort({} as FirebaseAuthModule, AUTH, async () => fbUser, redirected);
+  const code = (c: string) => Object.assign(new Error('x'), { code: c });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  test('signInWithGoogle hands on what runs before the page leaves, and something to run when the caller has nothing', async () => {
+    const google = vi.fn(async (beforeLeave: () => void) => (beforeLeave(), fbUser));
+    const port = firebaseAuthPort({} as FirebaseAuthModule, AUTH, google);
+    const beforeLeave = vi.fn();
+    await expect(port.signInWithGoogle(beforeLeave)).resolves.toEqual(READER);
+    expect(beforeLeave).toHaveBeenCalledTimes(1);
+    await expect(port.signInWithGoogle()).resolves.toEqual(READER);
+  });
+
+  test('redirected() is who came back, or null', async () => {
+    await expect(back(async () => ({ user: fbUser })).redirected!()).resolves.toEqual(READER);
+    await expect(back(async () => null).redirected!()).resolves.toBeNull();
+  });
+
+  test.each([
+    ['auth/user-cancelled', 'cancelled'],
+    ['auth/redirect-cancelled-by-user', 'cancelled'],
+    ['auth/network-request-failed', 'failed'],
+  ] as const)('%s is %s', async (c, name) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(back(() => Promise.reject(code(c))).redirected!()).rejects.toEqual(new AuthError(name));
+  });
+
+  test('an app whose page never leaves, as the extension, has no redirected()', () => {
+    expect(back().redirected).toBeUndefined();
+  });
+});

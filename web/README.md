@@ -37,6 +37,14 @@ Each page is a header, one `main` and a footer, all children of `body`, so a sho
 
 `src/result.test.ts` compares the result's markup with 22, 22c to 22h and the sections of 22j to 22l; `tests/result.spec.ts` compares screenshots of 22c to 22l with their screens at 1280 × 800 and 390 × 844, runs axe, checks 360 px for sideways scroll, and tests the dialogs (focus in and kept, the ways to close, focus returned), Show all and Show less, and the four states of the words section. `page.route` plays the service's answers about the words, so no test changes the mock's scenario under another.
 
+## Sign-in with Google
+
+- `src/auth/google.ts` chooses how (4.1.7, C.2): on a phone (by its user agent: iPhone, iPod, or Android that says Mobile) and when the browser blocks the popup (`auth/popup-blocked`), a full-page redirect; otherwise a popup. It is the rule for a sign-in from the header too. `src/auth/firebase.ts` gives it the SDK's calls.
+- The redirect loads the page again, so the vote chosen before waits in `sessionStorage` (`src/auth/held.ts`), put there right before the page leaves. Every page takes it at its start, once, and asks what the redirect came back with (`VoteFlow.resumeRedirect`): signed in, the vote is sent if its post is the result on the page, and dropped if not; a newer tap on Fake or Real wins over it; back without a sign-in, the result shows the cancelled line, and after a failure 14e keeps the vote for Try again. A vote that can't be kept is dropped; the redirect itself needs the tab's storage, and without it ends in 14e.
+- A page that left, and that Back brings from the browser's cache, is loaded again.
+
+`tests/redirect-sign-in.spec.ts` runs it with the fake sign-in, which leaves the page and comes back (`ct:fake-google` and `ct:fake-redirected` in `sessionStorage`, in tests only). The real redirect runs only on the live site: `docs/setup/deployment.md` says what to try there.
+
 ## Run it
 
 Node.js 22. From this folder:

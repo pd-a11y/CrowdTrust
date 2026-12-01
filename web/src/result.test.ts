@@ -18,7 +18,8 @@ const drawn = (name: string, selector = 'main') => lines(applyFixes(screen(`web/
 const fit = watchMore();
 /** A native dialog is open without the stub's attribute. */
 const shown = (dialog: HTMLDialogElement) => (dialog.removeAttribute('open'), dialog);
-const flush = () => new Promise((r) => setTimeout(r, 30));
+/** The answer's turns, then the frame in which the section's line is drawn: a fixed wait could end before it on a busy machine. */
+const flush = () => new Promise((r) => setTimeout(() => requestAnimationFrame(r), 0));
 
 /** The page as the result page draws it: header, main, footer in body. */
 function page(result: Result) {

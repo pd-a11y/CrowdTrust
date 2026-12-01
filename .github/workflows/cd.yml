@@ -312,11 +312,12 @@ jobs:
           test -n "$VITE_FIREBASE_API_KEY" || { echo "::error::the Actions secret VITE_FIREBASE_API_KEY is empty or missing: add it (docs/setup/deployment.md, step 5)"; exit 1; }
           test -n "$VITE_EXTENSION_PUBLIC_KEY" || { echo "::error::VITE_EXTENSION_PUBLIC_KEY is empty in config/prod.env"; exit 1; }
           cd extension && npm ci && npm run build
-          (cd dist && zip -qr "../../crowdtrust-extension-${GITHUB_SHA::7}.zip" .)
+      # The folder itself, not a zip of it: GitHub makes the zip that is downloaded, so it is one
+      # zip with the manifest at its top, as the Chrome Web Store and Load unpacked want it.
       - name: The package, for a person to upload to the Chrome Web Store
         uses: actions/upload-artifact@v7
         with:
           name: crowdtrust-extension-${{ github.sha }}
-          path: crowdtrust-extension-*.zip
+          path: extension/dist
           retention-days: 90
           if-no-files-found: error

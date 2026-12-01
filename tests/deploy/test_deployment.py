@@ -1021,7 +1021,7 @@ def build_step(job: str) -> dict:
 # Each front end's build: the job, the folders it needs, and the setting it checks besides.
 BUILDS = [
     ("web", ["web/x"], {"VITE_API_BASE_URL": "https://api.example.com"}),
-    ("extension", ["extension/dist/x"], {"VITE_EXTENSION_PUBLIC_KEY": "a-key"}),
+    ("extension", ["extension/x"], {"VITE_EXTENSION_PUBLIC_KEY": "a-key"}),
 ]
 
 
@@ -1034,7 +1034,7 @@ def test_a_build_without_the_web_api_key_stops_before_anything_is_built(
     an empty key: a green run and a sign-in that is broken."""
     files = dict.fromkeys(folders, "")
     env = {**settings, "VITE_FIREBASE_API_KEY": "", "GITHUB_SHA": "0" * 40}
-    done, _, calls = run_step(tmp_path, build_step(job), files, env, tools=("npm", "zip"))
+    done, _, calls = run_step(tmp_path, build_step(job), files, env, tools=("npm",))
     assert done.returncode == 1
     assert "::error::the Actions secret VITE_FIREBASE_API_KEY" in done.stdout
     assert calls == []
@@ -1045,9 +1045,18 @@ def test_a_build_without_the_web_api_key_stops_before_anything_is_built(
 def test_a_build_with_the_web_api_key_goes_on(tmp_path, job, folders, settings):
     files = dict.fromkeys(folders, "")
     env = {**settings, "VITE_FIREBASE_API_KEY": "a-web-api-key", "GITHUB_SHA": "0" * 40}
-    done, _, calls = run_step(tmp_path, build_step(job), files, env, tools=("npm", "zip"))
+    done, _, calls = run_step(tmp_path, build_step(job), files, env, tools=("npm",))
     assert done.returncode == 0, done.stdout + done.stderr
     assert calls[:2] == ["npm ci", "npm run build"]
+
+
+def test_the_extensions_package_is_the_built_folder_in_one_zip():
+    """GitHub zips what a run uploads: a zip put there comes down as a zip in a zip."""
+    (upload,) = [
+        step for step in workflow_steps("extension") if "upload-artifact" in step.get("uses", "")
+    ]
+    assert upload["with"]["path"] == "extension/dist"
+    assert "zip" not in build_step("extension")["run"]
 
 
 # ---------------------------------------------------------------- the audit-log merge

@@ -2,6 +2,7 @@
 import { h } from '@shared/ui/h';
 import { voteRows } from '@shared/ui/parts';
 import { api, auth, links, pageView, resultUrl, startSite } from '../site';
+import { busyLine } from '../view';
 
 // Only a verified reader stays (26), and the page's own request needs the token: Firebase has the state a moment after
 // the start, so the gate waits for it, at most STATE_WAIT_MS.
@@ -42,7 +43,10 @@ document.getElementById('app')!.replaceWith(
   ),
 );
 
-const votes = (await api.listMyVotes().catch(() => null))?.votes ?? [];
-votesSection.append(h('p', { class: 'ct-webaccount__lead' }, votes.length ? 'Posts you voted on, newest first.' : 'You haven’t voted yet.'));
+const list = await api.listMyVotes().catch(() => null);
+const votes = list?.votes ?? [];
+if (list) votesSection.append(h('p', { class: 'ct-webaccount__lead' }, votes.length ? 'Posts you voted on, newest first.' : 'You haven’t voted yet.'));
+// A reader on the way home asked for nothing.
+else if (user?.emailVerified) votesSection.append(busyLine());
 if (votes.length) votesSection.append(voteRows(votes, null, resultUrl), h('p', { class: 'ct-quiet-line' }, 'Only you see this list.'));
 document.documentElement.dataset.loaded = 'true';

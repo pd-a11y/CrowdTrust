@@ -51,7 +51,7 @@ export class ResultDialogs {
     const result = this.target();
     if (!result) return;
     const history = await this.host.api.getHistory(result.post.post_id).catch(() => null);
-    if (this.dialog) return;
+    if (this.covered) return;
     // The result open now, when it is still this post's: the page may have drawn the post again since the click.
     const open = this.host.currentResult();
     const shown = open?.post.post_id === result.post.post_id ? open : result;
@@ -63,8 +63,13 @@ export class ResultDialogs {
     const result = this.target();
     if (!result) return;
     const history: History | null = await this.host.api.getHistory(result.post.post_id).catch(() => null);
-    if (!history || this.dialog) return;
+    if (!history || this.covered) return;
     this.open(HISTORY, unwrap(historyList(history, `${this.host.howItWorks}#record`)));
+  }
+
+  /** Whether a dialog is open already: one of these two, or a sheet opened while the history was read, which stays. */
+  private get covered(): boolean {
+    return this.dialog !== null || document.querySelector('dialog[open]') !== null;
   }
 
   /** The result a dialog can open for; none while one is open or its request is still out. */

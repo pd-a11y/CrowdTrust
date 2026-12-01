@@ -1,7 +1,7 @@
 // The panel's views laid out as website pages: 22 for results, the 21 hero for the paste box, 22b for a link with no result.
 import type { Result, UnreadableReason } from '@shared/api/types';
 import { day } from '@shared/model/format';
-import { alertFor, isInputAlert, renderView, type Alert, type Handlers, type Links, type View } from '@shared/panel/view';
+import { alertFor, isInputAlert, readAlert, renderView, type Alert, type Handlers, type Links, type View } from '@shared/panel/view';
 import { h, type Child } from '@shared/ui/h';
 import { icon } from '@shared/ui/icons';
 import { act, draftOf, gateMessage, progressBlock, reasons, verdict, why, type Draft } from '@shared/ui/parts';
@@ -130,6 +130,31 @@ function resultPage(result: Result, view: Extract<View, { kind: 'result' }>, on:
   actEl.append(checkAnother(), reportLine(prevent(on.report)));
   return resultLayout(draft, [verdict(result, view.change), applied ? why(result, nav, helpful) : reasons(result, nav, helpful)], actEl);
 }
+
+/** 20, 20b and 20d, for a result that was to be read: there is no text to keep. */
+const NOT_READ: Record<ReturnType<typeof readAlert>, [title: string, body: string]> = {
+  busy: ['CrowdTrust is busy right now.', 'Try again in a moment.'],
+  rate_limited: ['Too many checks in a short time.', 'Try again in a minute.'],
+  network: ['Can’t reach CrowdTrust.', 'Check your connection, then try again.'],
+};
+
+/** A result link whose result can't be read now, laid out as 22b: the page keeps its address, and Try again asks again. */
+export function notRead(error: unknown, onRetry: () => void) {
+  const [title, body] = NOT_READ[readAlert(error)];
+  return h(
+    'main',
+    { class: 'ct-page' },
+    h(
+      'div',
+      { class: 'ct-page__col ct-page__col--form ct-webnote' },
+      h('div', { class: 'ct-article' }, h('h1', null, title), h('p', { class: 'ct-article__lead' }, body)),
+      h('button', { class: 'ct-button ct-button--primary', type: 'button', onclick: onRetry }, 'Try again'),
+    ),
+  );
+}
+
+/** In the place of a list that couldn't be read (Your votes, Needs votes): the line of 22l. */
+export const busyLine = () => h('p', { class: 'ct-alert', role: 'alert' }, icon('info-fill'), h('span', null, 'CrowdTrust is busy right now. Try again in a moment.'));
 
 /** 22b: a result link with no result behind it, because the post was never checked or its record was deleted (UC-12). */
 export function notChecked(onCheck: () => void) {

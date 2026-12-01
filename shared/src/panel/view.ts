@@ -1,4 +1,5 @@
 // Panel states (screens 01–25e) as one view model and one render function.
+import { ApiError } from '../api/errors';
 import type { History, Result, UnreadableReason, VoteList } from '../api/types';
 import { toRequest } from '../model/input';
 import { h } from '../ui/h';
@@ -70,6 +71,12 @@ export const ALERTS: Record<Alert, { key: string; rest: string }> = {
 export function alertFor(alert: Alert, text: string): { key: string; rest: string } {
   if (alert === 'check_failed' && toRequest(text)?.url !== undefined) return { ...ALERTS.check_failed, rest: 'The service is working, so trying again won’t help.' };
   return ALERTS[alert];
+}
+
+/** Why a stored result can't be read now: too many checks (20b), no connection (20d), otherwise busy (20). */
+export function readAlert(e: unknown): 'busy' | 'rate_limited' | 'network' {
+  const code = e instanceof ApiError ? e.code : null;
+  return code === 'network' || code === 'rate_limited' ? code : 'busy';
 }
 
 /** A message about the box itself: the box is checked before anything is sent, and what was pasted stays. */

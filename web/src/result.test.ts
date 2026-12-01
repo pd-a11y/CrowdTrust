@@ -196,6 +196,23 @@ describe('22e and 22f: the dialogs over the result', () => {
     expect(await built(f.b13(), again)).toEqual(ofTheLater);
   });
 
+  test.each<[string, (dialogs: ResultDialogs) => Promise<void>]>([
+    ['How this score was built', (dialogs) => dialogs.details()],
+    ['Score history', (dialogs) => dialogs.history()],
+  ])('%s is not opened over a sheet opened while its history was read; asked for again, it is', async (_, ask) => {
+    const dialogs = setup();
+    const opening = ask(dialogs);
+    const sheet = document.createElement('dialog');
+    sheet.setAttribute('open', '');
+    document.body.append(sheet);
+    await opening;
+    expect(open()).toBeNull();
+    expect(dialogs.isOpen).toBe(false);
+    sheet.remove();
+    await ask(dialogs);
+    expect(dialogs.isOpen).toBe(true);
+  });
+
   test('Score history with no history to list opens nothing', async () => {
     await setup(api(undefined, null)).history();
     expect(open()).toBeNull();

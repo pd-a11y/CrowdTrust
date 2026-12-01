@@ -11,6 +11,8 @@ import { AuthError, type AuthPort, type AuthUser, type ConsentStore, NOTICE_VERS
 export interface FlowView {
   readonly root: HTMLElement;
   readonly currentResult: Result | null;
+  /** Whether a check is out, or its answer waits until no sheet is open. */
+  readonly checking?: boolean;
   update(result: Result, notice?: Notice | null, isNewAccount?: boolean): void;
   showAccount(email: string, provider: 'password' | 'google'): void;
   showVotes(votes: VoteList): void;
@@ -51,6 +53,8 @@ export class VoteFlow {
   private vote: Vote | null = null;
   private target: Result | null = null;
   private opener: Element | null = null;
+  /** The post that was open then. */
+  private openedOn: PostId | null = null;
   private dialog: HTMLDialogElement | null = null;
   private sheets: Sheet[] = [];
   private me: User | null = null;
@@ -66,8 +70,13 @@ export class VoteFlow {
    * open then is still the one read without the token.
    */
   private reread: { result: Result; fresh: Result } | null = null;
-  /** A vote's answer, or the post read again, kept as `reread` is, and drawn if the result open then is still that one. */
-  private late: { result: Result | null; draw: () => void } | null = null;
+  /**
+   * A vote's answer, or the post read again, kept as `reread` is, and drawn if the result open then is still that one.
+   * `newer`: it came after the answer of a check that waits, and is drawn on that one.
+   */
+  private late: { result: Result | null; newer: boolean; draw: () => void } | null = null;
+  /** What the host draws once nothing is open over its page: the answer of a check. */
+  private waiting: (() => void)[] = [];
   /** From the tap until the vote's answer is drawn: until then the two buttons don't respond (B.5). */
   private sending = false;
   /** How many votes have been answered: a read that began before one was answered is older than that answer. */
@@ -107,6 +116,20 @@ export class VoteFlow {
     this.drawKept();
   }
 
+  /** The host has drawn its page anew: what was kept while a sheet was open that went with the page before is drawn now. */
+  pageDrawn(): void {
+    this.drawKept();
+  }
+
+  /**
+   * For the host: runs `draw` at once, or when no sheet and no dialog of the host's is open any more. A check takes
+   * seconds, and its answer is not to take away a sheet opened meanwhile, with what is typed in it.
+   */
+  whenClear(draw: () => void): void {
+    if (this.covered) this.waiting.push(draw);
+    else draw();
+  }
+
   /** A sheet, or a dialog of the host's, is open. A sheet the panel has drawn over meanwhile is not. */
   private get covered(): boolean {
     return this.dialog?.isConnected === true || this.o.panel.hostDialogOpen?.() === true;
@@ -114,16 +137,20 @@ export class VoteFlow {
 
   /** Draws now, or once nothing is open over the result. */
   private draw(draw: () => void): void {
-    if (this.covered) this.late = { result: this.o.panel.currentResult, draw };
+    if (this.covered) this.late = { result: this.o.panel.currentResult, newer: this.waiting.length > 0, draw };
     else draw();
   }
 
-  /** The vote's answer first: the read with the token is older, and is dropped once the answer has taken its result's place. */
+  /**
+   * A check's answer first: what was kept for the result before it is then dropped. Then the vote's answer: the read
+   * with the token is older, and is dropped once the answer has taken its result's place.
+   */
   private drawKept(): void {
     if (this.covered) return;
+    this.waiting.splice(0).forEach((draw) => draw());
     const late = this.late;
     this.late = null;
-    if (late && late.result === this.o.panel.currentResult) late.draw();
+    if (late && (late.newer || late.result === this.o.panel.currentResult)) late.draw();
     this.drawReread();
   }
 
@@ -336,6 +363,11 @@ export class VoteFlow {
 
   private open(): void {
     this.opener = document.activeElement;
+    this.openedOn = this.openPost;
+  }
+
+  private get openPost(): PostId | null {
+    return this.o.panel.currentResult?.post.post_id ?? null;
   }
 
   /** Shows a sheet; Back returns to the one before. */
@@ -362,15 +394,30 @@ export class VoteFlow {
   }
 
   private finish(): void {
+    // A sign-in can end after its sheet: then nothing closes here, and the focus stays where the reader has gone on to.
+    const closing = this.dialog?.isConnected === true;
     this.dialog?.close();
     this.dialog?.remove();
     this.dialog = null;
     this.sheets = [];
     this.drawKept();
-    if (this.opener instanceof HTMLElement && this.opener.isConnected) {
-      if (this.opener.hasAttribute('aria-expanded')) this.opener.setAttribute('aria-expanded', 'false');
-      this.opener.focus();
-    }
+    const opener = closing ? this.openerNow() : null;
+    if (opener?.hasAttribute('aria-expanded')) opener.setAttribute('aria-expanded', 'false');
+    opener?.focus();
+  }
+
+  /**
+   * The control that opened the sheet or, where the page has been drawn anew since, the one that stands in its place:
+   * the Menu's on any view, Fake or Real on the same post only.
+   */
+  private openerNow(): HTMLElement | null {
+    const { opener } = this;
+    if (!(opener instanceof HTMLElement)) return null;
+    if (opener.isConnected) return opener;
+    if (!opener.hasAttribute('aria-haspopup') && this.openedOn !== this.openPost) return null;
+    const name = (el: Element) => el.getAttribute('aria-label') ?? el.textContent;
+    const alike = Array.from(this.o.panel.root.querySelectorAll<HTMLElement>(opener.tagName));
+    return alike.find((el) => el.className === opener.className && name(el) === name(opener)) ?? null;
   }
 
   private drop(): void {
@@ -443,6 +490,8 @@ export class VoteFlow {
       // The page stays, and a vote waits here, not for another load.
       this.leaving = false;
       this.o.held?.take();
+      // The reader has gone on to another sheet, which is not this sign-in's to end, nor the vote that waits there.
+      if (this.left(dialog)) return;
       if (e instanceof AuthError && e.code === 'cancelled') {
         const voting = this.vote !== null;
         this.vote = null;
@@ -599,6 +648,8 @@ export class VoteFlow {
   /** Reads the open post again, with or without the token. */
   private async refresh(options?: { retry: boolean }): Promise<void> {
     const result = this.o.panel.currentResult;
+    // A check that went out before the sign-in, or the sign-out, answers for the reader of then: its result is read again.
+    if (!result && this.o.panel.checking) this.retoken = 'due';
     if (!result) return;
     const answered = this.answered;
     const fresh = await this.o.api.getPost(result.post.post_id, options).catch(() => null);
@@ -609,7 +660,8 @@ export class VoteFlow {
     await this.o.api.deleteMe();
     await this.o.auth.signOut();
     this.me = null;
-    this.finish();
+    // First the new check: a check's answer that waits under the sheet is called off by it, and not drawn for a moment.
     this.o.panel.newCheck();
+    this.finish();
   }
 }

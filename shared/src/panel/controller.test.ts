@@ -909,3 +909,245 @@ describe('a row of Your votes tapped while a check runs', () => {
     expect(requests).toHaveLength(1);
   });
 });
+
+// A check takes seconds. A sheet opened over the panel meanwhile stays, and what is typed in it: the host says when it has closed.
+describe('a check’s answer while a sheet is open over the panel', () => {
+  const input = (url: string): CheckInput => ({ request: { url }, draft: { handle: null, date: null, text: url, pasted: false } });
+  type Check = { answer(result: Result): void; refuse(error: unknown): void };
+
+  /** A sheet is open until `clear()`: the host keeps what is to be drawn until then. */
+  function covered(host: Partial<PanelHost> = {}) {
+    const checks: Check[] = [];
+    const waiting: (() => void)[] = [];
+    const s = setup(() => new Promise((answer, refuse) => checks.push({ answer, refuse })), { host: { whenClear: (draw) => void waiting.push(draw), ...host } });
+    return { ...s, checks, waiting, clear: () => waiting.splice(0).forEach((draw) => draw()) };
+  }
+
+  test.each<[string, (check: Check) => void, string, string]>([
+    ['a result', (c) => c.answer(f.b13()), '#verdict-title', 'Trust Index 51 out of 100: Uncertain'],
+    ['a result this version can’t draw (20e)', (c) => c.answer({ ...f.b13(), score: { ...f.b13().score!, band: 'mostly_real' as never } }), '.ct-alert', 'This version can’t show the answer. Your text is kept. Update CrowdTrust, then try again.'],
+    ['an error (20)', (c) => c.refuse(new ApiError(503, 'service_unavailable')), '.ct-alert', 'CrowdTrust is busy right now. Your text is kept. Try again in a moment.'],
+    ['a link that can’t be read (04)', (c) => c.refuse(new ApiError(422, 'post_unreadable', 'deleted')), '.ct-message__title', 'Couldn’t read this post'],
+  ])('%s is drawn when the sheet has closed', async (_, settles, at, drawn) => {
+    const { panel, root, checks, clear, results } = covered();
+    void panel.run(input(f.urls.b));
+    const screen = root.firstElementChild;
+    settles(checks[0]!);
+    await settle();
+    expect(root.firstElementChild).toBe(screen);
+    expect(panel.current.kind).toBe('checking');
+    expect(panel.currentResult).toBeNull();
+    expect(results).toEqual([null]);
+    clear();
+    expect(text(root, at)).toBe(drawn);
+  });
+
+  test('a result is seen (13) when it is drawn, not before', async () => {
+    const set = vi.fn(async () => {});
+    const { panel, checks, clear } = covered({ lastSeen: { get: async () => null, set } });
+    void panel.run(input(f.urls.b));
+    checks[0]!.answer(f.b13());
+    await settle();
+    expect(set).not.toHaveBeenCalled();
+    clear();
+    expect(set).toHaveBeenCalledWith(f.ids.b, 51);
+  });
+
+  test.each<[string, (panel: Panel) => void, string]>([
+    ['another check', (panel) => void panel.run(input(f.urls.a)), 'Checking this post…'],
+    ['a new check', (panel) => panel.newCheck(), 'New check'],
+  ])('%s meanwhile: the answer is dropped', async (_, next, title) => {
+    const { panel, root, checks, clear, results } = covered();
+    void panel.run(input(f.urls.b));
+    checks[0]!.answer(f.b13());
+    await settle();
+    next(panel);
+    clear();
+    await settle();
+    expect(text(root, 'h1')).toBe(title);
+    expect(results).toEqual([null, null]);
+  });
+
+  test.each<[string, (check: Check) => void]>([
+    ['answered', (c) => c.answer(f.b13())],
+    ['refused, as a request called off is', (c) => c.refuse(new ApiError(0, 'aborted'))],
+  ])('called off and then %s, it waits for nothing', async (_, settles) => {
+    const { panel, checks, waiting } = covered();
+    void panel.run(input(f.urls.b));
+    panel.newCheck();
+    settles(checks[0]!);
+    await settle();
+    expect(waiting).toHaveLength(0);
+  });
+
+  test.each<[string, (check: Check) => void]>([
+    ['a result', (c) => c.answer(f.b13())],
+    ['an error', (c) => c.refuse(new ApiError(503, 'service_unavailable'))],
+  ])('until %s is drawn it is still that check: the same post sends nothing', async (_, settles) => {
+    const { panel, checks, clear, requests } = covered();
+    void panel.run(input(f.urls.b));
+    settles(checks[0]!);
+    await settle();
+    await panel.run(input(f.urls.b));
+    expect(requests).toHaveLength(1);
+    clear();
+    await settle();
+    void panel.run(input(f.urls.b));
+    expect(requests).toHaveLength(2);
+  });
+
+  test('a host that throws at it ends nothing else: the box says 20e', async () => {
+    const onResult = (result: Result | null) => {
+      if (result) throw new Error('host');
+    };
+    const { panel, root, checks, clear } = covered({ onResult });
+    void panel.run(input(f.urls.b));
+    checks[0]!.answer(f.b13());
+    await settle();
+    expect(clear).not.toThrow();
+    await settle();
+    clear();
+    expect(text(root, '.ct-alert')).toContain('This version can’t show the answer.');
+  });
+});
+
+// The service can take seconds to wake up: the reader goes on meanwhile, and the page is not drawn over that.
+describe('How this score was built and Score history, when the history comes late', () => {
+  const DETAILS = '.ct-links a:first-child';
+  const HISTORY = '.ct-links a:last-child';
+  const title = (root: Element) => text(root, '.ct-appbar__title');
+  const tap = (root: Element, link: string) => root.querySelector<HTMLAnchorElement>(link)!.click();
+
+  async function result() {
+    const asked: { id: string; answer(): void; refuse(): void }[] = [];
+    const api = {
+      check: async (request: CheckRequest) => ({ result: request.url === f.urls.a ? f.a13() : f.b14(), fromCache: false }),
+      getHistory: (id: string) =>
+        new Promise((resolve, reject) =>
+          asked.push({ id, answer: () => resolve(id === f.ids.b ? f.history.b14 : f.history.b13), refuse: () => reject(new ApiError(503, 'service_unavailable')) }),
+        ),
+    } as unknown as Api;
+    const s = setup(async () => f.b14(), { host: { api } });
+    s.panel.checkText(f.urls.b);
+    await settle();
+    expect(s.panel.current.kind).toBe('result');
+    return { ...s, asked };
+  }
+
+  test.each([
+    ['How this score was built', DETAILS],
+    ['Score history', HISTORY],
+  ])('%s tapped twice is one page: Back gives the result', async (name, link) => {
+    const { panel, root, asked } = await result();
+    tap(root, link);
+    tap(root, link);
+    asked.forEach((a) => a.answer());
+    await settle();
+    expect(title(root)).toBe(name);
+    tap(root, '.ct-appbar a');
+    expect(panel.current.kind).toBe('result');
+  });
+
+  test.each<[string, (panel: Panel) => void, string]>([
+    ['a new check', (panel) => panel.newCheck(), 'start'],
+    ['the account page', (panel) => panel.showAccount('sample.reader@example.com', 'google'), 'account'],
+    ['another post', (panel) => panel.checkText(f.urls.a), 'result'],
+  ])('is not drawn over %s', async (_, next, kind) => {
+    const { panel, root, asked } = await result();
+    tap(root, DETAILS);
+    tap(root, HISTORY);
+    next(panel);
+    await settle();
+    asked.forEach((a) => a.answer());
+    await settle();
+    expect(panel.current.kind).toBe(kind);
+  });
+
+  test.each([
+    ['How this score was built', DETAILS],
+    ['Score history', HISTORY],
+  ])('%s takes no sheet away that was opened meanwhile; asked for again, it is shown', async (name, link) => {
+    const { panel, root, asked } = await result();
+    tap(root, link);
+    const sheet = document.createElement('dialog');
+    sheet.setAttribute('open', '');
+    root.querySelector('.ct-panel')!.append(sheet);
+    asked[0]!.answer();
+    await settle();
+    expect(sheet.isConnected).toBe(true);
+    expect(panel.current.kind).toBe('result');
+    sheet.remove();
+    tap(root, link);
+    await settle();
+    expect(title(root)).toBe(name);
+    expect(asked).toHaveLength(1);
+  });
+
+  test('the late history of the post before is not the one of the post opened since', async () => {
+    const { panel, root, asked } = await result();
+    tap(root, HISTORY);
+    panel.checkText(f.urls.a);
+    await settle();
+    asked[0]!.answer();
+    await settle();
+    tap(root, HISTORY);
+    expect(asked.map((a) => a.id)).toEqual([f.ids.b, f.ids.a]);
+    asked[1]!.answer();
+    await settle();
+    expect(title(root)).toBe('Score history');
+    const view = panel.current;
+    expect(view.kind === 'history' && view.history).toEqual(f.history.b13);
+  });
+
+  test('is not drawn over the same post checked again, nor kept for it over the list read with that result (13)', async () => {
+    const asked: { answer(history: typeof f.history.b14): void }[] = [];
+    const scores = [f.b13(), f.b14()];
+    const api = {
+      check: async () => ({ result: scores.shift()!, fromCache: false }),
+      getHistory: () => new Promise((answer) => asked.push({ answer })),
+    } as unknown as Api;
+    const seen = new Map<string, number>();
+    const lastSeen: LastSeen = { get: async (id) => seen.get(id) ?? null, set: async (id, score) => void seen.set(id, score) };
+    const { panel, root } = setup(async () => f.b13(), { host: { api }, lastSeen });
+    panel.checkText(f.urls.b);
+    await settle();
+    tap(root, HISTORY);
+    panel.checkText(f.urls.b);
+    await settle();
+    expect(asked).toHaveLength(2);
+    asked[1]!.answer(f.history.b14);
+    await settle();
+    expect(text(root, '.ct-verdict__change')).toContain('Changed from 51');
+    asked[0]!.answer(f.history.b13);
+    await settle();
+    expect(panel.current.kind).toBe('result');
+    tap(root, HISTORY);
+    await settle();
+    const view = panel.current;
+    expect(view.kind === 'history' && view.history).toEqual(f.history.b14);
+    expect(asked).toHaveLength(2);
+  });
+
+  test('a result drawn anew meanwhile, after a vote, is the one the page shows', async () => {
+    const { panel, root, asked } = await result();
+    const voted: Result = { ...f.b14(), reasons: { ...f.b14().reasons!, baseline: 51 } };
+    tap(root, DETAILS);
+    panel.update(voted);
+    asked[0]!.answer();
+    await settle();
+    const view = panel.current;
+    expect(view.kind === 'details' && view.result).toEqual(voted);
+  });
+
+  test('that can’t be read: How this score was built opens without it, Score history does not', async () => {
+    const { panel, root, asked } = await result();
+    tap(root, HISTORY);
+    asked[0]!.refuse();
+    await settle();
+    expect(panel.current.kind).toBe('result');
+    tap(root, DETAILS);
+    asked[1]!.refuse();
+    await settle();
+    expect(title(root)).toBe('How this score was built');
+  });
+});

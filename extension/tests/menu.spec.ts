@@ -54,3 +54,39 @@ test('Clear data on this device forgets the last scores seen and leaves you sign
   expect(Object.keys(left).filter((k) => k.startsWith('seen:'))).toEqual([]);
   expect(left.privacyAgreed).toBe('1');
 });
+
+// A check takes seconds, and its screen has the Menu: the check's answer does not take an open sheet away.
+test('a sheet opened while a check runs stays, with what is typed in it; closed, the result is there and Menu has the focus', async ({ context, worker, xTab, openPanel }) => {
+  let answer!: () => void;
+  const answered = new Promise<void>((r) => (answer = r));
+  let ended!: () => void;
+  const sent = new Promise<void>((r) => (ended = r));
+  await context.route('http://localhost:4010/checks', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const response = await route.fetch();
+    await answered;
+    await route.fulfill({ response });
+    ended();
+  });
+  const tabId = await tabIdOf(worker, xTab.url());
+  const panel = await openPanel(`?tab=${tabId}`);
+  await expect(panel.locator('#checking-title')).toHaveText('Checking this post…');
+  await panel.getByRole('button', { name: 'Menu' }).click();
+  await panel.getByRole('dialog', { name: 'Menu' }).getByRole('link', { name: 'Sign in' }).click();
+  await panel.getByRole('button', { name: 'Use email' }).click();
+  await panel.locator('#email').fill('sample.reader@example.com');
+  await panel.locator('#password').pressSequentially('sample');
+  answer();
+  await sent;
+  // The panel has had the answer for a moment: what it would draw, it has drawn.
+  await panel.waitForTimeout(500);
+  await expect(panel.locator('#email')).toHaveValue('sample.reader@example.com');
+  await expect(panel.locator('#password')).toBeFocused();
+  await panel.keyboard.type('password');
+  await expect(panel.locator('#password')).toHaveValue('samplepassword');
+  await panel.keyboard.press('Escape');
+  await expect(panel.getByRole('dialog')).toHaveCount(0);
+  await expect(panel.locator('#verdict-title')).toHaveText('Trust Index 51 out of 100: Uncertain');
+  await expect(panel.getByRole('button', { name: 'Menu' })).toBeFocused();
+  await expect(panel.getByRole('button', { name: 'Menu' })).toHaveAttribute('aria-expanded', 'false');
+});

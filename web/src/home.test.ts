@@ -42,13 +42,13 @@ class Observer {
 
 const LINK = f.urls.unreadable;
 
-/** The home page as it loads, from web/index.html. */
-function home(api: Partial<Api> = {}) {
+/** The home page as it loads, from web/index.html. No dialog is open over it, unless `whenClear` keeps what is to be drawn. */
+function home(api: Partial<Api> = {}, whenClear = (draw: () => void) => draw()) {
   const doc = new DOMParser().parseFromString(readFileSync(resolve(process.cwd(), 'index.html'), 'utf8'), 'text/html');
   document.body.replaceWith(document.adoptNode(doc.body));
   const opened: Result[] = [];
   const example = new Example(document.querySelector('.ct-example')!);
-  const hero = new Hero({ form: document.querySelector('form')!, api: api as Api, onResult: (r) => opened.push(r), onLeave: () => example.rest() });
+  const hero = new Hero({ form: document.querySelector('form')!, api: api as Api, whenClear, onResult: (r) => opened.push(r), onLeave: () => example.rest() });
   return { example, hero, opened };
 }
 
@@ -270,6 +270,56 @@ describe('21c: the check runs on the home', () => {
     await flush();
     expect(opened).toEqual([]);
     expect(alert()?.textContent).toBe('This version can’t show the answer. Your text is kept. Update CrowdTrust, then try again.');
+  });
+
+  describe('with a dialog open over the page (27 to 27g)', () => {
+    /** The check has its answer, and the dialog is open until `close()`. */
+    async function answered(check: () => Promise<{ result: Result; fromCache: boolean }>) {
+      const waiting: (() => void)[] = [];
+      const s = home({ check: vi.fn(check) }, (draw) => void waiting.push(draw));
+      s.hero.box.value = f.texts.buses;
+      s.hero.submit();
+      await flush();
+      expect(s.hero.checking).toBe(true);
+      expect(s.opened).toEqual([]);
+      return { ...s, waiting, close: () => waiting.splice(0).forEach((draw) => draw()) };
+    }
+    const result = async () => ({ result: f.pasted13(), fromCache: false });
+
+    test('the result page opens when the dialog has closed', async () => {
+      const { opened, close } = await answered(result);
+      expect(progress.finish).toHaveBeenCalled();
+      close();
+      expect(opened).toEqual([f.pasted13()]);
+    });
+
+    test.each<[string, () => Promise<{ result: Result; fromCache: boolean }>, string]>([
+      ['busy (20)', () => Promise.reject(new ApiError(503, 'service_unavailable')), 'CrowdTrust is busy right now.'],
+      ['a result it can’t draw (20e)', async () => ({ result: { ...f.pasted13(), score: { ...f.pasted13().score!, band: 'mostly_true' } } as unknown as Result, fromCache: false }), 'This version can’t show the answer.'],
+    ])('so does the message: %s', async (_, check, message) => {
+      const { hero, close } = await answered(check);
+      expect(alert()).toBeNull();
+      close();
+      expect(alert()?.textContent).toContain(message);
+      expect(hero.checking).toBe(false);
+    });
+
+    test('a check called off by then opens nothing, and one called off before its answer waits for nothing', async () => {
+      const { hero, opened, close } = await answered(result);
+      hero.cancel();
+      close();
+      expect(opened).toEqual([]);
+      expect(alert()).toBeNull();
+      let refuse!: (e: unknown) => void;
+      const waiting: (() => void)[] = [];
+      const late = home({ check: vi.fn(() => new Promise<never>((_, reject) => (refuse = reject))) }, (draw) => void waiting.push(draw));
+      late.hero.box.value = f.texts.buses;
+      late.hero.submit();
+      late.hero.cancel();
+      refuse(new ApiError(0, 'aborted'));
+      await flush();
+      expect(waiting).toEqual([]);
+    });
   });
 
   test('a new check clears the message first', () => {

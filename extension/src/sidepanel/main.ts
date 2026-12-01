@@ -73,6 +73,8 @@ const panel = new Panel(document.body, {
   api,
   links,
   feedback,
+  whenClear: (draw) => (flow ? flow.whenClear(draw) : draw()),
+  onDrawn: () => flow?.pageDrawn(),
   onVote: (result, vote) => void flow?.start(result, vote),
   onMenu: () => flow?.menu(),
   onReport: () => flow?.report(),

@@ -24,6 +24,8 @@ export interface HeroOptions {
   api: Pick<Api, 'check'>;
   /** A result this version can draw: the result page shows it. */
   onResult(result: Result): void;
+  /** Runs `draw` at once, or when the dialog open over the page (27 to 27g) has closed: how the answer of a check is drawn. */
+  whenClear(draw: () => void): void;
   /** The page leaves 21, for a message under the box or a check: the example comes to rest. */
   onLeave(): void;
 }
@@ -108,12 +110,21 @@ export class Hero {
       if (this.abort !== abort) return;
       this.progress?.finish();
       // A result this version can't draw (an unknown band, basis or gate status) is an answer it can't show (20e).
-      if (!drawable(result)) return this.leave(alertMessage('unknown', text));
-      this.o.onResult(result);
+      this.answer(abort, () => (drawable(result) ? this.o.onResult(result) : this.leave(alertMessage('unknown', text))));
     } catch (e) {
-      if (this.abort !== abort) return;
-      this.leave(this.messageFor(e, text));
+      this.answer(abort, () => this.leave(this.messageFor(e, text)));
     }
+  }
+
+  /**
+   * Draws what a check gave, as long as it is the check the reader waits for. With a dialog open over the page it waits
+   * until that has closed: the result page would take it away, with what was typed in it.
+   */
+  private answer(abort: AbortController, draw: () => void): void {
+    if (this.abort !== abort) return;
+    this.o.whenClear(() => {
+      if (this.abort === abort) draw();
+    });
   }
 
   /** Cancel gives the box with its text; a link that can't be read, 21b's message by its reason; the rest, 20 to 20e. */

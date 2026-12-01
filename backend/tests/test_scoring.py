@@ -36,6 +36,41 @@ def blend(trust_index):
     return {"trust_index": trust_index}
 
 
+# ------------------------------------------------------------------ the crowd's numbers
+
+
+def crowd(real_weight, fake_weight, **floats):
+    """`Scoring.crowd` of a post with these totals in thousandths; `floats` are the blend's."""
+    mix = {"weight": 0.0, "real_share": 50.0, "n_eff": 0.0, **floats}
+    mix.update(weight_level="low", low_weight_reason="few_votes")
+    n = int(real_weight > 0), int(fake_weight > 0)
+    return Scoring.crowd(mix, 50, 50, *n, real_weight, fake_weight)
+
+
+def test_n_eff_and_the_real_share_are_rounded_from_the_totals_not_from_the_blends_floats():
+    """B.9 at exact halves: the blend's floats of 0.805, 1.035 and 43.75 lie just under them."""
+    assert crowd(472, 333, n_eff=0.8049999999999999)["n_eff"] == 0.81
+    assert crowd(1035, 0, n_eff=1.035)["n_eff"] == 1.04
+    assert crowd(63, 81, real_share=43.74999999999999)["real_share"] == 43.8
+    assert crowd(9, 135, real_share=6.249999999999998)["real_share"] == 6.3
+
+
+def test_the_crowds_weight_is_rounded_half_up_in_decimal():
+    """0.00015 is kept as 0.000149999...: the decimal goes up, as it is written."""
+    assert crowd(500, 0, weight=0.00015)["weight"] == 0.0002
+    assert crowd(500, 0, weight=0.00014999)["weight"] == 0.0001
+
+
+def test_without_a_vote_the_crowd_weighs_nothing_and_its_share_is_50():
+    kept = crowd(0, 0)
+    assert (kept["weight"], kept["real_share"], kept["n_eff"]) == (0, 50, 0)
+
+
+def test_the_label_follows_the_share_before_it_is_rounded():
+    assert crowd(5996, 4004, real_share=59.96)["label"] == "Weighted votes are split."
+    assert crowd(5996, 4004, real_share=59.96)["real_share"] == 60.0
+
+
 # ------------------------------------------------------------------ compose
 
 

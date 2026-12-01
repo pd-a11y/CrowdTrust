@@ -64,6 +64,9 @@ class Budgets:
         try:
             return future.result(timeout=seconds)
         except FutureTimeout as error:
+            # A TimeoutError the step itself raised is of the same class: it is the step's answer.
+            if future.done() and future.exception() is error:
+                raise StepFailed(step, error) from error
             raise StepTimeout(step, seconds) from error
         except Exception as error:
             raise StepFailed(step, error) from error

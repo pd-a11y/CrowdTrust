@@ -54,6 +54,8 @@ USER crowdtrust
 
 EXPOSE 8080
 
-# One worker: the rate limits and the leases are per instance, and Cloud Run scales instances.
+# One worker: the model is loaded once per process and inference runs one at a time (4.2.4), and
+# Cloud Run scales instances. The rate-limit counts and the registrations are in Firestore, shared by
+# every instance.
 # The service writes its own request line, so uvicorn's access log is off.
 CMD ["sh", "-c", "exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8080} --log-level ${UVICORN_LOG_LEVEL:-warning} --no-access-log"]

@@ -21,6 +21,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
+from fractions import Fraction
 
 from ..adapters.chain import (
     Chain,
@@ -44,6 +45,7 @@ from ..adapters.store import (
     holds,
 )
 from ..metrics import Metrics
+from ..rounding import fraction_half_up
 from ..settings import Settings
 from ..times import day_of, iso, stamp
 from .audit import CAUSES, MerkleLog, audit_fields, entry_hash, leaf_hash, post_key, unix_seconds
@@ -266,7 +268,8 @@ class ChainRecorder:
         spent = int(week_before.balance_wei) - balance
         if spent <= 0:
             return None
-        return round(balance / (spent / SPENDING_DAYS), 1)
+        # The contract's one place, rounded from the integers (B.9).
+        return fraction_half_up(Fraction(balance * SPENDING_DAYS, spent), 1)
 
     def warn_if_low(self, balance: int | None, days_left: float | None) -> None:
         """One warning per run: below the threshold (0.05 ETH), or else fewer days left than

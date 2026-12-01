@@ -3,13 +3,14 @@ limit and degrading as table 4.9 says. Fakes only: no network, no store."""
 
 import threading
 import time
+from concurrent.futures import Future
 from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
 from backend.metrics import Metrics
-from backend.pipeline.budget import Deadline
+from backend.pipeline.budget import Budgets, Deadline, StepFailed, StepTimeout
 from backend.pipeline.interfaces import (
     CheckRequest,
     FactCheckResult,
@@ -143,6 +144,27 @@ def test_a_machine_score_that_fails_raises_score_unavailable():
     with pytest.raises(ScoreUnavailable) as failed:
         run(pipeline)
     assert failed.value.kind == "error"
+
+
+def test_a_timeout_error_a_step_raises_itself_is_its_failure_not_the_limits():
+    """Budgets.wait: the step answered, with an exception of the class a wait's end has too."""
+
+    def step():
+        raise TimeoutError("the step's own")
+
+    with pytest.raises(StepFailed) as failed:
+        Budgets().run("gate", step, 5.0)
+    assert isinstance(failed.value.cause, TimeoutError)
+
+
+def test_a_step_that_ends_just_after_its_wait_ran_out_is_still_a_timeout():
+    class EndsLate(Future):
+        def result(self, timeout=None):
+            self.set_result("late")
+            raise TimeoutError
+
+    with pytest.raises(StepTimeout):
+        Budgets().wait("machine", EndsLate(), 0.1)
 
 
 def test_a_machine_score_of_another_text_fails_too():

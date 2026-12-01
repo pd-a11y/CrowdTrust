@@ -3,8 +3,8 @@ downwards only: routes call the service, the service calls the pipeline and the 
 called through their interfaces, and each external service is reached only through its adapter."
 
 Top to bottom: `main` (the composition root), `api`, `service`, `pipeline`, `adapters`, and the
-shared modules every layer may use (`settings`, `logs`, `metrics`, `times`). A module imports from
-its own package and from the layers below it, never from one above.
+shared modules every layer may use (`settings`, `logs`, `metrics`, `times`, `rounding`). A module
+imports from its own package and from the layers below it, never from one above.
 """
 
 import ast
@@ -13,7 +13,7 @@ import pathlib
 BACKEND = pathlib.Path(__file__).resolve().parents[1]
 # Lowest first: a module may import from a layer of the same or a lower rank.
 RANK = {"shared": 0, "adapters": 1, "pipeline": 2, "service": 3, "api": 4, "main": 5}
-SHARED = {"settings", "logs", "metrics", "times"}
+SHARED = {"settings", "logs", "metrics", "times", "rounding"}
 # The service has no HTTP; modules are reached through the pipeline; each external service only
 # through its adapter (and the identity providers through the API layer's verifiers).
 HTTP = ("api/", "main.py")

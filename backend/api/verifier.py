@@ -22,7 +22,8 @@ PARTICIPANT = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 
 class InvalidToken(Exception):
-    """The token is wrong, expired or revoked: the caller must sign in again."""
+    """The token is wrong or has expired: the caller must sign in again. Its signature, issuer,
+    audience and expiry are checked (table 4.6); whether it was revoked is not."""
 
 
 class VerifierUnavailable(Exception):

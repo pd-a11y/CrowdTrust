@@ -25,17 +25,26 @@ Where each side's numbers come from:
   is the one step computed in floats, through `crowd.blend.entropy`.
 
 Compared exactly after every vote: the Trust Index (the simulator's, rounded as the contract
-rounds it), its band, the numbers of Real and Fake votes, and each kept vote's reputation and
-weight against the simulator's for that vote. Compared to within half a unit of the last
-published place: the crowd's weight (4 places), the Real share (1 place) and n_eff (2 places).
+rounds it), its band, the numbers of Real and Fake votes, each kept vote's reputation and weight
+against the simulator's for that vote, and the crowd's weight (4 places), Real share (1 place) and
+n_eff (2 places), each the exact value rounded half up (B.9). One value of the weight is the
+exception, ONE_SIDED_TIE: with every vote on one side the agreement is 1 and the weight is n_eff
+over n_eff plus k, and the only one of those at an exact half that forty votes can reach is
+0.21875, at an n_eff of 11.2 with k = 40. The crowd module's float of it is 0.21874999999999997,
+which the service can only round to 0.2187, where the rule gives 0.2188; both are accepted there,
+and nowhere else.
 
-What this test cannot show. The simulator's own experiments (4.3.4) run it on exact
-reputations, and so run, it can differ from the service by one point of the Trust Index: the
-service keeps every weight in whole thousandths (4.1.5) and the simulator does not. The smallest
-case found: one voter, not new, with 3 votes judged right and 24 wrong, votes Fake on a post whose
-machine score is 91.81563812936642, with k = 40. The service blends a weight of 0.138 and gives
-91; the simulator blends 4/29 and gives 92. So this test feeds the simulator the reputations in
-whole thousandths, the form in which both sides agree today.
+What the comparison cannot see. The Trust Index is rounded on both sides from the blend's float,
+which at a few exact halves lies just under its half (M = 70 and 4.8 weighted Fake votes:
+62.49999999999999, published as 62).
+
+What the simulator is fed. The service keeps every weight in whole thousandths and blends those
+(4.1.5), so this test hands the simulator each reputation in whole thousandths too. The simulator
+itself does not round: its own experiments (4.3.4) run it on exact reputations, and so run, it can
+differ from the service by one point of the Trust Index. The smallest case found: one voter, not
+new, with 3 votes judged right and 24 wrong, votes Fake on a post whose machine score is
+91.81563812936642, with k = 40. The service blends a weight of 0.138 and gives 91; the simulator
+blends 4/29 and gives 92.
 
 A new account is one with no settled vote, r = s = 0, however long ago it registered (FR-VT-3,
 C.2). The simulator's `Vote.is_new` is set by that rule, and the account's age is drawn apart
@@ -74,6 +83,8 @@ MOST_RECORD = 40  # each of r and s, as in the simulator's longest history
 
 # The places the contract publishes each of the crowd's numbers to (B.9).
 PLACES = {"weight": 4, "real_share": 1, "n_eff": 2}
+# The one weight at an exact half that forty votes on one side can reach, n_eff 11.2 and k = 40.
+ONE_SIDED_TIE = Fraction(21875, 100000)
 
 property_settings = settings(max_examples=100, deadline=None, derandomize=True)
 
@@ -216,13 +227,13 @@ def exact_crowd(weights: list[tuple[int, str]], k: int) -> dict:
     return {"weight": volume * agreement, "real_share": 100 * share, "n_eff": n_eff}
 
 
-def assert_crowd_close(answered: dict, exact: dict) -> None:
-    """Each published number lies within half a unit of its last place from the exact value.
-    Half a unit, and no less: the service rounds a float, and an exact half (n_eff of 1.035, kept
-    as 1.0349999...) may go either way. The published decimal is read as written."""
+def assert_crowd_published(answered: dict, exact: dict) -> None:
+    """Each published number is the exact value at its places, an exact half going up (B.9)."""
     for key, places in PLACES.items():
-        published = Fraction(repr(answered[key]))
-        assert abs(published - exact[key]) <= Fraction(1, 2 * 10**places), (key, answered, exact)
+        expected = [half_up(exact[key] * 10**places) / 10**places]
+        if key == "weight" and exact[key] == ONE_SIDED_TIE:
+            expected = [0.2187, 0.2188]
+        assert answered[key] in expected, (key, answered, exact)
 
 
 # ------------------------------------------------------------------ the comparison
@@ -250,7 +261,7 @@ def assert_agree(answered: dict, m: float, votes: list[Vote], sim: SimulatorSett
     real_votes = sum(1 for v in votes if v.choice == "real")
     assert (answered["real_votes"], answered["fake_votes"]) == (real_votes, len(votes) - real_votes)
     weights = [(round(1000 * simulator_weight(v, sim)), v.choice) for v in votes]
-    assert_crowd_close(answered, exact_crowd(weights, sim.k))
+    assert_crowd_published(answered, exact_crowd(weights, sim.k))
 
 
 def run_sequence(m: float, voters: list[Voter], again: int | None = None) -> dict:
@@ -343,6 +354,28 @@ def test_a_tie_of_weights_leaves_the_machine_score():
     voters = [Voter(3, 1, False, "real"), Voter(3, 1, True, "fake")]
     answered = run_sequence(73.0, voters)
     assert (answered["trust_index"], answered["weight"], answered["real_share"]) == (73, 0, 50)
+
+
+def test_the_crowds_numbers_at_an_exact_half_go_up():
+    """B.9: an n_eff of 1.035 is 1.04 and a Real share of 56.25 is 56.3, where rounding the float,
+    or an exact half to the even neighbour, gives 1.03 and 56.2."""
+    # 0.5 and 107/200, 0.535
+    answered = run_sequence(50.0, [Voter(1, 1, False, "real"), Voter(106, 92, False, "real")])
+    assert answered["n_eff"] == 1.04
+    # 0.9 for Real and 0.7 for Fake: 9/16
+    answered = run_sequence(50.0, [Voter(8, 0, False, "real"), Voter(6, 2, False, "fake")])
+    assert answered["real_share"] == 56.3
+
+
+def test_a_reputation_at_an_exact_half_thousandth_is_kept_rounded_up():
+    """201/400 is 0.5025, kept as 503 thousandths: `assert_vote_kept` compares it exactly."""
+    run_sequence(50.0, [Voter(200, 198, False, "real")])
+
+
+def test_the_one_sided_tie_of_the_weight():
+    """Fourteen votes of 0.8 on one side: n_eff 11.2, the weight at an exact half."""
+    answered = run_sequence(50.0, [Voter(3, 0, False, "real") for _ in range(14)])
+    assert answered["n_eff"] == 11.2 and answered["weight"] in (0.2187, 0.2188)
 
 
 def test_a_voter_who_votes_again_with_the_other_choice_changes_nothing():

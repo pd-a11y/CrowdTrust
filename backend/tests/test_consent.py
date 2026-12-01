@@ -1,6 +1,6 @@
 """The record of consent to the privacy notice (4.1.7, table 4.3): POST /me/consent makes the
 account's record with the notice's version and the server's time; GET /me returns the version;
-a vote needs the record."""
+a vote needs the record to hold the current version."""
 
 import copy
 from dataclasses import replace
@@ -190,7 +190,27 @@ def test_a_vote_after_consent_counts():
     assert voted.status_code == 200 and voted.json()["crowd"]["real_votes"] == 1
 
 
-def test_an_account_that_agreed_to_an_older_notice_still_votes():
+def assert_refused_for_consent(client, post_id, token="tok-alice"):
+    """The vote is 403 consent_required and writes nothing: no vote, no history entry, and the
+    post's and the account's documents as they were."""
+    store, uid = store_of(client), USERS[token].uid
+
+    def state():
+        return (
+            copy.deepcopy(documents(store, "posts")),
+            copy.deepcopy(documents(store, "users")),
+            copy.deepcopy(documents(store, "votes")),
+            len(store.entries_of(post_id)),
+        )
+
+    before = state()
+    refused = client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth(token))
+    assert refused.status_code == 403 and refused.json()["code"] == "consent_required"
+    assert schema_errors("Error", refused.json()) == []
+    assert state() == before and store.get_vote(post_id, uid) is None
+
+
+def test_an_account_that_agreed_to_an_older_notice_is_refused_until_it_agrees_again():
     client, _ = make()
     post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
     consent(client)
@@ -198,9 +218,38 @@ def test_an_account_that_agreed_to_an_older_notice_still_votes():
     # The notice moves to version 2 for the accounts and for the votes alike.
     for use_case in (service.accounts, service.votes):
         use_case.settings = replace(use_case.settings, privacy_notice_version="2")
-    voted = client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
-    assert voted.status_code == 200
+    assert_refused_for_consent(client, post_id)
     assert client.get("/me", headers=auth("tok-alice")).json()["privacy_notice_version"] == "1"
+    # The same vote counts once the account agrees to the notice in force.
+    assert consent(client, "2").status_code == 204
+    voted = client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
+    assert voted.status_code == 200 and voted.json()["crowd"]["real_votes"] == 1
+
+
+def test_any_version_but_the_current_one_is_refused():
+    """No version at all, a version that only begins like the current one, and one the service is
+    behind (a rollback): the current one is asked for, neither an older nor a newer."""
+    client, _ = make(privacy_notice_version="2")
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    consent(client, "2")
+    store = store_of(client)
+    for version in (None, "", "1", "20", "3"):
+        user = store.get_user("alice")
+        user.privacy_notice_version = version
+        store.put_user(user)
+        assert_refused_for_consent(client, post_id)
+
+
+def test_the_email_rule_comes_before_an_older_consent():
+    client, _ = make()
+    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    consent(client, token="tok-unverified")
+    votes = client.app.state.service.votes
+    votes.settings = replace(votes.settings, privacy_notice_version="2")
+    response = client.post(
+        f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-unverified")
+    )
+    assert response.json()["code"] == "email_not_verified"
 
 
 # ------------------------------------------------------------------ email_verified (table 4.3)

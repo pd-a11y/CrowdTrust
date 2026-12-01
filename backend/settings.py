@@ -71,7 +71,11 @@ class Settings:
     # helpful?" stored, and only for a participant (FR-CL-7); it is turned on after ethics approval.
     study: bool = field(default_factory=lambda: _flag("STUDY"))
     # 4.1.7: the version of the privacy notice the clients show (14b). An account agrees to it
-    # through POST /me/consent; change it, and the clients' NOTICE_VERSION, when the notice changes.
+    # through POST /me/consent, and a vote needs the agreement to this version. When the notice
+    # changes, raise it together with the clients that carry the new notice in their
+    # NOTICE_VERSION: a server ahead of the clients refuses every vote of their readers, and
+    # their agreement too, until they update; a server behind them refuses their agreement to
+    # the new notice, so they cannot vote until it is raised.
     privacy_notice_version: str = field(
         default_factory=lambda: _text("PRIVACY_NOTICE_VERSION", "1")
     )

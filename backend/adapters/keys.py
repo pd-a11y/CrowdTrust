@@ -16,7 +16,8 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class Keys:
-    # 4.1.8: the key behind every post's pseudonym, post_key = HMAC-SHA256(key, post_id ‖ k_post).
+    # 4.1.8: the key behind the pseudonym a post takes at its first history entry and keeps for
+    # its life, post_key = HMAC-SHA256(key, post_id ‖ k_post).
     hmac_key: str = field(default="", repr=False)
     # UC-10: the recorder's wallet on Sepolia, and the JSON-RPC endpoint that reaches it.
     signing_key: str = field(default="", repr=False)

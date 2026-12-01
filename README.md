@@ -13,24 +13,27 @@ The prototype runs at **<https://crowdtrust-1226.web.app>**, on a computer or a 
 1. Paste the text of an English post and press **Check**, or press **Try this example**. The first check after a quiet time takes about 10 seconds, the next ones are faster.
 2. The result shows the Trust Index (0 to 100), its band and the main reasons. **How this score was built** shows how the reasons add up; **Score history** shows every change.
 3. Vote **Real** or **Fake**, one vote a post. Voting needs a sign-in: an email address and a password (open the link in the mail, then come back), or Google for the accounts the team has listed as test users. After your vote you see how the others voted.
-4. **Menu** has your account, with your votes and **Delete account**, and How it works, Privacy and **Report a problem**.
+4. **Account**, the icon at the top right, has your votes, **Sign out** and **Delete account**.
+5. **Report a problem** is on the result page, under **Check another post**. The report is kept 30 days for the team, which lists them with `tools/reports.py`; no mail is sent, and nobody answers it.
 
 ### In Chrome, on X
 
-1. On GitHub, open **Actions**, **CD**, the newest green run, and download `crowdtrust-extension-…` under **Artifacts**. Unzip it, then unzip the file inside it into a folder that stays where it is.
+1. On GitHub, open **Actions**, **CD**, the newest green run, and download `crowdtrust-extension-…` under **Artifacts**. Unzip it into a folder that stays where it is.
 2. Open `chrome://extensions`, turn on **Developer mode**, press **Load unpacked** and choose that folder. Chrome 116 or newer.
-3. Open a post on `x.com` and press the CrowdTrust icon, or right-click the post and choose **Check with CrowdTrust**. The side panel shows the same result as the website.
+3. Open a post on `x.com` and press the CrowdTrust icon, or right-click the post and choose **Check with CrowdTrust**. The side panel shows the same result as the website; its **Menu** has your account, How it works, Privacy and **Report a problem**.
 
 ### Check the record yourself
 
 The score's changes are recorded on Ethereum Sepolia by the contract [`0x925751B684f7fF703119dC94D845B8E4E6374E37`](https://sepolia.etherscan.io/address/0x925751B684f7fF703119dC94D845B8E4E6374E37): a first check within about 15 minutes, a day's votes after midnight in Malaysia. Until then **Score history** says Pending; after it, **View record** opens the transaction on a block explorer, which anyone can read.
 
-To compare a post's whole history with the chain, with no key and no access to the database (`docs/chain/README.md` explains the steps):
+To compare a post's whole history with the chain, with no key and no access to the database, run this in the repository's folder, with the environment of **Getting started** active (`docs/chain/README.md` explains the steps):
 
 ```bash
 python -m pip install -r backend/requirements.txt
-python tools/verify_audit.py --api https://crowdtrust-api-157515625142.asia-southeast1.run.app --rpc <a Sepolia node's address> --contract 0x925751B684f7fF703119dC94D845B8E4E6374E37 --from-block 12249651 --day <a finished day, YYYY-MM-DD> <the post's link, or the id in its result's address>
+python tools/verify_audit.py --api https://crowdtrust-api-157515625142.asia-southeast1.run.app --rpc https://sepolia.gateway.tenderly.co --contract 0x925751B684f7fF703119dC94D845B8E4E6374E37 --from-block 12249651 text:8ded1465c12100db2b83f79d4ba9920a67b0d6eedc6f6756aa5bc763de73fb1f
 ```
+
+It reads the public API and a public Sepolia node, and checks the home page's example and yesterday's root. For another post, put its link, or the id in its result's address, in the place of the last word; `--day YYYY-MM-DD` takes another finished day.
 
 ### What is a stand-in today
 
@@ -45,13 +48,19 @@ So today a post starts at 50 and moves with its votes.
 
 ### On your computer, without any account
 
-With Node.js 22:
+The website needs a backend to answer it. The mock is a pretend one on your own computer: sample posts in every state, a pretend sign-in, nothing saved, and no Google Cloud, Firebase or blockchain behind it. With Node.js 22, in the repository's folder:
 
 ```bash
 cd web
 npm ci
-npm run mock   # a mock of the API, with sample posts and a pretend sign-in
-npm run dev    # in a second terminal, also in web/: the website, on http://localhost:5173
+npm run mock   # the mock, on http://localhost:4010: leave it running
+```
+
+and in a second terminal:
+
+```bash
+cd web
+npm run dev    # the website: open http://localhost:5173
 ```
 
 For the extension against the same mock, `npm ci` and `npm run build:dev` in `extension/`, then **Load unpacked** on `extension/dist`. The real backend on your computer is in `backend/README.md`, and deploying your own in `docs/setup/README.md`.

@@ -1,6 +1,6 @@
 # Real Firebase sign-in for the extension and the website
 
-The front end signs in with Firebase Authentication (C-7): email and password in both, Google through `chrome.identity.launchWebAuthFlow` in the extension and a popup on the website. Tests and the mock use a fake sign-in. This page connects a real Firebase project.
+The front end signs in with Firebase Authentication (C-7): email and password in both, Google through `chrome.identity.launchWebAuthFlow` in the extension and on the website by popup on a desktop, by a full-page redirect on phones and when the browser blocks the popup (4.1.7, C.2). Tests and the mock use a fake sign-in. This page connects a real Firebase project.
 
 Do these steps once per Firebase project. Every value goes into your local `.env` (copied from `.env.example`), never into the repository or a chat.
 
@@ -90,7 +90,7 @@ cd web
 npx vite
 ```
 
-Open http://localhost:5173, check a post and vote: sign in with Google or create an email account, then verify it from the email.
+Open http://localhost:5173, check a post and vote: sign in with Google or create an email account, then verify it from the email. The redirect does not come back signed in here: the site's host is not the sign-in domain (`docs/setup/deployment.md` says where it can be tried).
 
 For the extension:
 
@@ -111,6 +111,7 @@ Load `extension/dist` at `chrome://extensions` (Developer mode, Load unpacked). 
 | 14d | "I've verified it" after opening the link sends the vote |
 | 14 → Google | The Google window opens, any account can sign in, the vote is sent |
 | 14e2 | Closing the Google window shows "Sign-in cancelled" |
+| Google on a phone, on the live site only | The page goes to Google and comes back signed in, and the vote chosen before is sent once; Back from Google's page shows "Sign-in cancelled" |
 | 19 | Account shows the email and "Signed in with Google" or "with email" |
 | Firebase console | The new users appear under Authentication → Users |
 

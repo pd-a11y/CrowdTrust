@@ -5,8 +5,8 @@ import type { User, Vote } from '../api/types';
 import { Panel } from '../panel/controller';
 import { renderSheet, type SheetHandlers, type SheetLinks } from '../ui/sheets';
 import { fakeAuth, type FakeOptions } from './fake';
-import { VoteFlow } from './flow';
-import { STATE_WAIT_MS } from './port';
+import { VoteFlow, type HeldVote } from './flow';
+import { AuthError, STATE_WAIT_MS, type AuthUser } from './port';
 
 /** `agreed`: the notice version this browser remembers; `me`: what GET /me answers; `voteErrorOnce`: the first vote only fails. */
 interface Extra {
@@ -22,12 +22,30 @@ interface Extra {
   voteAnswers?: Promise<void>;
   /** The host has dialogs of its own over the result, as the website's 22e and 22f: open while `open` is true. */
   hostDialog?: { open: boolean };
+  /** Where a waiting vote is kept while a full-page sign-in has the page, as on the website; the panel has none. */
+  held?: ReturnType<typeof heldStore>;
+  /** What a full-page sign-in comes back with; null for an app that has none, as the panel. */
+  redirected?: (() => Promise<AuthUser | null>) | null;
+}
+
+function heldStore(value: HeldVote | null = null) {
+  const store = {
+    value,
+    set: vi.fn((postId: string, vote: Vote) => void (store.value = { postId, vote })),
+    take() {
+      const held = store.value;
+      store.value = null;
+      return held;
+    },
+  };
+  return store;
 }
 
 function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLinks = { howItWorks: '/h', privacy: '/privacy' }, extra: Extra = {}) {
   const calls: string[] = [];
   const consents: string[] = [];
   const auth = fakeAuth(options);
+  if (extra.redirected !== undefined) Object.assign(auth, { redirected: extra.redirected ?? undefined });
   const api = {
     check: async () => ({ result: f.b13(), fromCache: false }),
     getHistory: async () => f.history.b13,
@@ -67,7 +85,7 @@ function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLink
   });
   const hostDialog = extra.hostDialog;
   if (hostDialog) Object.assign(panel, { hostDialogOpen: () => hostDialog.open });
-  ref.flow = new VoteFlow({ panel, api, auth, consent: { get: async () => agreed, set: async (version: string) => void (agreed = version) }, links });
+  ref.flow = new VoteFlow({ panel, api, auth, consent: { get: async () => agreed, set: async (version: string) => void (agreed = version) }, held: extra.held, links });
   return { root, panel, calls, auth, consents, api, flow: ref.flow };
 }
 
@@ -384,6 +402,22 @@ test('a vote refused with unauthorized asks to sign in, and after signing in aga
   expect(calls).toEqual([`vote ${f.ids.b} real mock-token-sample-email`, `vote ${f.ids.b} real mock-token-sample-google`]);
 });
 
+test('after a sign-in the account is read again: another one that has not agreed sees the notice before its vote', async () => {
+  const accounts = [async () => f.user(), notAgreed];
+  const { root, panel, calls, auth } = setup({}, new ApiError(401, 'unauthorized'), undefined, {
+    agreed: '1',
+    voteErrorOnce: true,
+    consentError: new ApiError(503, 'service_unavailable'),
+    me: () => accounts.shift()!(),
+  });
+  await auth.signInWithEmail('sample.reader@example.com', 'samplepassword');
+  await openResult(root, panel);
+  await click(root, 'Real');
+  await click(root, 'Continue with Google');
+  expect(sheetTitle(root)).toBe('Before you sign up');
+  expect(calls).toEqual([`vote ${f.ids.b} real mock-token-sample-email`]);
+});
+
 test('a vote refused with email_not_verified asks to verify, and after verifying the vote is sent', async () => {
   const { root, panel, calls, auth } = setup({}, new ApiError(403, 'email_not_verified'), undefined, { voteErrorOnce: true });
   await auth.signInWithEmail('sample.reader@example.com', 'samplepassword');
@@ -394,6 +428,24 @@ test('a vote refused with email_not_verified asks to verify, and after verifying
   await click(root, 'I’ve verified it');
   expect(sheetTitle(root)).toBeNull();
   expect(calls).toEqual([`vote ${f.ids.b} fake mock-token-sample-email`, `vote ${f.ids.b} fake mock-token-sample-email`]);
+});
+
+test.each<[string, ApiError, string]>([
+  ['unauthorized', new ApiError(401, 'unauthorized'), 'Continue with Google'],
+  ['email_not_verified', new ApiError(403, 'email_not_verified'), 'I’ve verified it'],
+  ['consent_required', new ApiError(403, 'consent_required'), 'Agree and continue'],
+])('a vote refused with %s is sent again after that, also when the Menu was opened while it was out', async (_, refused, putRight) => {
+  let answer!: () => void;
+  const { root, panel, calls, auth, flow } = setup({}, refused, undefined, { agreed: '1', voteErrorOnce: true, voteAnswers: new Promise((r) => (answer = r)) });
+  await auth.signInWithEmail('sample.reader@example.com', 'samplepassword');
+  await openResult(root, panel);
+  await click(root, 'Real');
+  flow.menu();
+  answer();
+  await settle();
+  await click(root, putRight);
+  expect(calls.filter((c) => c.startsWith('vote '))).toHaveLength(2);
+  expect(root.textContent).toContain('You voted Real.');
 });
 
 test('when recording the agreement fails, the vote is dropped and the result read again', async () => {
@@ -963,6 +1015,69 @@ describe('an answer that comes while a sheet is open', () => {
   });
 });
 
+// The read asked for before the vote's answer is older than it: drawn over it, the two buttons would come back.
+describe('a read that ends after a vote has been answered', () => {
+  const READER = { uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, provider: 'google' as const };
+
+  /** Signed in from the header, with the result's read still out. */
+  async function reading(extra: Extra = {}) {
+    let read!: () => void;
+    const s = setup({}, undefined, undefined, { agreed: '1', postAnswers: new Promise((r) => (read = r)), ...extra });
+    await openResult(s.root, s.panel);
+    s.flow.signIn();
+    await click(s.root, 'Continue with Google');
+    expect(sheetTitle(s.root)).toBeNull();
+    expect(s.calls).toEqual(['getPost mock-token-sample-google']);
+    return { ...s, read: async () => (read(), await settle(), settle()) };
+  }
+
+  test('is dropped', async () => {
+    const { root, read } = await reading();
+    await click(root, 'Real');
+    expect(root.textContent).toContain('You voted Real.');
+    await read();
+    expect(root.textContent).toContain('You voted Real.');
+    expect(root.querySelector('.ct-vote')).toBeNull();
+  });
+
+  test.each([
+    ['before', true],
+    ['after', false],
+  ])('is dropped when the vote’s answer, %s it, waits under a sheet', async (_, voteFirst) => {
+    let voted!: () => void;
+    const { root, read, flow } = await reading({ voteAnswers: new Promise((r) => (voted = r)) });
+    await click(root, 'Real');
+    flow.report();
+    if (voteFirst) voted();
+    await settle();
+    await read();
+    voted();
+    await settle();
+    expect(sheetTitle(root)).toBe('Report a problem');
+    await click(root, 'Close');
+    expect(root.textContent).toContain('You voted Real.');
+  });
+
+  test('one asked for after the answer is drawn', async () => {
+    const { root, panel, api } = setup({ user: READER });
+    await openResult(root, panel);
+    await click(root, 'Real');
+    expect(root.textContent).toContain('You voted Real.');
+    await panel.showResult(f.b13());
+    vi.spyOn(api, 'vote').mockRejectedValueOnce(new ApiError(409, 'already_voted'));
+    await click(root, 'Real');
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+  });
+
+  test('a vote that fails answers nothing: the read asked for before it is drawn', async () => {
+    const { root, panel, read, api } = await reading();
+    vi.spyOn(api, 'vote').mockRejectedValueOnce(new ApiError(429, 'rate_limited'));
+    await click(root, 'Real');
+    await read();
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+  });
+});
+
 // The agreement is sent again while the service is busy, and the sheet it waits in can be left meanwhile.
 describe('a sign-in or an agreement that ends after the reader has gone on', () => {
   function waiting(options: FakeOptions, extra: Extra = {}) {
@@ -1058,5 +1173,709 @@ describe('a sign-in or an agreement that ends after the reader has gone on', () 
     await agree();
     expect(sheetTitle(root)).toBeNull();
     expect(calls).toEqual([VOTE]);
+  });
+});
+
+test('Continue with Google asks for the sign-in within the tap: no timer runs before it', async () => {
+  const { root, panel, auth } = setup({}, undefined, undefined, { agreed: '1' });
+  await openResult(root, panel);
+  await click(root, 'Real');
+  const google = vi.spyOn(auth, 'signInWithGoogle').mockReturnValue(new Promise(() => {}));
+  vi.useFakeTimers();
+  const buttons = Array.from(root.querySelectorAll<HTMLElement>('dialog button'));
+  buttons.find((b) => b.textContent?.trim() === 'Continue with Google')!.click();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  vi.useRealTimers();
+  expect(google).toHaveBeenCalledTimes(1);
+});
+
+describe('a full-page sign-in with Google (4.1.7): the page leaves', () => {
+  /** Google has the page from the press on: `beforeLeave` has run, and the promise never settles, or `fail` refuses it. */
+  function leaving(options: FakeOptions = {}, extra: Extra = {}) {
+    const s = setup(options, undefined, undefined, { agreed: '1', held: heldStore(), ...extra });
+    let fail!: (e: unknown) => void;
+    const google = vi.spyOn(s.auth, 'signInWithGoogle').mockImplementation((beforeLeave) => {
+      beforeLeave?.();
+      return new Promise((_, reject) => (fail = reject));
+    });
+    return { ...s, held: extra.held ?? null, google, fail: async (e: unknown) => (fail(e), settle(), settle()) };
+  }
+  const VOTE = { postId: f.ids.b, vote: 'real' };
+
+  test('the vote that waits is kept for the load after, and nothing is sent', async () => {
+    const held = heldStore();
+    const { root, panel, calls, flow } = leaving({}, { held });
+    await openResult(root, panel);
+    await click(root, 'Real');
+    expect([held.value, flow.away]).toEqual([null, false]);
+    await click(root, 'Continue with Google');
+    expect([held.value, flow.away]).toEqual([VOTE, true]);
+    expect(calls).toEqual([]);
+  });
+
+  test('a sign-in from the header keeps nothing, and knows that it left', async () => {
+    const held = heldStore();
+    const { root, panel, flow } = leaving({}, { held });
+    await openResult(root, panel);
+    // A vote dropped before is not kept either.
+    await click(root, 'Real');
+    await click(root, 'Close');
+    flow.signIn();
+    await click(root, 'Continue with Google');
+    expect(held.set).not.toHaveBeenCalled();
+    expect(flow.away).toBe(true);
+  });
+
+  test('a popup keeps nothing: the vote is sent from memory, once', async () => {
+    const held = heldStore();
+    const { root, panel, calls, flow } = setup({}, undefined, undefined, { agreed: '1', held });
+    await openResult(root, panel);
+    await click(root, 'Real');
+    await click(root, 'Continue with Google');
+    expect(calls).toEqual([`vote ${f.ids.b} real mock-token-sample-google`]);
+    expect(held.set).not.toHaveBeenCalled();
+    expect(flow.away).toBe(false);
+  });
+
+  test.each([
+    ['fails to start shows 14e, with nothing kept; Try again keeps it again', 'failed', 'Couldn’t sign you in'],
+    ['is called off shows the cancelled line, with nothing kept', 'cancelled', null],
+  ] as const)('one that %s', async (_, code, sheet) => {
+    const held = heldStore();
+    const { root, panel, calls, flow, fail } = leaving({}, { held });
+    await openResult(root, panel);
+    await click(root, 'Real');
+    await click(root, 'Continue with Google');
+    await fail(new AuthError(code));
+    expect([held.value, flow.away]).toEqual([null, false]);
+    expect(sheetTitle(root)).toBe(sheet);
+    if (sheet) {
+      expect(root.textContent).toContain('Your vote for Real hasn’t been sent.');
+      await click(root, 'Try again');
+      expect([held.value, flow.away]).toEqual([VOTE, true]);
+    } else expect(root.textContent).toContain('Sign-in cancelled. Your vote wasn’t sent.');
+    expect(calls).toEqual([]);
+  });
+
+  test.each(['Close', 'Escape'])('%s before the page is gone drops the vote that was kept', async (how) => {
+    const held = heldStore();
+    const { root, panel } = leaving({}, { held });
+    await openResult(root, panel);
+    await click(root, 'Real');
+    await click(root, 'Continue with Google');
+    expect(held.value).toEqual(VOTE);
+    if (how === 'Escape') root.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }));
+    else await click(root, how);
+    expect(held.value).toBeNull();
+  });
+
+  test.each<[string, (flow: VoteFlow) => void]>([
+    ['the Menu', (flow) => flow.menu()],
+    ['Report a problem', (flow) => flow.report()],
+    ['Sign in', (flow) => flow.signIn()],
+  ])('%s, opened before the page is gone, drops the vote that was kept', async (_, opens) => {
+    const held = heldStore();
+    const { root, panel, flow } = leaving({}, { held });
+    await openResult(root, panel);
+    await click(root, 'Real');
+    await click(root, 'Continue with Google');
+    expect(held.value).toEqual(VOTE);
+    opens(flow);
+    expect(held.value).toBeNull();
+  });
+
+  test('a vote sent while the page is leaving is not kept for the load after', async () => {
+    const held = heldStore(VOTE as HeldVote);
+    let back!: (user: AuthUser) => void;
+    const { root, panel, calls, flow } = leaving({}, { held, redirected: () => new Promise((r) => (back = r)) });
+    await openResult(root, panel);
+    void flow.resumeRedirect();
+    await click(root, 'Fake');
+    await click(root, 'Continue with Google');
+    expect(held.value).toEqual({ postId: f.ids.b, vote: 'fake' });
+    back({ uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, provider: 'google' });
+    await settle();
+    await settle();
+    expect(calls).toEqual([`vote ${f.ids.b} fake null`]);
+    expect(held.value).toBeNull();
+  });
+
+  describe('because the popup was blocked, known late', () => {
+    /** As the website's port: the popup is refused once `block` is called, then `beforeLeave` runs and the page leaves. */
+    function blocked(agreed: string | null = '1') {
+      const held = heldStore();
+      const s = setup({}, undefined, undefined, { agreed, held });
+      let refuse!: () => void;
+      const popup = new Promise<void>((r) => (refuse = r));
+      const left = vi.fn();
+      const google = vi.spyOn(s.auth, 'signInWithGoogle').mockImplementation(async (beforeLeave) => {
+        await popup;
+        beforeLeave?.();
+        left();
+        return new Promise<never>(() => {});
+      });
+      return { ...s, held, left, google, block: async () => (refuse(), await settle(), settle()) };
+    }
+
+    test.each([
+      ['the sheet still open', '1'],
+      ['the notice agreed to on the way', null],
+    ])('%s: the page leaves, and the vote is kept', async (_, agreed) => {
+      const { root, panel, flow, held, left, block } = blocked(agreed);
+      await openResult(root, panel);
+      await click(root, 'Real');
+      await click(root, 'Continue with Google');
+      if (!agreed) await click(root, 'Agree and continue');
+      await block();
+      expect(left).toHaveBeenCalledTimes(1);
+      expect([held.value, flow.away]).toEqual([VOTE, true]);
+    });
+
+    test('another result shown meanwhile: the vote is kept for its own post', async () => {
+      const { root, panel, held, block } = blocked();
+      await openResult(root, panel);
+      await click(root, 'Real');
+      await click(root, 'Continue with Google');
+      await panel.showResult(f.d13());
+      await block();
+      expect(held.value).toEqual(VOTE);
+    });
+
+    test('closed, with nothing open since: the page stays', async () => {
+      const { root, panel, calls, flow, held, left, block } = blocked();
+      await openResult(root, panel);
+      await click(root, 'Real');
+      await click(root, 'Continue with Google');
+      await click(root, 'Close');
+      const before = root.innerHTML;
+      await block();
+      expect(left).not.toHaveBeenCalled();
+      expect([root.innerHTML, flow.away, held.value, calls]).toEqual([before, false, null, []]);
+    });
+
+    test('closed, with a report being written: the page stays, and its words', async () => {
+      const { root, panel, flow, left, block } = blocked();
+      await openResult(root, panel);
+      flow.signIn();
+      await click(root, 'Continue with Google');
+      await click(root, 'Close');
+      flow.report();
+      const sheet = root.querySelector('dialog');
+      const words = sheet!.querySelector('textarea')!;
+      words.value = 'The score is wrong.';
+      await block();
+      expect(left).not.toHaveBeenCalled();
+      expect(flow.away).toBe(false);
+      expect(root.querySelector('dialog')).toBe(sheet);
+      expect(sheet!.querySelector('textarea')).toBe(words);
+      expect(words.value).toBe('The score is wrong.');
+    });
+
+    test('closed, with a newer vote’s sheet open: the page stays, and that vote waits there', async () => {
+      const { root, panel, calls, flow, held, left, google, block } = blocked();
+      await openResult(root, panel);
+      await click(root, 'Real');
+      await click(root, 'Continue with Google');
+      await click(root, 'Close');
+      await click(root, 'Fake');
+      const sheet = root.querySelector('dialog');
+      await block();
+      expect(left).not.toHaveBeenCalled();
+      expect([flow.away, held.value, calls]).toEqual([false, null, []]);
+      expect(root.querySelector('dialog')).toBe(sheet);
+      google.mockRestore();
+      await click(root, 'Continue with Google');
+      expect(calls).toEqual([`vote ${f.ids.b} fake mock-token-sample-google`]);
+    });
+  });
+
+  test('the panel, which keeps none, signs in all the same', async () => {
+    const { root, panel, google, fail } = leaving({}, { held: undefined });
+    await openResult(root, panel);
+    await click(root, 'Real');
+    await click(root, 'Continue with Google');
+    expect(google).toHaveBeenCalledTimes(1);
+    await fail(new AuthError('failed'));
+    expect(sheetTitle(root)).toBe('Couldn’t sign you in');
+  });
+});
+
+describe('a full-page sign-in with Google (4.1.7): the page comes back', () => {
+  const READER: AuthUser = { uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, provider: 'google' };
+  const VOTE = `vote ${f.ids.b} real mock-token-sample-google`;
+  const READ = 'getPost mock-token-sample-google';
+  const CANCELLED = 'Sign-in cancelled. Your vote wasn’t sent.';
+  const real = (postId: string = f.ids.b) => heldStore({ postId, vote: 'real' });
+  const votesIn = (calls: string[]) => calls.filter((c) => c.startsWith('vote '));
+  const turns = async () => {
+    for (let i = 0; i < 6; i++) await settle();
+  };
+
+  /** A page that has just loaded; `back` and `refuse` are the redirect's answer, and then the reader is signed in. */
+  function load(extra: Extra = {}, options: FakeOptions = {}, voteError?: ApiError) {
+    let answer!: (user: AuthUser | null) => void;
+    let refuse!: (e: unknown) => void;
+    const redirected = new Promise<AuthUser | null>((resolve, reject) => ((answer = resolve), (refuse = reject)));
+    const s = setup(options, voteError, undefined, { shown: true, redirected: () => redirected, ...extra });
+    void s.flow.resumeRedirect();
+    return {
+      ...s,
+      back: async (user: AuthUser | null = READER) => {
+        if (user) await s.auth.signInWithGoogle();
+        answer(user);
+        await turns();
+      },
+      refuse: async (code: 'cancelled' | 'failed') => (refuse(new AuthError(code)), turns()),
+    };
+  }
+
+  test('with the vote’s result open: the agreement is recorded, the vote sent once, and nothing is kept', async () => {
+    const held = real();
+    const { root, panel, calls, consents, back } = load({ held, agreed: '1' });
+    expect(held.value).toBeNull();
+    await openResult(root, panel);
+    expect(calls).toEqual([]);
+    await back();
+    expect(consents).toEqual(['1']);
+    expect(calls).toEqual([VOTE]);
+    expect(root.textContent).toContain('You voted Real.');
+    expect(sheetTitle(root)).toBeNull();
+  });
+
+  test('before the result is shown: the vote waits for the first one', async () => {
+    const { root, panel, calls, consents, back } = load({ held: real(), agreed: '1' });
+    await back();
+    expect([calls, consents]).toEqual([[], ['1']]);
+    await openResult(root, panel);
+    await turns();
+    expect(calls).toEqual([VOTE]);
+    expect(root.textContent).toContain('You voted Real.');
+    await panel.showResult(f.b13());
+    await turns();
+    expect(votesIn(calls)).toHaveLength(1);
+  });
+
+  test('a host that says so with no result open ends no wait: the vote is still sent with the first one', async () => {
+    const { root, panel, calls, flow, back } = load({ held: real() });
+    await back();
+    flow.resultShown();
+    await turns();
+    await openResult(root, panel);
+    await turns();
+    expect(calls).toEqual([VOTE]);
+  });
+
+  test('an account that has not agreed sees the notice, the vote held', async () => {
+    const { root, panel, calls, back } = load({ held: real(), me: notAgreed });
+    await openResult(root, panel);
+    await back();
+    expect(sheetTitle(root)).toBe('Before you sign up');
+    expect(calls).toEqual([]);
+    await click(root, 'Agree and continue');
+    expect(calls).toEqual([VOTE]);
+  });
+
+  test('with the email not verified, the vote waits for it', async () => {
+    const { root, panel, calls, back } = load({ held: real() });
+    await openResult(root, panel);
+    await back({ ...READER, emailVerified: false });
+    expect(sheetTitle(root)).toBe('Verify your email');
+    expect(root.textContent).toContain('Your vote for Real counts once your email is verified.');
+    expect(calls).toEqual([]);
+  });
+
+  describe('is sent once, whatever comes first', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    const orders = ['redirect', 'state', 'result'].flatMap((a, _, all) => all.filter((b) => b !== a).map((b) => [a, b, all.find((c) => c !== a && c !== b)!]));
+    test.each(orders)('%s, %s, %s', async (...order) => {
+      const at = (what: string) => (order.indexOf(what) + 1) * 100;
+      const held = real();
+      const { root, panel, calls, flow } = setup({ user: READER, late: at('state') }, undefined, undefined, {
+        shown: true,
+        held,
+        agreed: '1',
+        redirected: () => new Promise((r) => setTimeout(() => r(READER), at('redirect'))),
+      });
+      void flow.resumeRedirect();
+      setTimeout(() => void panel.showResult(f.b13()), at('result'));
+      await vi.advanceTimersByTimeAsync(STATE_WAIT_MS * 2);
+      expect(votesIn(calls)).toHaveLength(1);
+      expect(root.textContent).toContain('You voted Real.');
+      await panel.showResult(f.b13());
+      await vi.advanceTimersByTimeAsync(STATE_WAIT_MS);
+      expect(votesIn(calls)).toHaveLength(1);
+      expect(held.value).toBeNull();
+    });
+  });
+
+  test.each([
+    ['after', true],
+    ['before', false],
+  ])('the read with the token answering %s the vote leaves the vote’s answer on the page', async (_, after) => {
+    vi.useFakeTimers();
+    let read!: () => void;
+    let voted!: () => void;
+    const { root, panel, calls, flow } = setup({ user: READER, late: 100 }, undefined, undefined, {
+      shown: true,
+      held: real(),
+      postAnswers: new Promise((r) => (read = r)),
+      voteAnswers: new Promise((r) => (voted = r)),
+      redirected: () => new Promise((r) => setTimeout(() => r(READER), 200)),
+    });
+    void flow.resumeRedirect();
+    await openResult(root, panel);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls).toEqual([READ, VOTE]);
+    (after ? voted : read)();
+    await vi.advanceTimersByTimeAsync(0);
+    (after ? read : voted)();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+    expect(votesIn(calls)).toHaveLength(1);
+    expect(root.textContent).toContain('You voted Real.');
+  });
+
+  test.each([
+    ['of another post', real(f.ids.d)],
+    ['that was none', heldStore()],
+  ])('a vote %s is not sent: the agreement is recorded and the result read again', async (_, held) => {
+    const { root, panel, calls, consents, back } = load({ held, agreed: '1' });
+    await openResult(root, panel);
+    await back();
+    expect(consents).toEqual(['1']);
+    expect(calls).toEqual([READ]);
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+    expect(held.value).toBeNull();
+  });
+
+  test('a vote of another post is not sent when the first result shown is not its own, nor when its own is shown later', async () => {
+    const { root, panel, calls, back } = load({ held: real(f.ids.d) });
+    await back();
+    await openResult(root, panel);
+    await turns();
+    await panel.showResult(f.d13());
+    await turns();
+    expect(calls).toEqual([READ]);
+  });
+
+  test('signed in from the header before the result is shown: the first result shown is read again with the token', async () => {
+    const { panel, calls, back } = load({ held: heldStore() });
+    await back();
+    expect(calls).toEqual([]);
+    await panel.showResult(f.b13());
+    await turns();
+    expect(calls).toEqual([READ]);
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+  });
+
+  test('back without a vote: the read asked for then is dropped when a vote has been answered meanwhile', async () => {
+    let read!: () => void;
+    const { root, panel, calls, back } = load({ held: heldStore(), postAnswers: new Promise((r) => (read = r)) });
+    await openResult(root, panel);
+    await back();
+    await click(root, 'Real');
+    expect(calls).toEqual([READ, VOTE]);
+    read();
+    await turns();
+    expect(root.textContent).toContain('You voted Real.');
+    expect(root.querySelector('.ct-vote')).toBeNull();
+  });
+
+  describe('a newer tap wins over the vote that came back', () => {
+    test('signed out: the newer vote is sent when the sign-in is known, and its sheet closes', async () => {
+      const { root, panel, calls, back } = load({ held: real(), agreed: '1' });
+      await openResult(root, panel);
+      await click(root, 'Fake');
+      expect(sheetTitle(root)).toBe('Sign in to vote');
+      await back();
+      expect(sheetTitle(root)).toBeNull();
+      expect(calls).toEqual([VOTE.replace('real', 'fake')]);
+    });
+
+    test('closed again: neither is sent', async () => {
+      const { root, panel, calls, back } = load({ held: real() });
+      await openResult(root, panel);
+      await click(root, 'Fake');
+      await click(root, 'Close');
+      await back();
+      expect(votesIn(calls)).toEqual([]);
+    });
+
+    test('signed in, the state known first: the newer one alone, and the result isn’t read beside it', async () => {
+      let voted!: () => void;
+      const { root, panel, calls, back } = load({ held: real(), voteAnswers: new Promise((r) => (voted = r)) }, { user: READER });
+      await openResult(root, panel);
+      await click(root, 'Fake');
+      expect(calls).toEqual([VOTE.replace('real', 'fake')]);
+      await back();
+      expect(calls).toEqual([VOTE.replace('real', 'fake')]);
+      voted();
+      await turns();
+      expect(calls).toEqual([VOTE.replace('real', 'fake')]);
+      expect(root.textContent).toContain('You voted');
+    });
+
+    test('and nobody came back: no cancelled line', async () => {
+      const { root, panel, back } = load({ held: real() });
+      await openResult(root, panel);
+      await click(root, 'Fake');
+      await back(null);
+      await click(root, 'Close');
+      expect(root.textContent).not.toContain(CANCELLED);
+    });
+
+    test('and the sign-in failed: the newer tap’s sheet stays', async () => {
+      const { root, panel, refuse } = load({ held: real() });
+      await openResult(root, panel);
+      await click(root, 'Fake');
+      await refuse('failed');
+      expect(sheetTitle(root)).toBe('Sign in to vote');
+    });
+  });
+
+  describe('a sheet opened meanwhile stays', () => {
+    test('and the vote is sent, its answer drawn when the sheet closes', async () => {
+      const { root, panel, calls, flow, back } = load({ held: real() });
+      await openResult(root, panel);
+      flow.report();
+      await back();
+      expect(sheetTitle(root)).toBe('Report a problem');
+      expect(calls).toEqual([VOTE]);
+      expect(root.textContent).not.toContain('You voted Real.');
+      await click(root, 'Close');
+      expect(root.textContent).toContain('You voted Real.');
+    });
+
+    test('unless a result has been drawn over it: then no sheet is open, and an unverified email is asked for', async () => {
+      const { root, panel, calls, flow, back } = load({ held: real() });
+      await openResult(root, panel);
+      flow.report();
+      await panel.showResult(f.b13());
+      expect(sheetTitle(root)).toBeNull();
+      await back({ ...READER, emailVerified: false });
+      expect(sheetTitle(root)).toBe('Verify your email');
+      expect(calls).toEqual([]);
+    });
+
+    test('and without a vote the result read again is drawn when it closes', async () => {
+      const { root, panel, calls, flow, back } = load({ held: heldStore() });
+      await openResult(root, panel);
+      flow.report();
+      await back();
+      expect(sheetTitle(root)).toBe('Report a problem');
+      expect(calls).toEqual([READ]);
+      await click(root, 'Close');
+      expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+    });
+
+    test('and a failure with the vote comes when it closes, with the vote held again by Try again', async () => {
+      const held = real();
+      const { root, panel, auth, flow, refuse } = load({ held, agreed: '1' });
+      await openResult(root, panel);
+      flow.report();
+      await refuse('failed');
+      expect(sheetTitle(root)).toBe('Report a problem');
+      await click(root, 'Close');
+      expect(sheetTitle(root)).toBe('Couldn’t sign you in');
+      vi.spyOn(auth, 'signInWithGoogle').mockImplementation((beforeLeave) => (beforeLeave?.(), new Promise(() => {})));
+      await click(root, 'Try again');
+      expect(held.value).toEqual({ postId: f.ids.b, vote: 'real' });
+    });
+
+    test('and so when that sheet was a sign-in by popup, called off', async () => {
+      const held = real();
+      const { root, panel, auth, flow, refuse } = load({ held, agreed: '1' }, { google: 'cancelled' });
+      await openResult(root, panel);
+      flow.signIn();
+      await refuse('failed');
+      expect(sheetTitle(root)).toBe('Sign in');
+      await click(root, 'Continue with Google');
+      expect(sheetTitle(root)).toBe('Couldn’t sign you in');
+      vi.spyOn(auth, 'signInWithGoogle').mockImplementation((beforeLeave) => (beforeLeave?.(), new Promise(() => {})));
+      await click(root, 'Try again');
+      expect(held.value).toEqual({ postId: f.ids.b, vote: 'real' });
+    });
+
+    test.each([
+      ['Google', 'sample-google'],
+      ['email', 'sample-email'],
+    ])('and when that sheet signs in, with %s, the vote is sent and no failure shown', async (how, uid) => {
+      const { root, panel, calls, flow, refuse } = load({ held: real(), agreed: '1' });
+      await openResult(root, panel);
+      flow.signIn();
+      await refuse('failed');
+      if (how === 'Google') await click(root, 'Continue with Google');
+      else {
+        await click(root, 'Use email');
+        root.querySelector<HTMLInputElement>('#email')!.value = 'sample.reader@example.com';
+        root.querySelector<HTMLInputElement>('#password')!.value = 'samplepassword';
+        root.querySelector<HTMLFormElement>('dialog form')!.requestSubmit();
+      }
+      await turns();
+      expect(sheetTitle(root)).toBeNull();
+      expect(calls).toEqual([VOTE.replace('sample-google', uid)]);
+      expect(root.textContent).toContain('You voted Real.');
+    });
+
+    describe('and, closed while GET /me is out, leaves the vote to the notice', () => {
+      async function noticed(sheet: 'report' | 'menu') {
+        let answer!: () => void;
+        const account = new Promise<void>((r) => (answer = r));
+        const s = load({ held: real(), me: () => account.then(notAgreed) });
+        await openResult(s.root, s.panel);
+        s.flow.report();
+        await s.back();
+        if (sheet === 'menu') s.flow.menu();
+        await click(s.root, 'Close');
+        answer();
+        await turns();
+        expect(sheetTitle(s.root)).toBe('Before you sign up');
+        expect(s.calls).toEqual([]);
+        return s;
+      }
+
+      test.each(['report', 'menu'] as const)('%s: agreed to, it is sent', async (sheet) => {
+        const { root, calls } = await noticed(sheet);
+        await click(root, 'Agree and continue');
+        expect(calls).toEqual([VOTE]);
+        expect(root.textContent).toContain('You voted Real.');
+      });
+
+      test('not agreed to, it is dropped', async () => {
+        const { root, calls } = await noticed('report');
+        await click(root, 'Not now');
+        await turns();
+        expect([sheetTitle(root), calls]).toEqual([null, []]);
+      });
+    });
+
+    test('and a failure without one shows nothing', async () => {
+      const { root, panel, flow, refuse } = load({ held: heldStore() });
+      await openResult(root, panel);
+      flow.report();
+      await refuse('failed');
+      await click(root, 'Close');
+      expect(sheetTitle(root)).toBeNull();
+    });
+  });
+
+  describe.each<[string, (s: ReturnType<typeof load>) => Promise<unknown>]>([
+    ['without signing in', (s) => s.back(null)],
+    ['cancelled', (s) => s.refuse('cancelled')],
+  ])('%s', (_, end) => {
+    test('with a vote: the cancelled line, and nothing sent', async () => {
+      const held = real();
+      const s = load({ held });
+      await openResult(s.root, s.panel);
+      await end(s);
+      expect(s.root.textContent).toContain(CANCELLED);
+      expect([s.calls, s.consents, held.value, sheetTitle(s.root)]).toEqual([[], [], null, null]);
+    });
+
+    test('before the result is shown: the line waits for it', async () => {
+      const s = load({ held: real() });
+      await end(s);
+      await openResult(s.root, s.panel);
+      await turns();
+      expect(s.root.textContent).toContain(CANCELLED);
+    });
+
+    test('under a dialog of the host (22e): the line waits for it to close', async () => {
+      const hostDialog = { open: true };
+      const s = load({ held: real(), hostDialog });
+      await openResult(s.root, s.panel);
+      await end(s);
+      expect(s.root.textContent).not.toContain(CANCELLED);
+      hostDialog.open = false;
+      s.flow.hostDialogClosed();
+      expect(s.root.textContent).toContain(CANCELLED);
+    });
+
+    test.each([
+      ['a vote for another post', real(f.ids.d)],
+      ['no vote', heldStore()],
+    ])('with %s: nothing', async (__, held) => {
+      const s = load({ held });
+      await openResult(s.root, s.panel);
+      const before = s.root.innerHTML;
+      await end(s);
+      expect(s.root.innerHTML).toBe(before);
+      expect(s.calls).toEqual([]);
+    });
+  });
+
+  describe('with a failure', () => {
+    test('14e with the vote, which Try again holds again', async () => {
+      const held = real();
+      const { root, panel, calls, auth, refuse } = load({ held, agreed: '1' });
+      await openResult(root, panel);
+      await refuse('failed');
+      expect(sheetTitle(root)).toBe('Couldn’t sign you in');
+      expect(root.textContent).toContain('Your vote for Real hasn’t been sent.');
+      expect(held.value).toBeNull();
+      vi.spyOn(auth, 'signInWithGoogle').mockImplementation((beforeLeave) => (beforeLeave?.(), new Promise(() => {})));
+      await click(root, 'Try again');
+      expect(held.value).toEqual({ postId: f.ids.b, vote: 'real' });
+      expect(calls).toEqual([]);
+    });
+
+    test('before the result is shown: 14e waits for it', async () => {
+      const { root, panel, refuse } = load({ held: real() });
+      await refuse('failed');
+      expect(sheetTitle(root)).toBeNull();
+      await openResult(root, panel);
+      await turns();
+      expect(root.textContent).toContain('Your vote for Real hasn’t been sent.');
+    });
+
+    test('without a vote: 14e at once, without one', async () => {
+      const { root, refuse } = load({ held: heldStore() });
+      await refuse('failed');
+      expect(sheetTitle(root)).toBe('Couldn’t sign you in');
+      expect(root.textContent).not.toContain('Your vote');
+    });
+
+    test('an error of any other kind is a failure too', async () => {
+      const { root, flow } = setup({}, undefined, undefined, { held: heldStore(), redirected: () => Promise.reject(new Error('x')) });
+      await flow.resumeRedirect();
+      expect(sheetTitle(root)).toBe('Couldn’t sign you in');
+    });
+
+    test('with a vote for another post: 14e without it', async () => {
+      const { root, panel, refuse } = load({ held: real(f.ids.d) });
+      await openResult(root, panel);
+      await refuse('failed');
+      expect(sheetTitle(root)).toBe('Couldn’t sign you in');
+      expect(root.textContent).not.toContain('Your vote for');
+    });
+  });
+
+  describe('on a page that shows no result', () => {
+    test('a vote is dropped, the agreement recorded', async () => {
+      const held = real();
+      const { calls, consents, flow } = setup({}, undefined, undefined, { held, agreed: '1', redirected: async () => READER });
+      void flow.resumeRedirect(false);
+      expect(held.value).toBeNull();
+      await turns();
+      expect([calls, consents]).toEqual([[], ['1']]);
+    });
+
+    test('a failure is 14e without the vote', async () => {
+      const { root, flow } = setup({}, undefined, undefined, { held: real(), redirected: () => Promise.reject(new AuthError('failed')) });
+      await flow.resumeRedirect(false);
+      expect(sheetTitle(root)).toBe('Couldn’t sign you in');
+      expect(root.textContent).not.toContain('Your vote');
+    });
+  });
+
+  test('an app without a full-page sign-in, as the panel, has nothing to end', async () => {
+    const { root, panel, calls, flow } = setup({ user: READER }, undefined, undefined, { redirected: null });
+    await openResult(root, panel);
+    const before = root.innerHTML;
+    await flow.resumeRedirect();
+    await turns();
+    expect([root.innerHTML, calls]).toEqual([before, []]);
   });
 });

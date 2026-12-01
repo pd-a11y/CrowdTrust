@@ -35,6 +35,7 @@ const CODES: Record<string, AuthErrorCode> = {
   'auth/popup-closed-by-user': 'cancelled',
   'auth/cancelled-popup-request': 'cancelled',
   'auth/user-cancelled': 'cancelled',
+  'auth/redirect-cancelled-by-user': 'cancelled',
   'auth/email-already-in-use': 'email_in_use',
   'auth/weak-password': 'weak_password',
   'auth/invalid-email': 'invalid_email',
@@ -63,7 +64,16 @@ const toUser = (u: FbUser): AuthUser => ({
   provider: u.providerData.some((p) => p.providerId === 'google.com') ? 'google' : 'password',
 });
 
-export function firebaseAuthPort(fb: FirebaseAuthModule, auth: FbAuth, google: () => Promise<FbUser>): AuthPort {
+/**
+ * `google` signs in, and calls `beforeLeave` right before a page leaves for it; `redirected` is the SDK's
+ * getRedirectResult, for an app whose page can leave.
+ */
+export function firebaseAuthPort(
+  fb: FirebaseAuthModule,
+  auth: FbAuth,
+  google: (beforeLeave: () => void) => Promise<FbUser>,
+  redirected?: () => Promise<{ user: FbUser } | null>,
+): AuthPort {
   const guard = async <T>(run: () => Promise<T>) => {
     try {
       return await run();
@@ -79,7 +89,14 @@ export function firebaseAuthPort(fb: FirebaseAuthModule, auth: FbAuth, google: (
     current: () => (auth.currentUser ? toUser(auth.currentUser) : null),
     onChange: (listener) => fb.onAuthStateChanged(auth, (u) => listener(u ? toUser(u) : null)),
     token: async (force) => (auth.currentUser ? auth.currentUser.getIdToken(force) : null),
-    signInWithGoogle: () => guard(async () => toUser(await google())),
+    signInWithGoogle: (beforeLeave = () => {}) => guard(async () => toUser(await google(beforeLeave))),
+    ...(redirected && {
+      redirected: () =>
+        guard(async () => {
+          const result = await redirected();
+          return result && toUser(result.user);
+        }),
+    }),
     signUpWithEmail: (email, password) =>
       guard(async () => {
         const { user } = await fb.createUserWithEmailAndPassword(auth, email, password);

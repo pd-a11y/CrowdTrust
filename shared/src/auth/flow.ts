@@ -1,7 +1,7 @@
 // Sign-in, voting, account and report sheets (14–14h, 16, 17, 19, 19b, 25–25e). A vote is sent only after a verified sign-in.
 import type { Api } from '../api/client';
 import { ApiError } from '../api/errors';
-import type { Result, User, Vote, VoteList } from '../api/types';
+import type { PostId, Result, User, Vote, VoteList } from '../api/types';
 import type { Feedback, ProblemReport } from '../feedback';
 import type { Notice } from '../ui/parts';
 import { openSheet, renderSheet, type Sheet, type SheetHandlers, type SheetLinks } from '../ui/sheets';
@@ -23,11 +23,22 @@ export interface FlowView {
   hostDialogOpen?(): boolean;
 }
 
+/** The vote chosen before a full-page sign-in, and the post it is for. */
+export interface HeldVote {
+  postId: PostId;
+  vote: Vote;
+}
+
 export interface FlowOptions {
   panel: FlowView;
   api: Api;
   auth: AuthPort;
   consent: ConsentStore;
+  /**
+   * Where a waiting vote is kept while a full-page sign-in with Google has the page (system design 4.1.7); `take` reads
+   * it and removes it. The website's: the side panel never leaves its page, and has none.
+   */
+  held?: { set(postId: PostId, vote: Vote): void; take(): HeldVote | null };
   /** How it works and the privacy policy, which opens in a new tab unless the host asks for the same one (the website, 27c). */
   links: SheetLinks;
   /** Where Report a problem goes (FR-CL-8). */
@@ -59,8 +70,16 @@ export class VoteFlow {
   private late: { result: Result | null; draw: () => void } | null = null;
   /** From the tap until the vote's answer is drawn: until then the two buttons don't respond (B.5). */
   private sending = false;
+  /** How many votes have been answered: a read that began before one was answered is older than that answer. */
+  private answered = 0;
   /** The result the too-many-votes line (17) was drawn on: the read with the token, drawn over it, keeps the line. */
   private refused: Result | null = null;
+  /** The vote this page came back with from a full-page sign-in, until that has been dealt with; a newer tap drops it. */
+  private returned: HeldVote | null = null;
+  /** Lets go on what waits for the first result shown: the return from a full-page sign-in. */
+  private onShown: (() => void) | null = null;
+  /** The page is leaving for a full-page sign-in, or has left. */
+  private leaving = false;
 
   constructor(private readonly o: FlowOptions) {
     // Signed in at the start (a state there at once): the first request carried the token already.
@@ -71,6 +90,7 @@ export class VoteFlow {
   /** The host has shown a result (its `onResult`). */
   resultShown(): void {
     const result = this.o.panel.currentResult;
+    if (result) this.onShown?.();
     if (this.retoken !== 'due' || !result) return;
     this.retoken = 'done';
     void this.o.api.getPost(result.post.post_id).then(
@@ -128,6 +148,67 @@ export class VoteFlow {
     this.resultShown();
   }
 
+  /** Whether the page has left for a full-page sign-in: one the browser brings back from its cache still waits for it. */
+  get away(): boolean {
+    return this.leaving;
+  }
+
+  /**
+   * Called once, at a page's start: ends a full-page sign-in with Google that came back here (system design 4.1.7). The
+   * vote held for it is taken at once, so that no later load can send it. It is sent when its post is the result open,
+   * or the first one shown; a newer tap on Fake or Real wins over it. `showsResult`: whether the page shows a result.
+   */
+  async resumeRedirect(showsResult = true): Promise<void> {
+    const held = this.o.held?.take() ?? null;
+    this.returned = showsResult ? held : null;
+    let user: AuthUser | null = null;
+    let failed = false;
+    try {
+      user = (await this.o.auth.redirected?.()) ?? null;
+    } catch (e) {
+      failed = !(e instanceof AuthError && e.code === 'cancelled');
+    }
+    if (user) await this.recordAgreement();
+    // A failure without a vote (14e) needs no result.
+    if (user || this.returned) await this.shown();
+    const open = this.o.panel.currentResult;
+    const vote = this.returned && this.returned.postId === open?.post.post_id ? this.returned.vote : null;
+    this.returned = null;
+    if (user) await this.cameBack(user, open, vote);
+    else if (failed) this.cameBackFailed(open, vote);
+    else if (vote) this.draw(() => open && this.o.panel.update(open, 'sign_in_cancelled'));
+  }
+
+  /** The result open now, or the first one shown. */
+  private shown(): Promise<void> {
+    return this.o.panel.currentResult ? Promise.resolve() : new Promise((resolve) => (this.onShown = resolve));
+  }
+
+  private async cameBack(user: AuthUser, open: Result | null, vote: Vote | null): Promise<void> {
+    // A vote tapped meanwhile is on its way, and its answer draws the result.
+    if (this.sending) return;
+    // A sheet opened since the page's start is not this sign-in's to end, unless a newer vote waits in it.
+    const elsewhere = this.dialog?.isConnected === true && this.vote === null;
+    if (vote) {
+      this.target = open;
+      this.vote = vote;
+      if (elsewhere) return this.send();
+    }
+    await this.arrived(user, elsewhere);
+  }
+
+  /** 14e, with the vote, so that Try again holds it again. Without one, a sheet opened since the page's start stays. */
+  private cameBackFailed(open: Result | null, vote: Vote | null): void {
+    if (!vote && this.dialog?.isConnected) return;
+    this.draw(() => {
+      if (vote) {
+        this.target = open;
+        this.vote = vote;
+      }
+      this.show({ kind: 'failed', vote });
+    });
+  }
+
   private get sheet(): Sheet | null {
     return this.sheets.at(-1) ?? null;
   }
@@ -135,6 +216,7 @@ export class VoteFlow {
   /** A Fake or Real tap. */
   async start(result: Result, vote: Vote): Promise<void> {
     if (this.sending) return;
+    this.returned = null;
     this.target = result;
     this.vote = vote;
     this.open();
@@ -292,14 +374,20 @@ export class VoteFlow {
   }
 
   private drop(): void {
-    this.vote = null;
+    this.forget();
     this.target = null;
   }
 
-  /** Close or Not now: the held vote is dropped. */
-  private dismiss(): void {
-    this.finish();
+  /** No vote waits any more, here or for the load after a full-page sign-in that is still to leave. */
+  private forget(): void {
     this.vote = null;
+    this.o.held?.take();
+  }
+
+  /** Close or Not now: the held vote is dropped, before what was kept under the sheet is drawn. */
+  private dismiss(): void {
+    this.forget();
+    this.finish();
   }
 
   /** The control that started a request is marked busy and disabled until it settles, so a second press can't repeat it. */
@@ -340,19 +428,37 @@ export class VoteFlow {
   }
 
   private async google(): Promise<void> {
+    const dialog = this.dialog;
+    let stays = false;
+    // A popup can be refused late: a reader who has left its sheet keeps the page, and what was opened since.
+    const beforeLeave = () => {
+      stays = this.dialog !== dialog;
+      if (stays) throw new AuthError('cancelled');
+      this.leave();
+    };
     try {
-      await this.signedIn(await this.o.auth.signInWithGoogle());
+      await this.signedIn(await this.o.auth.signInWithGoogle(beforeLeave));
     } catch (e) {
+      if (stays) return;
+      // The page stays, and a vote waits here, not for another load.
+      this.leaving = false;
+      this.o.held?.take();
       if (e instanceof AuthError && e.code === 'cancelled') {
         const voting = this.vote !== null;
-        this.finish();
         this.vote = null;
+        this.finish();
         const result = this.o.panel.currentResult;
         if (voting && result) this.o.panel.update(result, 'sign_in_cancelled');
         return;
       }
       this.show({ kind: 'failed', vote: this.vote });
     }
+  }
+
+  /** The page leaves for a full-page sign-in, and what waits here is lost: the vote goes where the next load finds it. */
+  private leave(): void {
+    this.leaving = true;
+    if (this.vote && this.target) this.o.held?.set(this.target.post.post_id, this.vote);
   }
 
   private async submit({ email, password }: { email: string; password: string }): Promise<void> {
@@ -389,16 +495,26 @@ export class VoteFlow {
 
   private async signedIn(user: AuthUser): Promise<void> {
     const dialog = this.dialog;
+    await this.recordAgreement();
+    await this.arrived(user, this.left(dialog));
+  }
+
+  private async recordAgreement(): Promise<void> {
     // System design 4.1.7: the notice came before sign-up, when the server didn't know the user, so the agreement this
     // browser remembers is recorded now. A failure is left for the vote, which brings the notice back.
     if ((await this.o.consent.get()) === NOTICE_VERSION) await this.o.api.recordConsent(NOTICE_VERSION).catch(() => undefined);
     this.me = null;
     // The result is read again below, or the vote's answer redraws it: the state's arrival asks for nothing more.
     this.retoken = 'done';
-    // The sheet open now, and a vote held there, are not this sign-in's to end.
-    if (this.left(dialog)) return this.refresh();
+  }
+
+  /** `elsewhere`: the sheet open now, and a vote held there, are not this sign-in's to end. */
+  private async arrived(user: AuthUser, elsewhere: boolean): Promise<void> {
+    if (elsewhere) return this.refresh();
     if (!user.emailVerified) return this.show({ kind: 'verify', email: user.email, vote: this.vote, notYet: false });
     this.finish();
+    // A failed sign-in (14e) kept under that sheet: this one has put it right, and the vote it held is sent below.
+    if (this.sheet?.kind === 'failed') this.finish();
     if (this.vote && this.target) await this.send();
     else await this.refresh();
   }
@@ -422,17 +538,26 @@ export class VoteFlow {
     // An account that hasn't agreed to this version of the notice sees it first (14b), the vote held; when GET /me
     // fails, the vote goes and the server decides.
     this.me ??= await this.o.api.getMe().catch(() => null);
-    if (this.me && this.me.privacy_notice_version !== NOTICE_VERSION) return this.show({ kind: 'privacy', next: 'vote' });
-    this.vote = null;
+    if (this.me && this.me.privacy_notice_version !== NOTICE_VERSION) {
+      // Held again: a sheet closed while GET /me was out has dropped it.
+      this.vote = vote;
+      this.target = result;
+      return this.show({ kind: 'privacy', next: 'vote' });
+    }
+    this.forget();
     try {
       const voted = await this.o.api.vote(result.post.post_id, vote);
+      this.answered++;
       this.me ??= await this.o.api.getMe().catch(() => null);
       const isNewAccount = this.me?.is_new_account ?? false;
       this.draw(() => this.o.panel.update({ ...result, score: voted.score, reasons: voted.reasons, crowd: voted.crowd }, null, isNewAccount));
     } catch (e) {
       const code = e instanceof ApiError ? e.code : null;
       // Three refusals the user can put right: the vote is held again, and sent after signing in, verifying or agreeing.
-      if (code === 'unauthorized' || code === 'email_not_verified' || code === 'consent_required') this.vote = vote;
+      if (code === 'unauthorized' || code === 'email_not_verified' || code === 'consent_required') {
+        this.vote = vote;
+        this.target = result;
+      }
       if (code === 'unauthorized') return this.show({ kind: 'vote_sign_in', vote });
       if (code === 'email_not_verified') return this.show({ kind: 'verify', email: this.o.auth.current()?.email ?? '', vote, notYet: false });
       if (code === 'rate_limited') {
@@ -475,8 +600,9 @@ export class VoteFlow {
   private async refresh(options?: { retry: boolean }): Promise<void> {
     const result = this.o.panel.currentResult;
     if (!result) return;
+    const answered = this.answered;
     const fresh = await this.o.api.getPost(result.post.post_id, options).catch(() => null);
-    if (fresh) this.draw(() => this.o.panel.update(fresh));
+    if (fresh && this.answered === answered) this.draw(() => this.o.panel.update(fresh));
   }
 
   private async deleteAccount(): Promise<void> {

@@ -18,7 +18,7 @@ The prototype runs at **<https://crowdtrust-1226.web.app>**, on a computer or a 
 
 ### In Chrome, on X
 
-1. On GitHub, open **Actions**, **CD**, the newest green run, and download `crowdtrust-extension-…` under **Artifacts**. Unzip it into a folder that stays where it is.
+1. Open <https://crowdtrust-1226.web.app/extension.html> (**Get the Chrome extension**, at the foot of every page), download the zip and unzip it into a folder that stays where it is.
 2. Open `chrome://extensions`, turn on **Developer mode**, press **Load unpacked** and choose that folder. Chrome 116 or newer.
 3. Open a post on `x.com` and press the CrowdTrust icon, or right-click the post and choose **Check with CrowdTrust**. The side panel shows the same result as the website; its **Menu** has your account, How it works, Privacy and **Report a problem**.
 

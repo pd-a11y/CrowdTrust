@@ -279,7 +279,11 @@ jobs:
         run: |
           test -n "$VITE_FIREBASE_API_KEY" || { echo "::error::the Actions secret VITE_FIREBASE_API_KEY is empty or missing: add it (docs/setup/deployment.md, step 5)"; exit 1; }
           test -n "$VITE_API_BASE_URL" || { echo "::error::VITE_API_BASE_URL is empty in config/prod.env"; exit 1; }
+          test -n "$VITE_EXTENSION_PUBLIC_KEY" || { echo "::error::VITE_EXTENSION_PUBLIC_KEY is empty in config/prod.env"; exit 1; }
           cd web && npm ci && npm run build
+          # The page on getting the extension (web/extension.html) links to its package, as one zip beside the pages.
+          cd ../extension && npm ci && npm run build
+          (cd dist && zip -qr ../../web/dist/crowdtrust-extension.zip .)
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"

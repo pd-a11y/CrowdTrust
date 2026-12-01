@@ -53,6 +53,21 @@ for (const [name, path] of [['21-home', '/'], ['23-how-it-works', '/how-it-works
   });
 }
 
+// No screen of the package draws it: it is built as 30 is.
+test('the page on getting the extension passes axe, fits at 360 px and offers the zip', async ({ page }, info) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Get the Chrome extension' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Get the Chrome extension' })).toBeVisible();
+  await settled(page);
+  expect(await overflowX(page)).toBe(0);
+  expect(await axe(page, info)).toEqual([]);
+  await expect(page.getByRole('link', { name: 'Download the extension' })).toHaveAttribute('href', 'crowdtrust-extension.zip');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  expect(await overflowX(page)).toBe(0);
+  expect(await axe(page, info)).toEqual([]);
+});
+
 test('22 result passes axe, keeps the focus order and fits at 360 px', async ({ page }, info) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await pasteBuses(page);
@@ -71,7 +86,7 @@ test('a link that can’t be read asks for the text (FR-CL-5)', async ({ page })
 });
 
 // Pass 7.8: a page fills its window, so its header, its one main and its footer are children of body.
-for (const path of ['/', '/result.html?post=x%3A1845000000000000000', '/how-it-works.html', '/privacy.html', '/new-password.html?mode=resetPassword&oobCode=sample-reset-code']) {
+for (const path of ['/', '/result.html?post=x%3A1845000000000000000', '/how-it-works.html', '/privacy.html', '/extension.html', '/new-password.html?mode=resetPassword&oobCode=sample-reset-code']) {
   test(`${path} is a header, one main and a footer, each a child of body`, async ({ page }) => {
     await page.goto(path);
     await expect(page.locator('body > main')).toHaveCount(1);

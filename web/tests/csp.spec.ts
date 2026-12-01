@@ -44,7 +44,7 @@ async function signIn(page: Page) {
 /** The width an element is drawn at, in pixels. */
 const width = (page: Page, selector: string) => page.locator(selector).first().evaluate((el) => el.getBoundingClientRect().width);
 
-const PAGES = ['/', '/result.html?post=x%3A1845000000000000000', '/how-it-works.html', '/privacy.html', '/account.html', '/needs-votes.html', '/new-password.html?mode=resetPassword&oobCode=sample-reset-code'];
+const PAGES = ['/', '/result.html?post=x%3A1845000000000000000', '/how-it-works.html', '/privacy.html', '/extension.html', '/account.html', '/needs-votes.html', '/new-password.html?mode=resetPassword&oobCode=sample-reset-code'];
 
 for (const path of PAGES) {
   test(`${path} loads its scripts, styles and fonts under the policy`, async ({ page }) => {

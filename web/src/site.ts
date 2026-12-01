@@ -122,8 +122,8 @@ function lockup() {
   );
 }
 
-/** The page whose header link is current; 30's header marks none, so 'privacy' marks nothing. */
-export type PageName = 'home' | 'result' | 'how' | 'privacy' | 'account' | 'needs';
+/** The page whose header link is current; 30's header marks none, so 'privacy' marks nothing, as 'extension' does. */
+export type PageName = 'home' | 'result' | 'how' | 'privacy' | 'extension' | 'account' | 'needs';
 
 function header(user: AuthUser | null, page: PageName, signIn: () => void) {
   const current = (name: PageName) => (page === name ? 'page' : null);

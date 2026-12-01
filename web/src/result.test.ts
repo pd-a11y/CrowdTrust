@@ -159,6 +159,42 @@ describe('22e and 22f: the dialogs over the result', () => {
     expect(open()).toBeNull();
   });
 
+  test('a dialog is open until it closes, and its closing is told to the host, Close and Escape alike', async () => {
+    const closed = vi.fn();
+    page(f.pasted13());
+    const dialogs = new ResultDialogs({ api: api(), howItWorks: links.howItWorks, currentResult: () => f.pasted13(), closed });
+    expect(dialogs.isOpen).toBe(false);
+    await dialogs.details();
+    expect(dialogs.isOpen).toBe(true);
+    open()!.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
+    expect(dialogs.isOpen).toBe(false);
+    expect(closed).toHaveBeenCalledTimes(1);
+    await dialogs.history();
+    expect(dialogs.isOpen).toBe(true);
+    open()!.dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(dialogs.isOpen).toBe(false);
+    expect(closed).toHaveBeenCalledTimes(2);
+  });
+
+  test('How this score was built shows the result that is open when its history answers, not the one open at the click', async () => {
+    const built = async (atTheClick: Result, atTheAnswer: Result) => {
+      let current = atTheClick;
+      const dialogs = new ResultDialogs({ api: api(), howItWorks: links.howItWorks, currentResult: () => current });
+      const opening = dialogs.details();
+      current = atTheAnswer;
+      await opening;
+      const drawn = lines(shown(open()!));
+      open()!.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
+      return drawn;
+    };
+    page(f.b13());
+    // The same post drawn again, told apart by the ledger's first row.
+    const again: Result = { ...f.b13(), reasons: { ...f.b13().reasons!, baseline: 51 } };
+    const ofTheLater = await built(again, again);
+    expect(ofTheLater).not.toEqual(await built(f.b13(), f.b13()));
+    expect(await built(f.b13(), again)).toEqual(ofTheLater);
+  });
+
   test('Score history with no history to list opens nothing', async () => {
     await setup(api(undefined, null)).history();
     expect(open()).toBeNull();

@@ -5,8 +5,9 @@ import '@ui/js/ct.js';
 import '@shared/styles/fixes.css';
 import { createApi } from '@shared/api/client';
 import type { PostId, Result } from '@shared/api/types';
+import type { FakeOptions } from '@shared/auth/fake';
 import { VoteFlow, type FlowView } from '@shared/auth/flow';
-import type { AuthPort, AuthUser } from '@shared/auth/port';
+import { startAuth, type AuthPort, type AuthUser } from '@shared/auth/port';
 import { config } from '@shared/config';
 import { apiFeedback, webStorage } from '@shared/feedback';
 import { h, s } from '@shared/ui/h';
@@ -18,10 +19,25 @@ import { dialogTitleId } from './view';
 // loads, so a press of Check or Enter in that moment does nothing, rather than reload the page with the text in its address.
 addEventListener('submit', (e) => e.preventDefault(), { capture: true });
 
-export const auth: AuthPort =
-  import.meta.env.VITE_AUTH_MODE === 'fake'
-    ? (await import('@shared/auth/fake')).fakeAuth({ storage: sessionStorage })
-    : (await import('./auth/firebase')).webAuth();
+// Firebase has the sign-in state a moment after the start: nothing here waits for it. The two pages for a signed-in
+// reader wait for it before their gate (account, Needs votes), and the flow reads the open result again with the token
+// once it is known. A start that throws leaves the site working, signed out.
+export const auth: AuthPort = await startAuth(async () =>
+  import.meta.env.VITE_AUTH_MODE === 'fake' ? (await import('@shared/auth/fake')).fakeAuth(fakeOptions()) : (await import('./auth/firebase')).webAuth(),
+);
+
+/**
+ * The fake sign-in's options: the user is kept across page loads. In tests only, `ct:fake-late` delays the state as
+ * Firebase's arrives and `ct:fake-broken` makes the start throw (tests/sign-in-state.spec.ts).
+ */
+function fakeOptions(): FakeOptions {
+  if (import.meta.env.MODE !== 'test') return { storage: sessionStorage };
+  return {
+    storage: sessionStorage,
+    late: Number(sessionStorage.getItem('ct:fake-late')) || undefined,
+    broken: sessionStorage.getItem('ct:fake-broken') !== null,
+  };
+}
 
 // The website's version is the commit it was built from (system design 4.1.3). It has no recognition, only the paste box,
 // so it reports no recognition failures.

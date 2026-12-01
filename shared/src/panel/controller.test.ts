@@ -392,6 +392,23 @@ test('details and history open and Back returns focus to the link', async () => 
   expect(document.activeElement?.textContent).toBe('Score history');
 });
 
+test('a result updated under Details is the one Back shows; one for another post is dropped', async () => {
+  const { panel, root } = setup(async () => f.b13());
+  panel.checkText(f.urls.b);
+  await settle();
+  root.querySelector<HTMLAnchorElement>('.ct-links a:first-child')!.click();
+  await settle();
+  expect(panel.current.kind).toBe('details');
+  panel.update(f.b13(true));
+  panel.update(f.a13());
+  expect(panel.current.kind).toBe('details');
+  expect(panel.currentResult).toEqual(f.b13(true));
+  root.querySelector<HTMLAnchorElement>('.ct-appbar a')!.click();
+  const view = panel.current;
+  expect(view.kind === 'result' && view.result).toEqual(f.b13(true));
+  expect(text(root, '#verdict-title')).toBe('Trust Index 51 out of 100: Uncertain');
+});
+
 test('a thumb under the explanation is kept, and keeps focus (FR-CL-7)', async () => {
   const data = new Map<string, unknown>();
   const feedback = localFeedback({ get: async (k) => data.get(k), set: async (k, v) => void data.set(k, v) });

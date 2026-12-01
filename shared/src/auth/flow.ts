@@ -16,6 +16,11 @@ export interface FlowView {
   showVotes(votes: VoteList): void;
   leaveAccount(): void;
   newCheck(): void;
+  /**
+   * Whether a dialog of the host's own is open over the result: on the website, How this score was built (22e) and
+   * Score history (22f). The host calls `VoteFlow.hostDialogClosed()` when it closes.
+   */
+  hostDialogOpen?(): boolean;
 }
 
 export interface FlowOptions {
@@ -38,8 +43,66 @@ export class VoteFlow {
   private dialog: HTMLDialogElement | null = null;
   private sheets: Sheet[] = [];
   private me: User | null = null;
+  /**
+   * The first request of a page load, or of the panel, goes out before Firebase has the sign-in state, so without the
+   * token: once the state is known and the reader is signed in, the open result is read again with it, once, or the
+   * first result shown after that is. `waiting` for the state, `due` until a result is open, `done` after.
+   */
+  private retoken: 'waiting' | 'due' | 'done';
+  /**
+   * The answer of that read, kept while a sheet or a dialog of the host's is open: drawn then, the panel's redraw would
+   * take the sheet away, or empty the words in the dialog (22e). It is drawn when the last of them closes, if the result
+   * open then is still the one read without the token.
+   */
+  private reread: { result: Result; fresh: Result } | null = null;
+  /** The result the too-many-votes line (17) was drawn on: the read with the token, drawn over it, keeps the line. */
+  private refused: Result | null = null;
 
-  constructor(private readonly o: FlowOptions) {}
+  constructor(private readonly o: FlowOptions) {
+    // Signed in at the start (a state there at once): the first request carried the token already.
+    this.retoken = o.auth.current() ? 'done' : 'waiting';
+    if (this.retoken === 'waiting') void o.auth.ready().then(() => this.stateKnown());
+  }
+
+  /** The host has shown a result (its `onResult`). */
+  resultShown(): void {
+    const result = this.o.panel.currentResult;
+    if (this.retoken !== 'due' || !result) return;
+    this.retoken = 'done';
+    void this.o.api.getPost(result.post.post_id).then(
+      (fresh) => {
+        this.reread = { result, fresh };
+        this.drawReread();
+      },
+      () => undefined,
+    );
+  }
+
+  /** The host's dialog over the result has closed: what was kept while it was open is drawn now. */
+  hostDialogClosed(): void {
+    this.drawReread();
+  }
+
+  /** Draws the answer of the read with the token, unless a sheet or a dialog is open, or the result it was read for has gone. */
+  private drawReread(): void {
+    if (!this.reread || this.sheets.length || this.o.panel.hostDialogOpen?.()) return;
+    const { result, fresh } = this.reread;
+    this.reread = null;
+    if (this.o.panel.currentResult !== result) return;
+    if (this.refused === result) this.o.panel.update(fresh, 'too_many_votes');
+    else this.o.panel.update(fresh);
+  }
+
+  /** A reader signed out, or a state not known within STATE_WAIT_MS, asks for nothing again. */
+  private stateKnown(): void {
+    if (this.retoken !== 'waiting') return;
+    if (!this.o.auth.current()) {
+      this.retoken = 'done';
+      return;
+    }
+    this.retoken = 'due';
+    this.resultShown();
+  }
 
   private get sheet(): Sheet | null {
     return this.sheets.at(-1) ?? null;
@@ -192,6 +255,7 @@ export class VoteFlow {
     this.dialog?.remove();
     this.dialog = null;
     this.sheets = [];
+    this.drawReread();
     if (this.opener instanceof HTMLElement && this.opener.isConnected) {
       if (this.opener.hasAttribute('aria-expanded')) this.opener.setAttribute('aria-expanded', 'false');
       this.opener.focus();
@@ -294,6 +358,8 @@ export class VoteFlow {
     // browser remembers is recorded now. A failure is left for the vote, which brings the notice back.
     if ((await this.o.consent.get()) === NOTICE_VERSION) await this.o.api.recordConsent(NOTICE_VERSION).catch(() => undefined);
     this.me = null;
+    // The result is read again below, or the vote's answer redraws it: the state's arrival asks for nothing more.
+    this.retoken = 'done';
     if (!user.emailVerified) return this.show({ kind: 'verify', email: user.email, vote: this.vote, notYet: false });
     this.finish();
     if (this.vote && this.target) await this.send();
@@ -320,7 +386,12 @@ export class VoteFlow {
       if (code === 'unauthorized' || code === 'email_not_verified' || code === 'consent_required') this.vote = vote;
       if (code === 'unauthorized') return this.show({ kind: 'vote_sign_in', vote });
       if (code === 'email_not_verified') return this.show({ kind: 'verify', email: this.o.auth.current()?.email ?? '', vote, notYet: false });
-      if (code === 'rate_limited') return this.o.panel.update(result, 'too_many_votes');
+      if (code === 'rate_limited') {
+        // On the result open now: the post read with the token may have been drawn while the vote was out.
+        const open = this.o.panel.currentResult;
+        this.refused = open?.post.post_id === result.post.post_id ? open : result;
+        return this.o.panel.update(this.refused, 'too_many_votes');
+      }
       if (code === 'consent_required') {
         this.me = null;
         return this.show({ kind: 'privacy', next: 'vote' });

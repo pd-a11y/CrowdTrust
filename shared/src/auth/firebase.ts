@@ -1,5 +1,5 @@
 // AuthPort over the Firebase Auth SDK. Each app passes its own entry point (web or web-extension).
-import { AuthError, type AuthErrorCode, type AuthPort, type AuthUser } from './port';
+import { AuthError, settle, type AuthErrorCode, type AuthPort, type AuthUser } from './port';
 
 interface FbUser {
   uid: string;
@@ -11,6 +11,8 @@ interface FbUser {
 
 interface FbAuth {
   currentUser: FbUser | null;
+  /** Settles once the stored session has been read; `currentUser` is null until then. */
+  authStateReady(): Promise<void>;
 }
 
 /** The Firebase Auth functions used; method syntax keeps the SDK's own types assignable. */
@@ -45,8 +47,13 @@ const CODES: Record<string, AuthErrorCode> = {
 
 export function authError(e: unknown): AuthError {
   if (e instanceof AuthError) return e;
-  const code = (e as { code?: string } | null)?.code ?? '';
-  return new AuthError(CODES[code] ?? 'failed');
+  const code = (e as { code?: unknown } | null)?.code;
+  const known = typeof code === 'string' ? CODES[code] : undefined;
+  if (known) return new AuthError(known);
+  // The reader sees `failed` (Google couldn't be reached); the console names what Firebase said, by its code alone,
+  // so that a sign-in method not enabled in the project (auth/operation-not-allowed) isn't taken for a network failure.
+  if (typeof code === 'string' && code) console.warn(code);
+  return new AuthError('failed');
 }
 
 const toUser = (u: FbUser): AuthUser => ({
@@ -64,7 +71,11 @@ export function firebaseAuthPort(fb: FirebaseAuthModule, auth: FbAuth, google: (
       throw authError(e);
     }
   };
+  // Asked once: a start that fails (authStateReady rejects) or never ends leaves the reader signed out.
+  let known: Promise<void> | null = null;
+  const ready = () => (known ??= settle(Promise.resolve().then(() => auth.authStateReady())));
   return {
+    ready,
     current: () => (auth.currentUser ? toUser(auth.currentUser) : null),
     onChange: (listener) => fb.onAuthStateChanged(auth, (u) => listener(u ? toUser(u) : null)),
     token: async (force) => (auth.currentUser ? auth.currentUser.getIdToken(force) : null),

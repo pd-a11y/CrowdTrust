@@ -147,9 +147,18 @@ export class Panel {
     window.CT?.glide(this.root.querySelector('.ct-strip'));
   }
 
-  /** Re-render the open result, for example after a vote. */
+  /**
+   * Re-render the open result, for example after a vote. Under a page with Back (details, history, account), the result
+   * the page will go back to takes it, for the same post, so Back shows it.
+   */
   update(result: Result, notice: Notice | null = null, isNewAccount = false): void {
-    if (this.view.kind !== 'result') return;
+    if (this.view.kind !== 'result') {
+      const under = this.stack.find((entry) => entry.view.kind === 'result');
+      if (under?.view.kind !== 'result' || under.view.result.post.post_id !== result.post.post_id || !drawable(result)) return;
+      this.result = result;
+      under.view = { ...under.view, result, notice, isNewAccount };
+      return;
+    }
     if (!drawable(result)) return this.unknownAnswer(result);
     this.result = result;
     this.show({ ...this.view, result, notice, isNewAccount });

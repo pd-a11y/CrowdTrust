@@ -229,8 +229,8 @@ def run_instructions() -> list[str]:
 
 
 def test_the_base_images_packages_are_upgraded_before_the_dependencies():
-    """4.3, appendix D: CD stops on any HIGH or CRITICAL finding of the image's scan, and the base
-    image's tag can lag behind Debian's security updates, so they are taken at build time. The
+    """4.3, appendix D: CD stops on a HIGH or CRITICAL finding of the image's scan that Debian has
+    fixed, and the base image's tag can lag behind its updates, so they are taken at build time. The
     package lists are removed in the same RUN: removed in a later one, a layer would keep them."""
     runs = run_instructions()
     (upgrade,) = [i for i, run in enumerate(runs) if "apt-get -y upgrade" in run]
@@ -239,6 +239,15 @@ def test_the_base_images_packages_are_upgraded_before_the_dependencies():
     steps = [step.strip() for step in runs[upgrade].removeprefix("RUN ").split("&&")]
     assert steps[0] == "apt-get update"
     assert steps[-1] == "rm -rf /var/lib/apt/lists/*"
+
+
+def test_no_debian_package_is_added_to_the_base_images():
+    """The list of accepted findings is for the base image's packages, which the scan can only tell
+    by their being of the operating system (4.3.3): so the image adds none of these itself."""
+    runs = run_instructions()
+    assert runs
+    for run in runs:
+        assert not re.search(r"\b(apt|apt-get|aptitude)\b[^&;|]*\binstall\b|\bdpkg\b", run), run
 
 
 def image_command(port: int) -> list[str]:

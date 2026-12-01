@@ -21,7 +21,8 @@
             "key": "Content-Security-Policy",
             "value": "default-src 'self'; script-src 'self' 'sha256-ItxV6qOwLtLg+rtPWVI3xLtz40JahT9wKQL0VRI2W0Q=' https://apis.google.com; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' __API_ORIGIN__ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; frame-src https://__AUTH_DOMAIN__; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
           },
-          { "key": "X-Frame-Options", "value": "DENY" }
+          { "key": "X-Frame-Options", "value": "DENY" },
+          { "key": "Cache-Control", "value": "no-cache" }
         ]
       },
       {
@@ -31,7 +32,8 @@
             "key": "Content-Security-Policy",
             "value": "default-src 'self'; script-src 'self' 'sha256-ItxV6qOwLtLg+rtPWVI3xLtz40JahT9wKQL0VRI2W0Q=' https://apis.google.com; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' __API_ORIGIN__ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; frame-src https://__AUTH_DOMAIN__; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
           },
-          { "key": "X-Frame-Options", "value": "DENY" }
+          { "key": "X-Frame-Options", "value": "DENY" },
+          { "key": "Cache-Control", "value": "no-cache" }
         ]
       },
       {

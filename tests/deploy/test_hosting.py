@@ -97,8 +97,10 @@ def test_the_policy_allows_no_eval_no_inline_script_and_no_wildcard():
 
 def test_the_other_headers_stay_where_they_belong():
     """The sign-in's pages under /__/auth/ get no policy and no X-Frame-Options (the sign-in uses
-    a frame there); every path keeps nosniff and the referrer policy; the assets keep their
-    cache."""
+    a frame there); every path keeps nosniff and the referrer policy; the assets, whose names
+    change with their content, are kept for a year, and the pages that name them are asked for
+    again on each visit: after a deployment a page kept by a browser would name files that
+    Hosting no longer has."""
     by_source = headers_by_source()
     assert set(by_source) == {"**", *PAGES, "/assets/**"}
     assert by_source["**"] == {
@@ -106,8 +108,13 @@ def test_the_other_headers_stay_where_they_belong():
         "Referrer-Policy": "strict-origin-when-cross-origin",
     }
     for source in PAGES:
-        assert set(by_source[source]) == {"Content-Security-Policy", "X-Frame-Options"}
+        assert set(by_source[source]) == {
+            "Content-Security-Policy",
+            "X-Frame-Options",
+            "Cache-Control",
+        }
         assert by_source[source]["X-Frame-Options"] == "DENY"
+        assert by_source[source]["Cache-Control"] == "no-cache"
     assert by_source["/assets/**"] == {"Cache-Control": "public, max-age=31536000, immutable"}
 
 

@@ -75,9 +75,8 @@ for (const [when, late] of [
 }
 
 test('the vote is in the tab’s storage while the page is away', async ({ page }) => {
-  await open(page, { 'ct:fake-google': 'redirect' });
   // The load that comes back would take it: without one, the page is still the one that left.
-  await page.route('**/result.html*', (route) => route.fulfill({ status: 204 }));
+  await open(page, { 'ct:fake-google': 'redirect', 'ct:fake-stays': '1' });
   await voteWithGoogle(page);
   await expect.poll(() => keptVote(page)).toBe(JSON.stringify({ postId: ids.b, vote: 'real' }));
   await expect(page.getByRole('button', { name: 'Agree and continue' })).toBeDisabled();
@@ -214,14 +213,12 @@ test('by popup, as on a desktop: the page does not load again, nothing is kept, 
 });
 
 test('a page that left, brought back from the browser’s cache, is loaded again and shows the cancelled line', async ({ page }) => {
-  const seen = await open(page, { 'ct:fake-google': 'redirect', 'ct:fake-redirected': 'none' });
   // The page stays, as the one in the cache does: its button busy, its vote in the tab's storage.
-  await page.route('**/result.html*', (route) => route.fulfill({ status: 204 }));
+  const seen = await open(page, { 'ct:fake-google': 'redirect', 'ct:fake-redirected': 'none', 'ct:fake-stays': '1' });
   await voteWithGoogle(page);
   const agree = page.getByRole('button', { name: 'Agree and continue' });
   await expect(agree).toBeDisabled();
   await expect.poll(() => keptVote(page)).not.toBeNull();
-  await page.unroute('**/result.html*');
   await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
   await expect(page.getByText(CANCELLED)).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);

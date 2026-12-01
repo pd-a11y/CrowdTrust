@@ -31,7 +31,8 @@ export const auth: AuthPort = await startAuth(async () =>
 /**
  * The fake sign-in's options: the user is kept across page loads. In tests only, `ct:fake-late` delays the state as
  * Firebase's arrives and `ct:fake-broken` makes the start throw (tests/sign-in-state.spec.ts); `ct:fake-google` picks how
- * Google answers, and `ct:fake-redirected` what a full-page sign-in comes back with (tests/redirect-sign-in.spec.ts).
+ * Google answers, `ct:fake-redirected` what a full-page sign-in comes back with, and `ct:fake-stays` keeps the page that
+ * left, as the browser's cache does (tests/redirect-sign-in.spec.ts).
  */
 function fakeOptions(): FakeOptions {
   if (import.meta.env.MODE !== 'test') return { storage: sessionStorage };
@@ -41,6 +42,7 @@ function fakeOptions(): FakeOptions {
     broken: sessionStorage.getItem('ct:fake-broken') !== null,
     google: (sessionStorage.getItem('ct:fake-google') as FakeOptions['google'] | null) ?? 'ok',
     redirected: (sessionStorage.getItem('ct:fake-redirected') as FakeOptions['redirected'] | null) ?? 'ok',
+    reload: sessionStorage.getItem('ct:fake-stays') === null ? undefined : () => {},
   };
 }
 

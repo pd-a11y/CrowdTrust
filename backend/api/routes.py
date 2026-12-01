@@ -106,10 +106,13 @@ def create_api(
 ) -> FastAPI:
     """The verifier is needed only with the public routes, the scheduler's only with the internal
     ones."""
+    # 4.1.3: an answer outside 2xx is the Error object. A served path with a slash added is a path
+    # the service does not serve, so it gets the 404 of any other and no redirect.
     app = FastAPI(
         title="CrowdTrust API",
-        version="1.9.0",
+        version="1.10.0",
         openapi_tags=[{"name": tag} for tag in document.TAGS],
+        redirect_slashes=False,
     )
     app.state.service = service
 
@@ -369,7 +372,7 @@ def public_routes(
         "/checks",
         response_model=models.Check,
         response_model_exclude_unset=True,
-        responses={**STILL_RUNNING, **error_answers(400, 422, 429, 503)},
+        responses={**STILL_RUNNING, **error_answers(400, 401, 422, 429, 503)},
         **operation(
             "createCheck",
             "checks",
@@ -405,7 +408,7 @@ def public_routes(
         "/checks/{check_id}",
         response_model=models.Check,
         response_model_exclude_unset=True,
-        responses=error_answers(404),
+        responses=error_answers(401, 404, 503),
         **operation("getCheck", "checks", document.OPTIONAL_TOKEN, "FR-CL-6"),
     )
     def get_check(check_id: str, who: Optional):
@@ -414,7 +417,7 @@ def public_routes(
     @app.get(
         "/posts/{post_id}",
         response_model=models.Result,
-        responses=error_answers(404),
+        responses=error_answers(400, 401, 404, 503),
         **operation("getPost", "posts", document.OPTIONAL_TOKEN, "FR-CL-2", "FR-RG-3", "FR-VT-5"),
     )
     def get_post(post_id: PostId, who: Optional):
@@ -423,7 +426,7 @@ def public_routes(
     @app.get(
         "/posts/{post_id}/history",
         response_model=models.History,
-        responses=error_answers(404),
+        responses=error_answers(400, 404, 503),
         **operation("getPostHistory", "posts", document.NO_TOKEN, "FR-HS-1", "FR-HS-2", "FR-HS-8"),
     )
     def get_history(post_id: PostId):
@@ -432,7 +435,7 @@ def public_routes(
     @app.get(
         "/audit/{day}",
         response_model=models.AuditDay,
-        responses=error_answers(404),
+        responses=error_answers(400, 404, 503),
         **operation("getAuditDay", "audit", document.NO_TOKEN, "FR-HS-7", "NFR-PR-6"),
     )
     def audit_day(day: Annotated[str, Path(pattern=r"^\d{4}-\d{2}-\d{2}$")]):
@@ -441,7 +444,7 @@ def public_routes(
     @app.post(
         "/posts/{post_id}/vote",
         response_model=models.VoteResult,
-        responses=error_answers(400, 401, 403, 404, 409, 429),
+        responses=error_answers(400, 401, 403, 404, 409, 429, 503),
         **operation(
             "votePost",
             "votes",
@@ -463,7 +466,7 @@ def public_routes(
     @app.get(
         "/posts/{post_id}/explanation",
         response_model=models.Explanation,
-        responses=error_answers(404, 429, 503),
+        responses=error_answers(400, 404, 429, 503),
         **operation("getExplanation", "posts", document.NO_TOKEN, "FR-VT-4"),
     )
     def explanation(post_id: PostId, request: Request):
@@ -473,7 +476,7 @@ def public_routes(
     @app.post(
         "/posts/{post_id}/feedback",
         status_code=204,
-        responses=error_answers(400, 404, 429),
+        responses=error_answers(400, 401, 404, 429, 503),
         **operation("rateExplanation", "posts", document.OPTIONAL_TOKEN, "FR-CL-7", "NFR-PR-1"),
     )
     def rate_explanation(post_id: PostId, body: models.FeedbackRequest, who: Optional):
@@ -489,7 +492,7 @@ def public_routes(
     @app.post(
         "/posts/{post_id}/reports",
         status_code=204,
-        responses=error_answers(400, 404, 429),
+        responses=error_answers(400, 401, 404, 429, 503),
         **operation(
             "reportProblem", "posts", document.OPTIONAL_TOKEN, "FR-CL-8", "UC-14", "NFR-PR-1"
         ),
@@ -506,7 +509,7 @@ def public_routes(
     @app.get(
         "/me",
         response_model=models.User,
-        responses=error_answers(401),
+        responses=error_answers(401, 503),
         **operation("getMe", "account", document.REQUIRED_TOKEN, "NFR-PR-1", "NFR-SC-1"),
     )
     def get_me(who: Required):
@@ -515,7 +518,7 @@ def public_routes(
     @app.post(
         "/me/consent",
         status_code=204,
-        responses=error_answers(400, 401),
+        responses=error_answers(400, 401, 503),
         **operation("recordConsent", "account", document.REQUIRED_TOKEN, "NFR-PR-1", "NFR-SC-1"),
     )
     def record_consent(body: models.ConsentRequest, who: Required):
@@ -537,7 +540,7 @@ def public_routes(
     @app.get(
         "/me/votes",
         response_model=models.VoteList,
-        responses=error_answers(401),
+        responses=error_answers(401, 503),
         **operation("listMyVotes", "account", document.REQUIRED_TOKEN, "FR-VT-6", "NFR-SC-1"),
     )
     def my_votes(who: Required):
@@ -546,7 +549,7 @@ def public_routes(
     @app.get(
         "/needs-votes",
         response_model=models.NeedsVotesList,
-        responses=error_answers(401),
+        responses=error_answers(400, 401, 503),
         **operation("listNeedsVotes", "posts", document.REQUIRED_TOKEN, "FR-OP-2", "FR-VT-5"),
     )
     def needs_votes(who: Required, limit: Annotated[int, Query(ge=1, le=50)] = 20):
@@ -600,7 +603,7 @@ def internal_routes(app: FastAPI, service: Service, Scheduled) -> None:
         "/internal/chain/daily",
         response_model=models.RunSummary,
         response_model_exclude_unset=True,
-        responses=error_answers(401, 409, 503),
+        responses=error_answers(400, 401, 409, 503),
         **operation(
             "runChainDaily",
             "internal",

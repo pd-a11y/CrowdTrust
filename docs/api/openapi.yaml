@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.9.0
+  version: 1.10.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: thirteen public paths for the Chrome extension and the web version, which both use this one
@@ -13,7 +13,11 @@ info:
     added the figures table 4.10 takes from the scheduled runs to `RunSummary`: `pending`,
     `oldest_pending_seconds`, `balance_wei` and `balance_days_left` for the chain jobs, `due_left` for
     the recheck. Version 1.9 added the header `X-Client-Recognition-Failures`, the client's report of
-    how often it failed to recognise a post (table 4.10, appendix B.13).
+    how often it failed to recognise a post (table 4.10, appendix B.13). Version 1.10 added to the
+    operations the statuses the service already sent and they did not list: 400 for a parameter
+    outside the contract, 401 for a token that is sent and not valid where the token is optional,
+    and 503 for maintenance, a store that does not answer or a failure of the service (system
+    design 4.1.3, 4.2.5, table 4.9, table B-2).
 
     Conventions
     - The backend computes bands, thresholds and reasons. Clients only display them.
@@ -31,6 +35,9 @@ info:
     - A request may also carry `X-Client-Recognition-Failures`, how many times the client failed to
       recognise a post since its last answered report; the server logs it as an event and the request
       is served the same with or without it (system design table 4.10, appendix B.13).
+    - A path the service does not serve is answered 404 `not_found`: the other service's paths
+      (system design C.2), and a path of the contract with a slash added, which is not redirected.
+      A method a path does not have is answered 400 `invalid_request` (system design table B-2).
     - Post IDs are `x:<status id>` for X posts and `text:<SHA-256 of the normalised text>` for pasted
       text. The `PostId` schema gives the exact rule.
     - Scores are integers from 0 to 100. Times are UTC in ISO 8601.
@@ -139,6 +146,8 @@ paths:
                   $ref: '#/components/examples/CheckRunning'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '422':
           description: >-
             The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond
@@ -183,8 +192,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Check'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /posts/{post_id}:
     get:
@@ -211,8 +224,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Result'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /posts/{post_id}/history:
     get:
@@ -242,8 +261,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/History'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /posts/{post_id}/vote:
     post:
@@ -308,6 +331,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /posts/{post_id}/feedback:
     post:
@@ -344,10 +369,14 @@ paths:
           description: The answer was received.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /posts/{post_id}/reports:
     post:
@@ -382,10 +411,14 @@ paths:
           description: The report is kept.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /posts/{post_id}/explanation:
     get:
@@ -421,6 +454,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Explanation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -459,8 +494,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NeedsVotesList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /me:
     get:
@@ -482,6 +521,8 @@ paths:
                 $ref: '#/components/schemas/User'
         '401':
           $ref: '#/components/responses/UnauthorizedAccount'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       tags: [account]
       operationId: deleteMe
@@ -546,6 +587,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '401':
           $ref: '#/components/responses/UnauthorizedAccount'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /me/votes:
     get:
@@ -567,6 +610,8 @@ paths:
                 $ref: '#/components/schemas/VoteList'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /audit/{day}:
     get:
@@ -593,8 +638,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuditDay'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /health:
     get:
@@ -719,6 +768,8 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/RunDone'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '409':

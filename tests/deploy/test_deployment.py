@@ -193,12 +193,21 @@ def test_runtime_yaml_names_the_service(capsys):
     assert config.main(["runtime-yaml", "all"]) == 2
 
 
-def test_the_project_number_can_come_from_the_environment(monkeypatch, capsys):
-    monkeypatch.setenv("GCP_PROJECT_NUMBER", "777")
-    assert config.main(["env"]) == 0
-    assert (
-        "SERVICE_URL=https://crowdtrust-api-777.asia-southeast1.run.app" in capsys.readouterr().out
+@pytest.mark.parametrize(("written", "used"), [("", "777"), ("888", "888")])
+def test_the_project_number_can_come_from_the_environment(
+    written, used, tmp_path, monkeypatch, capsys
+):
+    """Only while the file has none: infra/lib.sh looks it up until then."""
+    text = config.PROD_ENV.read_text(encoding="utf-8")
+    path = tmp_path / "prod.env"
+    path.write_text(
+        re.sub(r"(?m)^GCP_PROJECT_NUMBER=.*$", f"GCP_PROJECT_NUMBER={written}", text),
+        encoding="utf-8",
     )
+    monkeypatch.setenv("GCP_PROJECT_NUMBER", "777")
+    assert config.main(["env"], path=path) == 0
+    url = f"SERVICE_URL=https://crowdtrust-api-{used}.asia-southeast1.run.app\n"
+    assert url in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- the image

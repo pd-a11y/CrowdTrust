@@ -15,11 +15,13 @@ import { icon } from '@shared/ui/icons';
 import { tip } from '@shared/ui/parts';
 import { reloadOnReturn } from './auth/google';
 import { heldVote } from './auth/held';
+import { watchKeyboard } from './keyboard';
 import { dialogTitleId } from './view';
 
 // No form on the website is sent by the browser: each page's script handles its own. Set before the sign-in module
 // loads, so a press of Check or Enter in that moment does nothing, rather than reload the page with the text in its address.
 addEventListener('submit', (e) => e.preventDefault(), { capture: true });
+watchKeyboard();
 
 // Firebase has the sign-in state a moment after the start: nothing here waits for it. The two pages for a signed-in
 // reader wait for it before their gate (account, Needs votes), and the flow reads the open result again with the token

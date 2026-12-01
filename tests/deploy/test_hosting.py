@@ -100,9 +100,10 @@ def test_the_other_headers_stay_where_they_belong():
     a frame there); every path keeps nosniff and the referrer policy; the assets, whose names
     change with their content, are kept for a year, and the pages that name them are asked for
     again on each visit: after a deployment a page kept by a browser would name files that
-    Hosting no longer has."""
+    Hosting no longer has. So is the extension's package, whose name stays."""
     by_source = headers_by_source()
-    assert set(by_source) == {"**", *PAGES, "/assets/**"}
+    assert set(by_source) == {"**", *PAGES, "/crowdtrust-extension.zip", "/assets/**"}
+    assert by_source["/crowdtrust-extension.zip"] == {"Cache-Control": "no-cache"}
     assert by_source["**"] == {
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "strict-origin-when-cross-origin",

@@ -22,6 +22,10 @@ dialog.ct-sheet::backdrop { background: var(--ct-color-scrim, rgb(21 24 28 / 45%
   .ct-example__result > .ct-button { margin-top: var(--ct-space-12); }
 }
 
+/* Steps in order, on the page on getting the extension: as the package sets an article's list. */
+.ct-article .ct-ordered { margin: var(--ct-space-10) 0 0; padding-left: 22px; font: var(--ct-text-reading); }
+.ct-article .ct-ordered li + li { margin-top: var(--ct-space-6); }
+
 /* ---- Interaction, beyond the package. Nothing below changes how a screen looks at rest, so the package's renders
    stay the reference. With reduced motion only the marker and the progress bar move, as the package says. */
 

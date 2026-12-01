@@ -1020,7 +1020,11 @@ def build_step(job: str) -> dict:
 
 # Each front end's build: the job, the folders it needs, and the setting it checks besides.
 BUILDS = [
-    ("web", ["web/x"], {"VITE_API_BASE_URL": "https://api.example.com"}),
+    (
+        "web",
+        ["web/x", "extension/dist/x"],
+        {"VITE_API_BASE_URL": "https://api.example.com", "VITE_EXTENSION_PUBLIC_KEY": "a-key"},
+    ),
     ("extension", ["extension/x"], {"VITE_EXTENSION_PUBLIC_KEY": "a-key"}),
 ]
 
@@ -1034,7 +1038,7 @@ def test_a_build_without_the_web_api_key_stops_before_anything_is_built(
     an empty key: a green run and a sign-in that is broken."""
     files = dict.fromkeys(folders, "")
     env = {**settings, "VITE_FIREBASE_API_KEY": "", "GITHUB_SHA": "0" * 40}
-    done, _, calls = run_step(tmp_path, build_step(job), files, env, tools=("npm",))
+    done, _, calls = run_step(tmp_path, build_step(job), files, env, tools=("npm", "zip"))
     assert done.returncode == 1
     assert "::error::the Actions secret VITE_FIREBASE_API_KEY" in done.stdout
     assert calls == []
@@ -1045,9 +1049,28 @@ def test_a_build_without_the_web_api_key_stops_before_anything_is_built(
 def test_a_build_with_the_web_api_key_goes_on(tmp_path, job, folders, settings):
     files = dict.fromkeys(folders, "")
     env = {**settings, "VITE_FIREBASE_API_KEY": "a-web-api-key", "GITHUB_SHA": "0" * 40}
-    done, _, calls = run_step(tmp_path, build_step(job), files, env, tools=("npm",))
+    done, _, calls = run_step(tmp_path, build_step(job), files, env, tools=("npm", "zip"))
     assert done.returncode == 0, done.stdout + done.stderr
-    assert calls[:2] == ["npm ci", "npm run build"]
+    build = ["npm ci", "npm run build"]
+    # The website's job packs the extension beside the pages: web/extension.html links to it.
+    packed = [*build, "zip -qr ../../web/dist/crowdtrust-extension.zip ."]
+    assert calls == (build + packed if job == "web" else build)
+    page = (ROOT / "web" / "extension.html").read_text(encoding="utf-8")
+    assert 'href="crowdtrust-extension.zip" download' in page
+
+
+@needs_bash
+def test_the_extension_is_packed_only_with_the_key_that_fixes_its_id(tmp_path):
+    """Without it Chrome gives each copy an ID of its own, which the API does not let in."""
+    for job, folders, settings in BUILDS:
+        env = {**settings, "VITE_FIREBASE_API_KEY": "k", "GITHUB_SHA": "0" * 40}
+        env["VITE_EXTENSION_PUBLIC_KEY"] = ""
+        files = dict.fromkeys(folders, "")
+        root = tmp_path / job
+        root.mkdir()
+        done, _, calls = run_step(root, build_step(job), files, env, tools=("npm", "zip"))
+        assert done.returncode == 1 and calls == []
+        assert "::error::VITE_EXTENSION_PUBLIC_KEY is empty" in done.stdout
 
 
 def test_the_extensions_package_is_the_built_folder_in_one_zip():

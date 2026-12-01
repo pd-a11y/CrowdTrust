@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CrowdTrust: Get the Chrome extension</title>
+    <script type="module" src="/src/pages/extension.ts"></script>
+  </head>
+  <body class="ct ct-web">
+    <header class="ct-site">
+      <a class="ct-lockup" href="./" aria-label="CrowdTrust home"><svg viewBox="0 0 128 128" width="28" height="28" aria-hidden="true" focusable="false"><rect width="128" height="128" rx="28" fill="#f2b705" /><g transform="translate(16 12) scale(3)"><g fill="#15181c"><rect x="2.5" y="20.5" width="27" height="2.8" rx="1.4" /><rect x="2.95" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="9.20" y="18" width="1.1" height="2" rx=".55" /><rect x="15.45" y="16.4" width="1.1" height="3.6" rx=".55" /><rect x="27.95" y="18" width="1.1" height="2" rx=".55" /><path d="M16.3 7.5h10.4a1.2 1.2 0 0 1 1 1.8l-5.2 9.4a1.2 1.2 0 0 1-2.1 0l-5.2-9.4a1.2 1.2 0 0 1 1.1-1.8z" /></g></g></svg><span class="ct-lockup__word" aria-hidden="true">CrowdTrust</span></a>
+      <nav class="ct-site__nav" aria-label="Main">
+        <a href="how-it-works.html">How it works</a>
+        <a href="#">Sign in</a>
+      </nav>
+    </header>
+    <main class="ct-doc">
+      <nav class="ct-toc" aria-label="On this page">
+        <p class="ct-toc__title">On this page</p>
+        <ol>
+          <li class="is-current"><a href="#install" aria-current="location">Install it</a></li>
+          <li><a href="#use">Use it</a></li>
+          <li><a href="#update">Update it</a></li>
+          <li><a href="#remove">Remove it</a></li>
+        </ol>
+      </nav>
+      <article class="ct-article">
+        <h1>Get the Chrome extension</h1>
+        <p class="ct-article__lead">The extension shows a post’s Trust Index beside the post, in Chrome’s side panel. This is a test release, so it is installed by hand, on a computer with Chrome 116 or newer.</p>
+        <h2 id="install">Install it</h2>
+        <ol class="ct-ordered">
+          <li><a class="ct-link" href="crowdtrust-extension.zip" download>Download the extension</a>, a zip file.</li>
+          <li>Unzip it into a folder that stays where it is. Chrome reads the extension from there.</li>
+          <li>In Chrome, go to chrome://extensions and turn on Developer mode.</li>
+          <li>Choose Load unpacked, and pick the folder.</li>
+        </ol>
+        <p>Chrome may remind you that an extension was installed this way. That is expected.</p>
+        <h2 id="use">Use it</h2>
+        <p>Open a post on X and click the CrowdTrust icon, or right-click the post and choose Check with CrowdTrust. If the icon isn’t beside the address bar, it is under Extensions, the puzzle piece.</p>
+        <p>A post is read only when you ask for it to be checked. What is kept is in <a class="ct-link" href="privacy.html">Privacy</a>.</p>
+        <h2 id="update">Update it</h2>
+        <p>Chrome doesn’t update an extension that was installed this way. Download the zip again, put its files in the same folder in place of the old ones, and press Reload on CrowdTrust at chrome://extensions.</p>
+        <h2 id="remove">Remove it</h2>
+        <p>At chrome://extensions, choose Remove on CrowdTrust, then delete the folder. Your account stays: to delete it, open Account, then Delete account.</p>
+      </article>
+    </main>
+    <footer class="ct-footer">
+      <a href="privacy.html">Privacy</a>
+      <a href="extension.html">Get the Chrome extension</a>
+    </footer>
+  </body>
+</html>

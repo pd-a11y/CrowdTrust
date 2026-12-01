@@ -24,7 +24,7 @@ export default defineConfig(({ mode }) => {
     preview: { port: 4173, strictPort: true, headers: mode === 'test' ? hostingHeaders() : undefined },
     build: {
       rollupOptions: {
-        input: Object.fromEntries(['index', 'result', 'how-it-works', 'privacy', 'account', 'needs-votes', 'new-password'].map((n) => [n, resolve(import.meta.dirname, `${n}.html`)])),
+        input: Object.fromEntries(['index', 'result', 'how-it-works', 'privacy', 'extension', 'account', 'needs-votes', 'new-password'].map((n) => [n, resolve(import.meta.dirname, `${n}.html`)])),
       },
     },
     test: {

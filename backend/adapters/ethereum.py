@@ -9,6 +9,7 @@ the contract was deployed in to the latest one, a fixed span of blocks a query (
 """
 
 import json
+import math
 import pathlib
 import time
 from collections.abc import Callable
@@ -37,6 +38,14 @@ def pages(first_block: int, head: int, span: int) -> list[tuple[int, int]]:
         found.append((start, end))
         start = end + 1
     return found
+
+
+def raised(fee: int, bump: int) -> int:
+    """`fee` raised by a quarter `bump` times, rounded up each time: Sepolia's fees are a few wei,
+    where a quarter cut off raises nothing."""
+    for _ in range(bump):
+        fee = math.ceil(fee * FEE_BUMP)
+    return fee
 
 
 def load_artifact(path: pathlib.Path | str = ARTIFACT) -> dict:
@@ -106,14 +115,15 @@ class EthereumChain:
         return self._guard(lambda: self.w3.eth.get_transaction_count(signer.address, "pending"))
 
     def _fees(self, bump: int) -> dict:
+        """The two fees, raised `bump` times; the tip is 1 wei at least, or no bump would raise
+        it."""
         base = self.w3.eth.get_block("latest").get("baseFeePerGas", 0)
         try:
             priority = self.w3.eth.max_priority_fee
         except Exception:  # noqa: BLE001 - a node without eth_maxPriorityFeePerGas
             priority = GWEI
-        factor = FEE_BUMP**bump
-        priority = int(priority * factor)
-        return {"maxPriorityFeePerGas": priority, "maxFeePerGas": int(2 * base * factor) + priority}
+        tip = raised(max(priority, 1), bump)
+        return {"maxPriorityFeePerGas": tip, "maxFeePerGas": raised(2 * base, bump) + tip}
 
     def _sign(self, call, nonce: int, bump: int) -> Signed:
         signer = self._signer()

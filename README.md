@@ -4,6 +4,60 @@ CrowdTrust gives a social media post a 0–100 Trust Index, with the main reason
 
 The system is a test deployment, not a production release.
 
+## Try it
+
+The prototype runs at **<https://crowdtrust-1226.web.app>**, on a computer or a phone, with nothing to install.
+
+### On the website
+
+1. Paste the text of an English post and press **Check**, or press **Try this example**. The first check after a quiet time takes about 10 seconds, the next ones are faster.
+2. The result shows the Trust Index (0 to 100), its band and the main reasons. **How this score was built** shows how the reasons add up; **Score history** shows every change.
+3. Vote **Real** or **Fake**, one vote a post. Voting needs a sign-in: an email address and a password (open the link in the mail, then come back), or Google for the accounts the team has listed as test users. After your vote you see how the others voted.
+4. **Menu** has your account, with your votes and **Delete account**, and How it works, Privacy and **Report a problem**.
+
+### In Chrome, on X
+
+1. On GitHub, open **Actions**, **CD**, the newest green run, and download `crowdtrust-extension-…` under **Artifacts**. Unzip it, then unzip the file inside it into a folder that stays where it is.
+2. Open `chrome://extensions`, turn on **Developer mode**, press **Load unpacked** and choose that folder. Chrome 116 or newer.
+3. Open a post on `x.com` and press the CrowdTrust icon, or right-click the post and choose **Check with CrowdTrust**. The side panel shows the same result as the website.
+
+### Check the record yourself
+
+The score's changes are recorded on Ethereum Sepolia by the contract [`0x925751B684f7fF703119dC94D845B8E4E6374E37`](https://sepolia.etherscan.io/address/0x925751B684f7fF703119dC94D845B8E4E6374E37): a first check within about 15 minutes, a day's votes after midnight in Malaysia. Until then **Score history** says Pending; after it, **View record** opens the transaction on a block explorer, which anyone can read.
+
+To compare a post's whole history with the chain, with no key and no access to the database (`docs/chain/README.md` explains the steps):
+
+```bash
+python -m pip install -r backend/requirements.txt
+python tools/verify_audit.py --api https://crowdtrust-api-157515625142.asia-southeast1.run.app --rpc <a Sepolia node's address> --contract 0x925751B684f7fF703119dC94D845B8E4E6374E37 --from-block 12249651 --day <a finished day, YYYY-MM-DD> <the post's link, or the id in its result's address>
+```
+
+### What is a stand-in today
+
+| Part | Today |
+|---|---|
+| Machine score (`ml/`) | every post gets 50; the content model is not connected yet |
+| Relevance gate and fact-checks (`factcheck/`) | every post goes on, and no fact-check is found |
+| Reading a link to X (`factcheck/`) | not connected: on the website, paste the post's text; the extension sends the text it sees on the page |
+| Votes and the score they move, reputation, accounts, history, the record on Ethereum | work |
+
+So today a post starts at 50 and moves with its votes.
+
+### On your computer, without any account
+
+With Node.js 22:
+
+```bash
+cd web
+npm ci
+npm run mock   # a mock of the API, with sample posts and a pretend sign-in
+npm run dev    # in a second terminal, also in web/: the website, on http://localhost:5173
+```
+
+For the extension against the same mock, `npm ci` and `npm run build:dev` in `extension/`, then **Load unpacked** on `extension/dist`. The real backend on your computer is in `backend/README.md`, and deploying your own in `docs/setup/README.md`.
+
+Something does not work: `docs/troubleshooting.md` says where to look.
+
 ## How a check works
 
 1. **Read the post.** A post checked before returns its stored result. Otherwise X links are read through the official API or oEmbed. If a link cannot be read, or the post comes from another platform, the user pastes the text. Pasted text has no author, so it gets no source score.

@@ -7,7 +7,7 @@ import { Hero } from '../hero';
 import { api, openResult, PENDING, startSite } from '../site';
 import { HOME_ERROR, type HomeMessage } from '../view';
 
-startSite('home');
+const flow = startSite('home');
 
 const take = (key: string) => {
   const value = sessionStorage.getItem(key);
@@ -23,6 +23,7 @@ const example = new Example(document.querySelector('.ct-example')!, error !== nu
 const hero = new Hero({
   form: document.querySelector<HTMLFormElement>('form.ct-hero__card')!,
   api,
+  whenClear: (draw) => flow.whenClear(draw),
   onResult: openResult,
   onLeave: () => example.rest(),
 });
@@ -40,6 +41,12 @@ if (error) {
   hero.box.value = pending;
   hero.submit();
 }
+
+// A full-page sign-in with Google (4.1.7) takes the page while a check runs, or while its answer waits under the dialog:
+// the home that comes back checks the post again.
+addEventListener('pagehide', () => {
+  if (flow.away && hero.checking) sessionStorage.setItem(PENDING, hero.box.value);
+});
 
 // Back from the result page, a page kept in the browser's cache would still be checking: it shows the box, with its text.
 addEventListener('pageshow', (e) => {

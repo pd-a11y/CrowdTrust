@@ -1,9 +1,10 @@
 import { ApiError } from '@shared/api/errors';
+import { drawable } from '@shared/model/known';
 import { Panel } from '@shared/panel/controller';
 import { api, feedback, handedOver, links, pageView, PENDING, startSite } from '../site';
 import { ResultDialogs } from '../dialogs';
 import { watchMore } from '../more';
-import { notChecked, renderWebView } from '../view';
+import { notChecked, notRead, renderWebView } from '../view';
 
 // The page's main is the panel's view, in place of the main the page loads with: the header, the main and the footer
 // stay children of body, so the page fills its window (Pass 7.8). Dialogs open over the page, in body.
@@ -14,6 +15,8 @@ const mount = (content: HTMLElement) => {
   fitMore();
 };
 let flow: ReturnType<typeof startSite> | null = null;
+/** What gives no result leaves the page, which would take an open dialog away, with what is typed in it. */
+const whenClear = (draw: () => void) => (flow ? flow.whenClear(draw) : draw());
 
 // How this score was built and Score history open as dialogs over the result, not as pages of their own (22e, 22f).
 // While one is open, the vote flow keeps the result it reads again with the token, and draws it when the dialog closes.
@@ -26,6 +29,7 @@ const panel = new Panel(root, {
   render: (view, on, pageLinks) => renderWebView(view, { ...on, details: () => void dialogs.details(), history: () => void dialogs.history() }, pageLinks),
   mount,
   initial: { kind: 'start', text: '', alert: null },
+  whenClear,
   onVote: (result, vote) => void flow?.start(result, vote),
   onReport: () => flow?.report(),
   onResult: (result) => {
@@ -42,6 +46,9 @@ flow = startSite(
     root,
     get currentResult() {
       return panel.currentResult;
+    },
+    get checking() {
+      return panel.checking;
     },
     update: (result, notice, isNew) => panel.update(result, notice, isNew),
     hostDialogOpen: () => dialogs.isOpen,
@@ -61,13 +68,14 @@ if (handed) {
   void panel.showResult(handed);
 } else if (id) {
   api.getPost(id).then(
-    (r) => panel.showResult(r),
+    // One this version can't draw (20e) goes to the home.
+    (r) => (drawable(r) ? panel.showResult(r) : whenClear(() => void panel.showResult(r))),
     (e: unknown) => {
-      // 22b: never checked, or its record deleted at the author's request (UC-12).
-      if (e instanceof ApiError && e.code === 'not_found') {
+      // 22b: never checked, or its record deleted at the author's request (UC-12); no post has an id of another form.
+      if (e instanceof ApiError && (e.code === 'not_found' || e.code === 'invalid_request')) {
         mount(notChecked(() => checkOnHome(id)));
         document.title = 'CrowdTrust: Not checked yet';
-      } else panel.newCheck();
+      } else mount(notRead(e, () => location.reload()));
     },
   );
 }

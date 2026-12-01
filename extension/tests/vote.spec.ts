@@ -46,6 +46,7 @@ test('an account that has not agreed to the privacy notice sees it before its vo
   panel.on('request', (r) => {
     if (r.method() === 'POST' && /\/(vote|me\/consent)$/.test(r.url())) sent.push(new URL(r.url()).pathname.split('/').at(-1)!);
   });
+  await expect(panel.locator('#verdict-title')).toBeVisible();
   await panel.getByRole('button', { name: 'Menu' }).click();
   await panel.getByRole('dialog', { name: 'Menu' }).getByRole('link', { name: 'Sign in' }).click();
   await panel.getByRole('button', { name: 'Use email' }).click();

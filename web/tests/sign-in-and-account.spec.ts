@@ -279,6 +279,19 @@ test('26 is there while Your votes are still read, with Sign out and Delete acco
   await expect(page.locator('.ct-webaccount__votes .ct-needs__row')).not.toHaveCount(0);
 });
 
+test('votes that can’t be read: 26 says so, and not that there are none', async ({ page }) => {
+  await signIn(page);
+  await page.route('**/me/votes', (route) =>
+    route.request().method() === 'GET'
+      ? route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': '*' }, json: { code: 'service_unavailable', message: 'Test.', reason: null, retry_after: 30 } })
+      : route.fallback(),
+  );
+  await page.goto('/account.html');
+  await loaded(page);
+  await expect(page.locator('.ct-webaccount__votes')).toHaveText('Your votesCrowdTrust is busy right now. Try again in a moment.');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+});
+
 test('Your votes rows open the post', async ({ page }) => {
   await signIn(page);
   await page.goto('/account.html');

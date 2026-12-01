@@ -1,8 +1,8 @@
 import * as f from '../../mock/fixtures.ts';
 import type { Api } from '../api/client';
 import { ApiError } from '../api/errors';
-import type { User, Vote } from '../api/types';
-import { Panel } from '../panel/controller';
+import type { Result, User, Vote } from '../api/types';
+import { Panel, type LastSeen } from '../panel/controller';
 import { renderSheet, type SheetHandlers, type SheetLinks } from '../ui/sheets';
 import { fakeAuth, type FakeOptions } from './fake';
 import { VoteFlow, type HeldVote } from './flow';
@@ -16,6 +16,10 @@ interface Extra {
   consentError?: ApiError;
   /** The host tells the flow when a result is shown, as the website's result page and the panel do (`onResult`). */
   shown?: boolean;
+  /** What POST /checks answers; without it, Sample B's result at once. */
+  checks?: () => Promise<Result>;
+  /** The scores seen here before (13), as the panel keeps them. */
+  lastSeen?: LastSeen;
   /** GET /posts/{id} answers only once this has settled. */
   postAnswers?: Promise<void>;
   /** POST /posts/{id}/vote answers only once this has settled. */
@@ -47,7 +51,7 @@ function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLink
   const auth = fakeAuth(options);
   if (extra.redirected !== undefined) Object.assign(auth, { redirected: extra.redirected ?? undefined });
   const api = {
-    check: async () => ({ result: f.b13(), fromCache: false }),
+    check: async () => ({ result: await (extra.checks?.() ?? f.b13()), fromCache: false }),
     getHistory: async () => f.history.b13,
     getPost: async () => {
       calls.push(`getPost ${await auth.token()}`);
@@ -78,10 +82,13 @@ function setup(options: FakeOptions = {}, voteError?: ApiError, links: SheetLink
   const panel = new Panel(root, {
     api,
     links: { howItWorks: '/h', weighting: '/h#e', privacy: '/h#d' },
+    whenClear: (draw) => ref.flow!.whenClear(draw),
+    onDrawn: () => ref.flow?.pageDrawn(),
     onVote: (r, v) => void ref.flow!.start(r, v),
     onMenu: () => ref.flow!.menu(),
     onResult: (r) => void (r && extra.shown && ref.flow!.resultShown()),
     account: { myVotes: () => void ref.flow!.account.myVotes(), signOut: () => void ref.flow!.account.signOut(), delete: () => ref.flow!.account.delete() },
+    lastSeen: extra.lastSeen,
   });
   const hostDialog = extra.hostDialog;
   if (hostDialog) Object.assign(panel, { hostDialogOpen: () => hostDialog.open });
@@ -548,6 +555,20 @@ describe('the sign-in state, known a moment after the start', () => {
     expect(sheetTitle(root)).toBeNull();
     expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
     expect(calls).toEqual(['getPost mock-token-sample-google']);
+  });
+
+  test('the focus goes back to the button that opened the sheet, as it stands in the result redrawn', async () => {
+    const { root, panel } = setup({ user: READER, late: LATE }, undefined, undefined, { shown: true });
+    await openResult(root, panel);
+    // The second of two buttons of one kind.
+    const real = () => Array.from(root.querySelectorAll<HTMLElement>('.ct-vote button')).find((b) => b.textContent === 'Real')!;
+    const before = real();
+    before.focus();
+    await click(root, 'Real');
+    await vi.advanceTimersByTimeAsync(LATE);
+    await click(root, 'Close');
+    expect(before.isConnected).toBe(false);
+    expect(document.activeElement).toBe(real());
   });
 
   test('an answer that lands while Menu is open waits for it to close', async () => {
@@ -1878,4 +1899,405 @@ describe('a full-page sign-in with Google (4.1.7): the page comes back', () => {
     await turns();
     expect([root.innerHTML, calls]).toEqual([before, []]);
   });
+});
+
+// A check takes seconds, and the panel's header stays: a sheet opened meanwhile is not taken away by the check's answer.
+describe('a sheet opened while a check runs', () => {
+  const READER = { uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, provider: 'google' as const };
+  const VERDICT = 'Trust Index 51 out of 100: Uncertain';
+  const VERDICT_A = 'Trust Index 10 out of 100: Fake';
+  const menuButton = (root: Element) => root.querySelector<HTMLElement>('[aria-label="Menu"]')!;
+
+  /** Sample B is being checked; `answer` and `refuse` end it. */
+  function checking(options: FakeOptions = {}, extra: Extra = {}) {
+    const checks: { answer(result?: Result): void; refuse(error: unknown): void }[] = [];
+    const s = setup(options, undefined, undefined, {
+      checks: () => new Promise((resolve, reject) => checks.push({ answer: (result = f.b13()) => resolve(result), refuse: reject })),
+      shown: true,
+      ...extra,
+    });
+    const run = (url: string) => void s.panel.run({ request: { url }, draft: { handle: null, date: null, text: url, pasted: false } });
+    run(f.urls.b);
+    expect(s.panel.current.kind).toBe('checking');
+    return { ...s, checks, run };
+  }
+
+  /** The Menu's button with the focus, as a click leaves it, and the Menu open. */
+  async function openMenu(root: Element) {
+    menuButton(root).focus();
+    await click(root, 'Menu');
+    expect(sheetTitle(root)).toBe('Menu');
+    expect(menuButton(root).getAttribute('aria-expanded')).toBe('true');
+  }
+
+  test('stays with what was typed in it when the result comes, and the result is there when it closes', async () => {
+    const { root, panel, checks } = checking();
+    await openMenu(root);
+    await click(root, 'Sign in');
+    await click(root, 'Use email');
+    const sheet = root.querySelector('dialog')!;
+    const password = sheet.querySelector<HTMLInputElement>('#password')!;
+    sheet.querySelector<HTMLInputElement>('#email')!.value = 'sample.reader@example.com';
+    password.value = 'samplepass';
+    password.focus();
+    checks[0]!.answer();
+    await settle();
+    expect(root.querySelector('dialog')).toBe(sheet);
+    expect(sheet.open).toBe(true);
+    expect(document.activeElement).toBe(password);
+    expect([sheet.querySelector<HTMLInputElement>('#email')!.value, password.value]).toEqual(['sample.reader@example.com', 'samplepass']);
+    expect(panel.currentResult).toBeNull();
+    sheet.dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(sheetTitle(root)).toBeNull();
+    expect(root.querySelector('#verdict-title')?.textContent).toBe(VERDICT);
+    // The Menu's button of the result stands where the one that opened the sheet was.
+    expect(document.activeElement).toBe(menuButton(root));
+    expect(menuButton(root).getAttribute('aria-expanded')).toBe('false');
+    // Drawn once: the next sheet that closes draws nothing.
+    const drawn = root.firstElementChild;
+    await openMenu(root);
+    await click(root, 'Close');
+    expect(root.firstElementChild).toBe(drawn);
+    expect(menuButton(root).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  test.each<[string, unknown, string]>([
+    ['busy (20)', new ApiError(503, 'service_unavailable'), 'CrowdTrust is busy right now. Your text is kept. Try again in a moment.'],
+    ['a link that can’t be read (04)', new ApiError(422, 'post_unreadable', 'deleted'), 'It may have been deleted.'],
+  ])('so it does when the check ends in an error: %s', async (_, error, drawn) => {
+    const { root, checks } = checking();
+    await openMenu(root);
+    checks[0]!.refuse(error);
+    await settle();
+    expect(sheetTitle(root)).toBe('Menu');
+    expect(root.textContent).not.toContain(drawn);
+    await click(root, 'Close');
+    expect(sheetTitle(root)).toBeNull();
+    expect(root.textContent).toContain(drawn);
+    expect(document.activeElement).toBe(menuButton(root));
+  });
+
+  test('with no sheet open the answer is drawn at once; one closed before it comes waits for nothing', async () => {
+    const { root, checks } = checking();
+    await openMenu(root);
+    await click(root, 'Close');
+    expect(document.activeElement).toBe(menuButton(root));
+    checks[0]!.answer();
+    await settle();
+    expect(root.querySelector('#verdict-title')?.textContent).toBe(VERDICT);
+  });
+
+  test('signed in there after the answer has come: the result is drawn, and read again with the token, once', async () => {
+    const { root, panel, calls, checks } = checking({}, { agreed: '1' });
+    await openMenu(root);
+    await click(root, 'Sign in');
+    checks[0]!.answer();
+    await settle();
+    expect(calls).toEqual([]);
+    await click(root, 'Continue with Google');
+    expect(sheetTitle(root)).toBeNull();
+    expect(root.querySelector('#verdict-title')?.textContent).toBe(VERDICT);
+    expect(calls).toEqual(['getPost mock-token-sample-google']);
+    expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+  });
+
+  describe('a sign-in or a sign-out while the check is out', () => {
+    test('signed in before the answer: it was asked for without the token, so the result is read again with it, once', async () => {
+      const { root, panel, calls, checks } = checking({}, { agreed: '1' });
+      await openMenu(root);
+      await click(root, 'Sign in');
+      await click(root, 'Continue with Google');
+      expect(calls).toEqual([]);
+      checks[0]!.answer();
+      await settle();
+      await settle();
+      expect(calls).toEqual(['getPost mock-token-sample-google']);
+      expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+      await panel.showResult(f.a13());
+      await settle();
+      expect(calls).toHaveLength(1);
+    });
+
+    test('signed in while its answer waits under another sheet: the same', async () => {
+      let agree!: () => void;
+      const { root, panel, calls, checks, api } = checking({}, { agreed: '1' });
+      vi.spyOn(api, 'recordConsent').mockImplementation(() => new Promise((r) => (agree = () => r({ privacy_notice_version: '1' } as never))));
+      await openMenu(root);
+      await click(root, 'Sign in');
+      await click(root, 'Continue with Google');
+      root.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }));
+      await openMenu(root);
+      checks[0]!.answer();
+      await settle();
+      agree();
+      await settle();
+      expect(sheetTitle(root)).toBe('Menu');
+      expect(calls).toEqual([]);
+      await click(root, 'Close');
+      expect(calls).toEqual(['getPost mock-token-sample-google']);
+      expect(panel.currentResult?.crowd).toEqual(f.b13(true).crowd);
+    });
+
+    test('signed out before the answer: the result is read again without the token', async () => {
+      const { root, calls, checks } = checking({ user: READER });
+      await openMenu(root);
+      await click(root, 'Account');
+      await click(root, 'Sign out');
+      expect(calls).toEqual([]);
+      checks[0]!.answer();
+      await settle();
+      await settle();
+      expect(calls).toEqual(['getPost null']);
+    });
+
+    test('signed in with no check out: the next result, asked for with the token, is not read again', async () => {
+      const { root, panel, calls, checks, run } = checking({}, { agreed: '1' });
+      checks[0]!.answer();
+      await settle();
+      panel.newCheck();
+      await openMenu(root);
+      await click(root, 'Sign in');
+      await click(root, 'Continue with Google');
+      run(f.urls.a);
+      checks[1]!.answer(f.a13());
+      await settle();
+      await settle();
+      expect(panel.currentResult?.post.post_id).toBe(f.ids.a);
+      expect(calls).toEqual([]);
+    });
+  });
+
+  test('Account from that Menu opens over the result, which Back gives', async () => {
+    const { root, panel, checks } = checking({ user: READER });
+    await openMenu(root);
+    checks[0]!.answer();
+    await settle();
+    await click(root, 'Account');
+    expect(panel.current.kind).toBe('account');
+    await click(root, 'Back');
+    expect(root.querySelector('#verdict-title')?.textContent).toBe(VERDICT);
+  });
+
+  test('Delete account over the account page stays too, and Cancel gives the result', async () => {
+    const { root, panel, checks } = checking({ user: READER });
+    await openMenu(root);
+    await click(root, 'Account');
+    await click(root, 'Delete account');
+    checks[0]!.answer();
+    await settle();
+    expect(sheetTitle(root)).toBe('Delete your account?');
+    expect(panel.current.kind).toBe('account');
+    await click(root, 'Cancel');
+    expect(root.querySelector('#verdict-title')?.textContent).toBe(VERDICT);
+  });
+
+  test('a sheet that the account page’s own redraw takes away keeps no answer back', async () => {
+    const { root, panel, auth, checks } = checking({ user: READER });
+    let out!: () => void;
+    vi.spyOn(auth, 'signOut').mockImplementation(() => new Promise((r) => (out = r)));
+    await openMenu(root);
+    await click(root, 'Account');
+    await click(root, 'Sign out');
+    await click(root, 'Delete account');
+    checks[0]!.answer();
+    await settle();
+    expect(sheetTitle(root)).toBe('Delete your account?');
+    out();
+    await settle();
+    expect(sheetTitle(root)).toBeNull();
+    expect(panel.current.kind).toBe('result');
+  });
+
+  test('a sign-out that ends after the reader has left the account page leaves the sheet opened since', async () => {
+    const { root, panel, auth, checks } = checking({ user: READER });
+    let out!: () => void;
+    vi.spyOn(auth, 'signOut').mockImplementation(() => new Promise((r) => (out = r)));
+    await openMenu(root);
+    await click(root, 'Account');
+    await click(root, 'Sign out');
+    await click(root, 'Back');
+    await openMenu(root);
+    checks[0]!.answer();
+    await settle();
+    out();
+    await settle();
+    expect(sheetTitle(root)).toBe('Menu');
+    await click(root, 'Close');
+    expect(panel.current.kind).toBe('result');
+  });
+
+  test('an account deleted over an answer that waits: the box, and nothing counts as seen (13)', async () => {
+    const set = vi.fn(async () => {});
+    const { root, panel, checks } = checking({ user: READER }, { lastSeen: { get: async () => null, set } });
+    await openMenu(root);
+    await click(root, 'Account');
+    await click(root, 'Delete account');
+    checks[0]!.answer();
+    await settle();
+    await click(root, 'Delete account');
+    expect(sheetTitle(root)).toBeNull();
+    expect(panel.current.kind).toBe('start');
+    expect(document.activeElement).toBe(root.querySelector('#paste'));
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  test('another check takes it away, as the reader asked for that post: the answer that waited is not drawn, then or later', async () => {
+    const { root, checks, run } = checking();
+    await openMenu(root);
+    checks[0]!.answer();
+    await settle();
+    run(f.urls.a);
+    expect(sheetTitle(root)).toBeNull();
+    await openMenu(root);
+    await click(root, 'Close');
+    expect(root.querySelector('h1')?.textContent).toBe('Checking this post…');
+    checks[1]!.answer(f.a13());
+    await settle();
+    expect(root.querySelector('#verdict-title')?.textContent).toBe(VERDICT_A);
+    await openMenu(root);
+    await click(root, 'Close');
+    expect(root.querySelector('#verdict-title')?.textContent).toBe(VERDICT_A);
+  });
+
+  test('a vote’s answer that comes after the same post’s newer result, under the Menu, is drawn on it', async () => {
+    let voted!: () => void;
+    const { root, checks, run } = checking({ user: READER }, { voteAnswers: new Promise((r) => (voted = r)) });
+    checks[0]!.answer(f.b13(true));
+    await settle();
+    await click(root, 'Real');
+    run(f.urls.b);
+    await openMenu(root);
+    // Read before the vote was counted.
+    checks[1]!.answer(f.b13(true));
+    await settle();
+    voted();
+    await settle();
+    await settle();
+    await click(root, 'Close');
+    expect(root.textContent).toContain('You voted Real.');
+  });
+
+  test('a vote’s answer kept for the post before is not drawn over it', async () => {
+    let voted!: () => void;
+    const { root, panel, checks, run } = checking({ user: READER }, { voteAnswers: new Promise((r) => (voted = r)) });
+    checks[0]!.answer();
+    await settle();
+    await click(root, 'Real');
+    run(f.urls.a);
+    await openMenu(root);
+    voted();
+    await settle();
+    await settle();
+    checks[1]!.answer(f.a13());
+    await settle();
+    expect(sheetTitle(root)).toBe('Menu');
+    await click(root, 'Close');
+    expect(root.querySelector('#verdict-title')?.textContent).toBe(VERDICT_A);
+    expect(panel.currentResult?.post.post_id).toBe(f.ids.a);
+  });
+});
+
+// The reader has closed the sheet of a sign-in, or gone on to another one, when it ends.
+describe('a sign-in that ends after its sheet', () => {
+  /** Signing in with Google from the Menu, in a window that is open until it is closed, ended or fails. */
+  async function signingIn() {
+    const s = setup({}, undefined, undefined, { agreed: '1' });
+    let end!: () => void;
+    let refuse!: (code: 'cancelled' | 'failed') => void;
+    const signIn = s.auth.signInWithGoogle.bind(s.auth);
+    vi.spyOn(s.auth, 'signInWithGoogle').mockImplementation(async () => {
+      await new Promise<void>((resolve, reject) => {
+        end = resolve;
+        refuse = (code) => reject(new AuthError(code));
+      });
+      return signIn();
+    });
+    await openResult(s.root, s.panel);
+    s.root.querySelector<HTMLElement>('[aria-label="Menu"]')!.focus();
+    await click(s.root, 'Menu');
+    await click(s.root, 'Sign in');
+    await click(s.root, 'Continue with Google');
+    const settled = async (how: () => void) => (how(), await settle(), settle());
+    return { ...s, ends: () => settled(end), fails: (code: 'cancelled' | 'failed') => settled(() => refuse(code)) };
+  }
+  const escape = (root: Element) => root.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }));
+
+  test.each<[string, (s: Awaited<ReturnType<typeof signingIn>>) => Promise<unknown>]>([
+    ['signed in', (s) => s.ends()],
+    ['cancelled', (s) => s.fails('cancelled')],
+  ])('%s: the focus stays in the box the reader types in', async (_, ending) => {
+    const s = await signingIn();
+    escape(s.root);
+    s.panel.newCheck();
+    const box = s.root.querySelector('#paste');
+    expect(document.activeElement).toBe(box);
+    await ending(s);
+    expect(sheetTitle(s.root)).toBeNull();
+    expect(document.activeElement).toBe(box);
+  });
+
+  test.each(['cancelled', 'failed'] as const)('%s: a report being written stays, with its words', async (code) => {
+    const s = await signingIn();
+    escape(s.root);
+    s.flow.report();
+    s.root.querySelector<HTMLTextAreaElement>('dialog textarea')!.value = 'The date looks wrong.';
+    await s.fails(code);
+    expect(sheetTitle(s.root)).toBe('Report a problem');
+    expect(s.root.querySelector<HTMLTextAreaElement>('dialog textarea')?.value).toBe('The date looks wrong.');
+  });
+
+  test('cancelled: a newer vote waits on in its own sheet', async () => {
+    const s = await signingIn();
+    escape(s.root);
+    await click(s.root, 'Real');
+    expect(sheetTitle(s.root)).toBe('Sign in to vote');
+    await s.fails('cancelled');
+    expect(sheetTitle(s.root)).toBe('Sign in to vote');
+    expect(s.root.textContent).not.toContain('Sign-in cancelled.');
+    vi.mocked(s.auth.signInWithGoogle).mockRestore();
+    await click(s.root, 'Continue with Google');
+    expect(s.calls).toEqual([`vote ${f.ids.b} real mock-token-sample-google`]);
+  });
+});
+
+test('a vote’s sheet closed over another post gives the focus to none of its buttons', async () => {
+  // Signed in, the notice not agreed to yet: it comes before the vote (14b), late, over the post opened since.
+  let me!: () => void;
+  const { root, panel } = setup({ user: { uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, provider: 'google' } }, undefined, undefined, {
+    me: () => new Promise((r) => (me = () => r({ ...f.user(), privacy_notice_version: null }))),
+  });
+  await openResult(root, panel);
+  const real = () => Array.from(root.querySelectorAll<HTMLElement>('.ct-vote button')).find((b) => b.textContent === 'Real')!;
+  real().focus();
+  await click(root, 'Real');
+  await panel.showResult(f.d13());
+  me();
+  await settle();
+  expect(sheetTitle(root)).toBe('Before you sign up');
+  expect(real().isConnected).toBe(true);
+  await click(root, 'Not now');
+  expect(sheetTitle(root)).toBeNull();
+  expect(document.activeElement).not.toBe(real());
+});
+
+test('a Menu closed over a vote’s answer gives the focus to the Menu button drawn with it', async () => {
+  let answer!: () => void;
+  const { root, panel } = setup(
+    { user: { uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, provider: 'google' } },
+    undefined,
+    undefined,
+    { voteAnswers: new Promise((r) => (answer = r)) },
+  );
+  await openResult(root, panel);
+  await click(root, 'Real');
+  const before = root.querySelector<HTMLElement>('[aria-label="Menu"]')!;
+  before.focus();
+  await click(root, 'Menu');
+  answer();
+  await settle();
+  await settle();
+  await click(root, 'Close');
+  expect(root.textContent).toContain('You voted Real.');
+  expect(before.isConnected).toBe(false);
+  expect(document.activeElement).toBe(root.querySelector('[aria-label="Menu"]'));
 });

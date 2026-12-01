@@ -3,6 +3,7 @@ import type { NeedsVotesList } from '@shared/api/types';
 import { h } from '@shared/ui/h';
 import { rowScore, rowText } from '@shared/ui/parts';
 import { api, auth, resultUrl, startSite } from '../site';
+import { busyLine } from '../view';
 
 // Only a verified reader stays (24), and the page's own request needs the token: Firebase has the state a moment after
 // the start, so the gate waits for it, at most STATE_WAIT_MS.
@@ -22,4 +23,7 @@ function row(post: NeedsVotesList['posts'][number]) {
 }
 
 const list = await api.listNeedsVotes().catch(() => null);
-document.querySelector('.ct-needs')?.append(...(list?.posts ?? []).map(row));
+const needs = document.querySelector('.ct-needs');
+if (list) needs?.append(...list.posts.map(row));
+// A reader on the way home asked for nothing.
+else if (auth.current()?.emailVerified) needs?.replaceWith(busyLine());

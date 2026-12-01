@@ -7,7 +7,7 @@ import { MAX_TEXT, sameSubmission, toRequest } from '../model/input';
 import { drawable } from '../model/known';
 import { draftOf, type Change, type Draft, type Notice } from '../ui/parts';
 import { answerWords } from '../ui/words';
-import { renderView, type Alert, type Links, type View } from './view';
+import { readAlert, renderView, type Alert, type Links, type View } from './view';
 
 export type Renderer = typeof renderView;
 
@@ -24,6 +24,10 @@ export interface PanelHost {
   feedback?: Feedback;
   openExternal?(url: string): void;
   onResult?(result: Result | null): void;
+  /** Runs `draw` at once, or when the sheet open over the panel has closed: how the answer of a check is drawn. */
+  whenClear?(draw: () => void): void;
+  /** A view has been drawn: a sheet that was open over the one before has gone with it. */
+  onDrawn?(): void;
   onVote?(result: Result, vote: Vote): void;
   onMenu?(): void;
   /** Report a problem on the website's result page (22); in the panel it is in the Menu. */
@@ -105,6 +109,11 @@ export class Panel {
     return this.result;
   }
 
+  /** Whether a check is out, or its answer waits until no sheet is open. */
+  get checking(): boolean {
+    return this.running !== null;
+  }
+
   /** From the paste box. The box is checked before anything is sent (01b, 01c), and focus stays in it. */
   checkText(text: string): void {
     const request = toRequest(text);
@@ -157,12 +166,31 @@ export class Panel {
       });
       if (this.abort !== abort) return;
       this.progress?.finish();
-      if (!drawable(result)) return this.showError(new ApiError(200, 'unknown'), input);
-      await this.present(result, () => this.abort === abort);
+      if (!drawable(result)) throw new ApiError(200, 'unknown');
+      await this.answer(abort, await this.prepare(result));
     } catch (e) {
-      if (this.abort !== abort) return;
-      this.showError(e, input);
+      await this.answer(abort, () => this.showError(e, input));
     }
+  }
+
+  /**
+   * Draws what a check gave, as long as it is the check the reader waits for (4.1.3, B.5). With a sheet open over the
+   * panel it waits until that has closed: a check takes seconds, and the view drawn anew would take the sheet away, with
+   * what was typed in it. Settles when it has been drawn or dropped, and throws what the drawing throws.
+   */
+  private answer(abort: AbortController, draw: () => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const run = () => {
+        try {
+          if (this.abort === abort) draw();
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      };
+      if (this.host.whenClear && this.abort === abort) this.host.whenClear(run);
+      else run();
+    });
   }
 
   /** A result, from a check, a row of Your votes or a stored result; one this version can't draw gives 20e. */
@@ -173,16 +201,23 @@ export class Panel {
   /** `wanted`: what the result needs is read first, and in that time the reader can go on to another post. */
   private async present(result: Result, wanted: () => boolean, notice: Notice | null = null, isNewAccount = false): Promise<void> {
     if (!drawable(result)) return this.unknownAnswer(result);
+    const draw = await this.prepare(result, notice, isNewAccount);
+    if (wanted()) draw();
+  }
+
+  /** Reads what a result needs besides itself, and gives what draws it. */
+  private async prepare(result: Result, notice: Notice | null = null, isNewAccount = false): Promise<() => void> {
     const [{ change, history }, helpful] = await Promise.all([this.change(result), this.helpfulAnswer(result)]);
-    if (!wanted()) return;
-    // Seen from here on: a result that was dropped has not been (13).
-    if (result.score) void this.host.lastSeen?.set(result.post.post_id, result.score.trust_index).catch(() => undefined);
-    this.stack = [];
-    this.result = result;
-    this.history = history;
-    this.show({ kind: 'result', result, change, notice, isNewAccount, helpful });
-    this.host.onResult?.(result);
-    window.CT?.glide(this.root.querySelector('.ct-strip'));
+    return () => {
+      // Seen from here on: a result that was dropped has not been (13).
+      if (result.score) void this.host.lastSeen?.set(result.post.post_id, result.score.trust_index).catch(() => undefined);
+      this.stack = [];
+      this.result = result;
+      this.history = history;
+      this.show({ kind: 'result', result, change, notice, isNewAccount, helpful });
+      this.host.onResult?.(result);
+      window.CT?.glide(this.root.querySelector('.ct-strip'));
+    };
   }
 
   /**
@@ -255,10 +290,18 @@ export class Panel {
     void this.host.feedback?.rate(this.result.post.post_id, helpful).catch(() => undefined);
   }
 
-  private async loadHistory(): Promise<History> {
-    if (!this.result) throw new Error('no result');
-    this.history ??= await this.host.api.getHistory(this.result.post.post_id);
-    return this.history;
+  /** The history of `result`, read once while its post is the one open. */
+  private async loadHistory(result: Result): Promise<History> {
+    if (this.history) return this.history;
+    const history = await this.host.api.getHistory(result.post.post_id);
+    // One read since, with a newer result of the post (13), is the newer list.
+    if (this.isOpen(result)) return (this.history ??= history);
+    return history;
+  }
+
+  /** Whether the post of `result` is still the one open, though the result may have been drawn anew. */
+  private isOpen(result: Result): boolean {
+    return this.result?.post.post_id === result.post.post_id;
   }
 
   /**
@@ -308,8 +351,9 @@ export class Panel {
     this.push({ kind: 'votes', votes }, '.ct-account__links a');
   }
 
-  /** Leaves the account pages, for example after signing out. */
+  /** Leaves the account pages, for example after signing out; a reader who has left them by then stays where they are. */
   leaveAccount(): void {
+    if (this.view.kind !== 'account' && this.view.kind !== 'votes') return;
     while (this.view.kind === 'account' || this.view.kind === 'votes') {
       const prev = this.stack.pop();
       if (!prev) return this.newCheck();
@@ -361,6 +405,7 @@ export class Panel {
     if (this.view.kind === 'checking') {
       this.progress = window.CT?.progress(this.root.querySelector('.ct-progress'), { typical: this.view.typical, elapsed: this.view.elapsed }) ?? null;
     }
+    this.host.onDrawn?.();
   }
 
   /**
@@ -381,16 +426,23 @@ export class Panel {
       result = await this.host.api.getPost(postId, { signal });
     } catch (e) {
       if (!wanted()) return;
-      const code = e instanceof ApiError ? e.code : null;
-      return this.show({ kind: 'start', text: '', alert: code === 'network' || code === 'rate_limited' ? code : 'busy' });
+      return this.show({ kind: 'start', text: '', alert: readAlert(e) });
     }
     if (wanted()) await this.present(result, wanted);
   }
 
+  /**
+   * How this score was built and Score history, once the history has come. The page is dropped when the reader has gone
+   * on by then: to a check, another post, a page, or a sheet, which stays.
+   */
   private async open(kind: 'details' | 'history', from: string): Promise<void> {
+    const { result: asked, abort } = this;
+    if (!asked || this.view.kind !== 'result') return;
+    const history = await this.loadHistory(asked).catch(() => null);
+    const view: View = this.view;
     const result = this.result;
-    if (!result || this.view.kind !== 'result') return;
-    const history = await this.loadHistory().catch(() => null);
+    const gone = this.abort !== abort || !this.isOpen(asked) || view.kind !== 'result' || this.root.querySelector('dialog[open]') !== null;
+    if (!result || gone) return;
     if (kind === 'history') {
       if (history) this.push({ kind, result, history }, from);
     } else this.push({ kind, result, history }, from);

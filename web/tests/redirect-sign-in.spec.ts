@@ -3,7 +3,7 @@
 // web/src/site.ts); which device or browser leaves is src/auth/google.test.ts's. The service's answers are the test's, not
 // the mock's, which other tests vote at.
 import { expect, test, type Page } from '@playwright/test';
-import { b13, b13Voted, ids, user } from '../../shared/mock/fixtures';
+import { b13, b13Voted, ids, pasted13, texts, user } from '../../shared/mock/fixtures';
 import { ready } from './helpers';
 
 const CORS = { 'Access-Control-Allow-Origin': '*' };
@@ -154,6 +154,51 @@ test('from the header of the home: signed in, with no dialog; a failure there is
   await expect(signedInHeader(page)).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
+
+for (const [when, waits] of [
+  ['while its check is out', false],
+  ['while its answer waits under the dialog', true],
+] as const) {
+  test(`from the header of the home, ${when}: the home that comes back checks the post again, and its result page opens, signed in`, async ({ page }) => {
+    const sent: string[] = [];
+    let answer!: () => void;
+    const answered = new Promise<void>((r) => (answer = r));
+    await page.route('**/checks', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      sent.push(route.request().postDataJSON().text);
+      if (sent.length === 1) await answered;
+      await route.fulfill({ headers: CORS, json: { check_id: 'chk_test', post_id: ids.pasted, status: 'done', result: pasted13() } }).catch(() => undefined);
+    });
+    await page.goto('/');
+    await ready(page);
+    await page.evaluate(() => {
+      sessionStorage.setItem('ct:fake-google', 'redirect');
+      localStorage.setItem('ct:privacy-agreed', '1');
+    });
+    await page.reload();
+    await ready(page);
+    await page.locator('#paste').fill(texts.buses);
+    await page.getByRole('button', { name: 'Check' }).click();
+    await page.getByRole('link', { name: 'Sign in' }).click();
+    await expect(page.getByRole('dialog', { name: 'Sign in' })).toBeVisible();
+    if (waits) {
+      answer();
+      await page.waitForTimeout(500);
+    }
+    await expect(page).toHaveURL(/\/$/);
+    await page.getByRole('button', { name: 'Continue with Google' }).click();
+    await expect(page).toHaveURL(/\/result\.html\?post=text%3A/);
+    answer();
+    await expect(page.locator('#verdict-title')).toHaveText('Trust Index 54 out of 100: Uncertain');
+    await expect(signedInHeader(page)).toBeVisible();
+    expect(sent).toEqual([texts.buses, texts.buses]);
+    // Taken once: the next visit of the home checks nothing.
+    await page.goto('/');
+    await ready(page);
+    await expect(page.locator('#paste')).toHaveValue('');
+    expect(sent).toHaveLength(2);
+  });
+}
 
 test('a vote held for another post is dropped, not sent', async ({ page }) => {
   const seen = await open(page, {});

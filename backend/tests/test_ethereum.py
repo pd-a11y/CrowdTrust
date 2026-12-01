@@ -3,6 +3,9 @@ the two functions emit what they were given, only the recorder may call them, a 
 mined and read back, fees rise on a bump, and the service's jobs and the outsider's check run end
 to end on the real client (4.3, the audit's acceptance test on a test chain)."""
 
+from itertools import pairwise
+from types import SimpleNamespace
+
 import pytest
 
 from backend.adapters.chain import ChainError, Record
@@ -120,6 +123,19 @@ def test_a_bump_raises_the_fees_and_a_used_nonce_is_reported(chain):
     chain.broadcast(first.raw)
     with pytest.raises(ChainError):
         chain.broadcast(bumped.raw)  # the nonce is spent
+
+
+@pytest.mark.parametrize("base, tip", [(7, 2), (7, 1), (7, 0), (10**9, 10**6), (30 * 10**9, 10**9)])
+def test_each_bump_raises_both_fees_by_a_tenth_at_least(chain, monkeypatch, base, tip):
+    """What a node asks of a replacement, down to the few wei that Sepolia's fees are."""
+    eth = SimpleNamespace(get_block=lambda _: {"baseFeePerGas": base}, max_priority_fee=tip)
+    monkeypatch.setattr(chain, "w3", SimpleNamespace(eth=eth))
+    fees = [chain._fees(bump) for bump in range(6)]
+    least = max(tip, 1)
+    assert fees[0] == {"maxPriorityFeePerGas": least, "maxFeePerGas": 2 * base + least}
+    for waiting, replacement in pairwise(fees):
+        for name, fee in waiting.items():
+            assert replacement[name] > fee and 10 * replacement[name] >= 11 * fee
 
 
 def test_the_jobs_and_the_outsiders_check_run_on_the_real_client(chain):

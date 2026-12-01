@@ -102,10 +102,10 @@ CONDITIONS = {
     "degraded_checks": [
         (USER + "crowdtrust_degraded_checks", 3600, GT, 0.2, 0, USER + "crowdtrust_checks")
     ],
-    "chain_backlog": [(USER + "crowdtrust_chain_backlog_old", 300, GT, 0, 0, None)],
-    "chain_balance": [(USER + "crowdtrust_chain_balance_low", 300, GT, 0, 0, None)],
+    "chain_backlog": [(USER + "crowdtrust_chain_backlog_old", 1200, GT, 0, 0, None)],
+    "chain_balance": [(USER + "crowdtrust_chain_balance_low", 1200, GT, 0, 0, None)],
     "scheduler_failures": [(USER + "crowdtrust_scheduler_failed_attempts", 3600, GT, 3, 0, None)],
-    "recheck_backlog": [(USER + "crowdtrust_recheck_backlog", 300, GT, 0, 0, None)],
+    "recheck_backlog": [(USER + "crowdtrust_recheck_backlog", 9000, GT, 0, 0, None)],
     "firestore_usage": [
         (FIRESTORE + "read_ops_count", 86_400, GT, 40_000, 0, None),
         (FIRESTORE + "write_ops_count", 86_400, GT, 16_000, 0, None),
@@ -204,6 +204,24 @@ def test_each_policys_window_threshold_and_comparison_are_the_tables(key):
     policy = every_policy()[key]
     assert [summary(condition) for condition in policy["conditions"]] == CONDITIONS[key]
     assert policy["combiner"] == "OR"
+
+
+@pytest.mark.parametrize(
+    "key, schedule, form, unit",
+    [
+        ("chain_backlog", "SCHEDULE_CHAIN_BATCH", r"\*/(\d+) \* \* \* \*", 60),
+        ("chain_balance", "SCHEDULE_CHAIN_BATCH", r"\*/(\d+) \* \* \* \*", 60),
+        ("recheck_backlog", "SCHEDULE_RECHECK", r"0 \*/(\d+) \* \* \*", 3600),
+    ],
+)
+def test_an_alert_on_a_jobs_line_lasts_from_one_run_to_the_next(key, schedule, form, unit):
+    """With a window shorter than the time between two runs the incident closes after each run
+    and opens again, with a mail, at the next; with one of two runs or more it stays open for a
+    run that found nothing."""
+    every = int(re.fullmatch(form, PROD[schedule]).group(1)) * unit
+    (condition,) = every_policy()[key]["conditions"]
+    (aggregated,) = condition["conditionThreshold"]["aggregations"]
+    assert every < int(aggregated["alignmentPeriod"].removesuffix("s")) < 2 * every
 
 
 def aggregation(condition: dict) -> tuple:

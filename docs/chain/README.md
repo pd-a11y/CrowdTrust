@@ -18,6 +18,8 @@ Gas, measured on an in-process chain (eth-tester, py-evm) with the committed byt
 
 `backend/tests/test_contract_batch.py` measures `recordBatch` again on every run, from the `gasUsed` of each receipt, and prints it (`pytest backend/tests/test_contract_batch.py -s`): with records whose pseudonym and hash are 32 bytes of hash-like data and whose other fields vary, 27,345 for one record and 577,641 for a hundred, 5,776 a record, or 5,559 for each record after the first. A calldata byte costs 16 gas when it is not zero and 4 when it is, so records with fewer zero bytes cost more than the ones above. The test asserts that the hundred are mined in one transaction, each record emitted as given; there they use under a fiftieth of the block's limit (30,029,122 on eth-tester).
 
+Sepolia's prices are others since the Glamsterdam upgrade, active there since 6 October 2026: a higher floor for calldata (EIP-7976) and a price by the byte for deployed code (EIP-8037). The deployment used 1,892,644 gas (its receipt). `eth_estimateGas` on the deployed contract, asked on 1 December 2026 with records like the test's and nothing sent, gave 36,098 for one record and 1,672,076 for a hundred, 16,525 for each record after the first, and 21,566 for `recordDay`. A batch of a hundred is under a hundredth of the block's limit there (199,804,689).
+
 ## How the service sends
 
 - One transaction at a time. The two chain jobs share one lease, and the transaction in flight is kept in their registration (`checks/running__job:chain`), saved with its hash before it is broadcast, so a run that stops anywhere leaves the hash for the next run to ask about. Only once it is settled does a run sign another.
@@ -47,7 +49,7 @@ One row per contract, oldest first. The recorder is immutable (table 4.14, R16),
 
 | Environment | Contract | Recorder | Deployed | Deployment block | First day whose root it holds | Why it replaced the one before |
 |---|---|---|---|---|---|---|
-| Sepolia (production) | not deployed yet | | | | the first day | (the first contract) |
+| Sepolia (production) | [`0x925751B684f7fF703119dC94D845B8E4E6374E37`](https://sepolia.etherscan.io/address/0x925751B684f7fF703119dC94D845B8E4E6374E37) | `0x84699c486E2a74b29E4e316874De2ccE4B283968` | 2026-12-01 | [12249651](https://sepolia.etherscan.io/tx/0x97fc71bc58ae00719e63581cf84b144b2fdfd2354f283965800a6ce94db6548e) | 2026-12-01, the first day | (the first contract) |
 
 ## Checking the record
 

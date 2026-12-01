@@ -74,6 +74,11 @@ DAY = 86_400
 # "Above 0" with no window in the table: counted over five minutes, the window of the platform's
 # refusals.
 ANY_WINDOW = FIVE_MINUTES
+# What a scheduled job finds it says once a run. Its window is longer than the time between two
+# runs, so that the incident stays open until a run finds the matter over; with a shorter one it
+# closes after each run and opens, with a mail, at the next.
+CHAIN_RUNS = 20 * MINUTE  # the batch runs every 15 minutes (SCHEDULE_CHAIN_BATCH)
+RECHECK_RUNS = 150 * MINUTE  # the recheck runs every 2 hours (SCHEDULE_RECHECK)
 
 # The uptime check (table 4.10, availability): GET /health every 5 minutes, 10 seconds to answer.
 UPTIME_PATH = "/health"
@@ -478,7 +483,7 @@ def table_rows(values: dict[str, str]) -> list[Row]:
             Policy(
                 "chain_backlog",
                 "chain entry pending over 2 hours",
-                (count_above(backlog_old, ANY_WINDOW, 0),),
+                (count_above(backlog_old, CHAIN_RUNS, 0),),
                 runbook(
                     "A chain run ended with an entry pending for more than 2 hours (NFR-PF-6): "
                     "the batches are failing or the wallet is empty.",
@@ -493,7 +498,7 @@ def table_rows(values: dict[str, str]) -> list[Row]:
             Policy(
                 "chain_balance",
                 "wallet balance low",
-                (count_above(balance_low, ANY_WINDOW, 0),),
+                (count_above(balance_low, CHAIN_RUNS, 0),),
                 runbook(
                     "The signing wallet is below its threshold or lasts fewer than 14 days "
                     "(R7); top it up with Sepolia ETH.",
@@ -531,7 +536,7 @@ def table_rows(values: dict[str, str]) -> list[Row]:
             Policy(
                 "recheck_backlog",
                 "recheck backlog above K",
-                (count_above(recheck_backlog, ANY_WINDOW, 0),),
+                (count_above(recheck_backlog, RECHECK_RUNS, 0),),
                 runbook(
                     f"A recheck run ended with more than K = {batch} posts still due (FR-FC-5): "
                     "more new posts than the recheck can search again.",

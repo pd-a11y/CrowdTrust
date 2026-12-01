@@ -11,7 +11,11 @@ const READER = { uid: 'sample-google', email: 'sample.reader@example.com', email
 const NEVER = 60_000;
 const RESULT = `/result.html?post=${encodeURIComponent('x:1845000000000000000')}`;
 
-/** The next page loads with this reader stored, or none, and the state arrives `late` ms after the start. */
+/**
+ * The next page loads with this reader stored, or none, and the state arrives `late` ms after the start. The home, whose
+ * storage it is, is left again: it reads its example, the same post, a moment after it has loaded, and a test that counts
+ * the reads of its own page must not count that one.
+ */
 async function stored(page: Page, user: object | null, late: number, broken = false) {
   await page.goto('/');
   await page.evaluate(
@@ -24,6 +28,7 @@ async function stored(page: Page, user: object | null, late: number, broken = fa
     },
     [user && JSON.stringify(user), String(late), broken] as const,
   );
+  await page.goto('about:blank');
 }
 
 /** A request for GET /posts/{id} (or its CORS preflight) to the API, the mock. */
@@ -91,7 +96,8 @@ for (const [who, user] of [
 }
 
 test('22: the state arriving after the result is shown: the first request goes without the token, then the result is read again with it, once', async ({ page }) => {
-  await stored(page, READER, 2000);
+  // Late enough for the first read to be answered and drawn on a slow machine, and before the page stops waiting (10 s).
+  await stored(page, READER, 5000);
   const reads = postReads(page);
   await page.goto(RESULT);
   await expect(page.locator('#verdict-title')).toBeVisible();

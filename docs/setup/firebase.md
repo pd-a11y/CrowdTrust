@@ -28,6 +28,7 @@ Firebase console → Authentication → Sign-in method:
 
 - Enable **Email/Password**. Leave "Email link" off.
 - Enable **Google**. Set the project's public name to CrowdTrust and a support email.
+- Google on the hosted website: Google Cloud console → APIs & Services → Credentials → the OAuth client "Web client (auto created by Google Service)", not the extension's of step 4 → Authorized redirect URIs: add `https://<project id>.web.app/__/auth/handler`, and leave those that are there. In production the sign-in domain, `VITE_FIREBASE_AUTH_DOMAIN` in `config/prod.env`, is the website's own Hosting domain, not the `firebaseapp.com` one the console shows (4.1.7, C.2): the sign-in's frame is on that domain, and a browser that blocks third-party storage gives the frame none when the website is another site. Without the address Google refuses the sign-in with `redirect_uri_mismatch`.
 
 Authentication → Templates:
 

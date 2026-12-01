@@ -298,6 +298,16 @@ POINTERS = [
         ON_CALL,
     ),
     ("docs/decommissioning.md", "a restore left behind (`docs/runbook.md`, section {};", RESTORE),
+    (
+        "docs/troubleshooting.md",
+        "An alert email has its own page: `docs/runbook.md`, section {}",
+        ON_CALL,
+    ),
+    (
+        "docs/troubleshooting.md",
+        "Going back to the revision before is `docs/runbook.md`, section {}",
+        ROLLBACK,
+    ),
     ("docs/readiness.md", "each alert of `docs/runbook.md`, section {}, raised once", ON_CALL),
     ("docs/readiness.md", "`docs/runbook.md`, section {} (the answering hours", ON_CALL),
     ("docs/readiness.md", "the two open points of section {}, a personal-data breach", BREACH),

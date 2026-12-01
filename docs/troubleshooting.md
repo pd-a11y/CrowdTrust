@@ -1,24 +1,24 @@
 # Finding what is wrong
 
-One page for the whole team. First find **where** it goes wrong, then look at that place only. An alert email has its own page: `runbook.md`, section 1. The console links open the project selected at the top of the page.
+One page for the whole team. First find **where** it goes wrong, then look at that place only. An alert email has its own page: `docs/runbook.md`, section 1. The console links open the project selected at the top of the page.
 
 ## 1. Where is it?
 
 | What you see | Where it goes wrong | Go to |
 |---|---|---|
-| Something looks wrong, or a click does nothing | the page: `shared/`, `web/`, `extension/` | section 2 |
-| "CrowdTrust is busy right now.", or another message instead of a result | the service: `backend/` | section 3 |
-| The score or a reason is wrong | the module that gave it | section 4 |
-| Sign-in fails | the page first, then Firebase | section 2, then section 5 |
-| A red cross on GitHub | the tests, or the deployment | section 6 |
-| History stays "Pending", or a score is never checked again | a scheduled job | section 5 |
+| Something looks wrong, or a click does nothing | the page: `shared/`, `web/`, `extension/` | part 2 |
+| "CrowdTrust is busy right now.", or another message instead of a result | the service: `backend/` | part 3 |
+| The score or a reason is wrong | the module that gave it | part 4 |
+| Sign-in fails | the page first, then Firebase | part 2, then part 5 |
+| A red cross on GitHub | the tests, or the deployment | part 6 |
+| History stays "Pending", or a score is never checked again | a scheduled job | part 5 |
 
 Not errors today, as long as the modules are stand-ins: every post scores 50, no fact-check is found, a link to X cannot be read, and history stays "Pending".
 
 ## 2. The page
 
 1. Press **F12** in Chrome or Edge, open **Console**, and do it again. A red line names the file.
-2. Open **Network**, choose **Fetch/XHR**, and do it again. A red row is a request that failed: its **Status** and, under **Response**, its `code` say what (section 3).
+2. Open **Network**, choose **Fetch/XHR**, and do it again. A red row is a request that failed: its **Status** and, under **Response**, its `code` say what (part 3).
 3. No red row and no red line: the page itself is wrong. Write down the device, the browser and the steps; Safari and Chrome behave differently.
 4. An old page after a deployment: **Ctrl + Shift + R**.
 5. Play it on your computer, without the real service: `npm run dev` and, in a second terminal, `npm run mock` in `web/`. The mock can play every error: open `http://localhost:4010/__mock/scenario?name=busy` (the names are in `shared/README.md`).
@@ -80,7 +80,7 @@ Each layer calls only the one below it; `backend/tests/test_layers.py` fails whe
 
 ## 5. The other places
 
-- **The service is down or slow after a merge:** [Cloud Run](https://console.cloud.google.com/run), the service, **Revisions** (what runs since when) and **Metrics**. Going back to the revision before is `runbook.md`, section 3.
+- **The service is down or slow after a merge:** [Cloud Run](https://console.cloud.google.com/run), the service, **Revisions** (what runs since when) and **Metrics**. Going back to the revision before is `docs/runbook.md`, section 3.
 - **The first request after a quiet time takes about 10 seconds:** no instance was running; it is not an error.
 - **A scheduled job:** [Cloud Scheduler](https://console.cloud.google.com/cloudscheduler), the last status; in the logs `jsonPayload.event="run_summary"` says what the run did.
 - **Sign-in:** Firebase console, **Authentication**: is the account there, is its email verified, is the site in **Settings, Authorized domains**.

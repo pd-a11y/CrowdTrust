@@ -57,7 +57,8 @@ of a value in any case.
   audit-hmac-key     the key behind the posts' pseudonyms (4.1.8); 32 random bytes:
     python -c "import secrets, sys; sys.stdout.write(secrets.token_hex(32))" | gcloud secrets versions add audit-hmac-key --data-file=- --project <id>
                      needed before the first deployment, by both services (neither starts
-                     without it); its loss or rotation changes every post_key
+                     without it); a new version is for the posts first checked after it, and
+                     the earlier ones keep their post_key
   chain-private-key  the internal service's Sepolia signing key, 0x + 64 hex, from a wallet with
                      test ETH; its address is the contract's recorder (docs/chain/README.md)
   chain-rpc-url      the JSON-RPC URL of the Sepolia provider, which embeds the provider's key

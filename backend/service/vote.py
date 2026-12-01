@@ -20,10 +20,10 @@ class Votes(UseCase):
     def vote(self, post_id: str, choice: str, identity: Identity) -> dict:
         """One vote (4.2.2). The email rule comes first, outside the transaction. The transaction
         reads the account's record first: a deleted account (a tombstone) or a disabled one is
-        refused as unauthorized (4.1.7, C.2); an account that has not agreed to the privacy
-        notice has none, or one without a version, and is refused with consent_required. Either
-        refusal writes nothing (4.1.7). An account that agreed to an older version still votes:
-        the client reads the version in GET /me and asks again.
+        refused as unauthorized (4.1.7, C.2); an account whose record does not hold the current
+        version of the privacy notice (no record, no version, or an older one) is refused with
+        consent_required (table B-2). Either refusal writes nothing (4.1.7): the client shows the
+        notice and, once the account agrees, sends the vote again.
 
         The account's record keeps email_verified as the service last saw it (table 4.3). An
         account that signed up with a password agreed to the notice before it verified its email,
@@ -42,8 +42,9 @@ class Votes(UseCase):
                 # Disabled by voiding a group of accounts (C.2): refused like a deleted account,
                 # before anything else is read, writing nothing.
                 raise ServiceError("unauthorized", "The account is disabled.")
-            if user is None or not user.privacy_notice_version:
-                raise ServiceError("consent_required", "Agree to the privacy notice first.")
+            current = self.settings.privacy_notice_version
+            if user is None or user.privacy_notice_version != current:
+                raise ServiceError("consent_required", "Agree to the current privacy notice first.")
             record = tx.get_post(post_id)
             if record is None or record.score is None:
                 raise ServiceError("not_found", "No such post.")

@@ -18,7 +18,7 @@ from ..settings import Settings
 from ..times import iso
 from .budget import Budgets, Deadline, StepFailed, StepTimeout
 from .crowd_module import CrowdModule
-from .inference import Inference
+from .inference import Inference, Ticket
 from .interfaces import (
     FACTORS,
     MAPPED_SCORES,
@@ -120,9 +120,9 @@ def _is_day(value: object) -> bool:
 
 
 class StepUnavailable(Exception):
-    """A step a check cannot do without did not answer. `kind` is how: `timeout` or `error`. The
-    service counts the failed attempt under the post's id (table 4.10), which the pipeline does
-    not know."""
+    """A step a check cannot do without did not answer. `kind` is how: `timeout`, `error` or
+    `busy`. The service counts the failed attempt under the post's id (table 4.10), which the
+    pipeline does not know."""
 
     def __init__(self, kind: str = "error"):
         super().__init__(kind)
@@ -130,7 +130,13 @@ class StepUnavailable(Exception):
 
 
 class ScoreUnavailable(StepUnavailable):
-    """The machine score did not arrive: a check cannot end without one."""
+    """The model failed on the post (an error, a result that breaks the interface, or its own N
+    running out): a check cannot end without a score."""
+
+
+class ModelBusy(StepUnavailable):
+    """N ran out for a prediction that had to wait for the place of inference (4.2.4): the model
+    did not have its N, so this says nothing about the post and is not the model's failure."""
 
 
 class GateUnavailable(StepUnavailable):
@@ -219,9 +225,10 @@ class Pipeline:
         now: datetime | None = None,
     ) -> Outcome:
         """The gate, then the lookup and the machine score. Raises GateUnavailable when the gate
-        does not answer, ScoreUnavailable when the machine score does not arrive, and
-        DeadlinePassed when T passed during a step. `now` is the service's clock: the time of the
-        search, kept as `last_searched_at`.
+        does not answer, ScoreUnavailable when the model fails on the post, ModelBusy when its
+        prediction was cut by N after waiting for other inferences, and DeadlinePassed when T passed
+        during a step. `now` is the service's clock: the time of the search, kept as
+        `last_searched_at`.
         """
         if deadline is not None and deadline.passed():
             raise DeadlinePassed()
@@ -233,7 +240,8 @@ class Pipeline:
             raise DeadlinePassed()
 
         # The lookup and the model run side by side, so step 5 takes the longer of the two
-        # (4.2.4): one limit of N seconds, taken once before both start.
+        # (4.2.4): one limit of N seconds, taken once before both start. The time a prediction
+        # waits for the place of inference is inside it.
         own = self.settings.external_timeout_s
         both = Deadline(_capped(own, deadline))
         cut = both.seconds < own
@@ -241,13 +249,20 @@ class Pipeline:
         # after it, so it is at most the longer of the two.
         lookup_started = time.monotonic()
         facts_future = self.budgets.submit(lambda: self._fact_check(post))
-        machine_future = self.budgets.submit(lambda: self._machine(post, author))
+        ticket = self.inference.ticket()
+        machine_future = self.budgets.submit(lambda: self._machine(post, author, ticket))
         try:
             machine = self.budgets.wait("machine", machine_future, both.left())
         except (StepTimeout, StepFailed) as error:
+            # Before T is looked at: a prediction nobody waits for any more leaves the queue,
+            # whichever limit cut it.
+            queued = self.inference.abandon(ticket)
             _missed(error, deadline, cut)
             # A score cannot be missing: the check fails and the client tries again. Its reasons
-            # come with it, so they cannot fail on their own (4.1.5).
+            # come with it, so they cannot fail on their own (4.1.5). Time spent in the queue is
+            # the load's and says nothing about the post; an error of the model always does.
+            if queued and isinstance(error, StepTimeout):
+                raise ModelBusy("busy") from error
             raise ScoreUnavailable(failure_kind(error)) from error
 
         try:
@@ -385,8 +400,10 @@ class Pipeline:
             _missed(error, deadline, limit < own)
             raise GateUnavailable(failure_kind(error)) from error
 
-    def _machine(self, read: ReadPost, author: AuthorRecord | None) -> MachineResult:
-        """Step 5b: the machine score.
+    def _machine(
+        self, read: ReadPost, author: AuthorRecord | None, ticket: Ticket
+    ) -> MachineResult:
+        """Step 5b: the machine score, unless the ticket was abandoned before its turn.
 
         A result that breaks the interface counts as a failed score, so that nothing is stored
         that the API could not return: the hash of a text other than the post's (objective O3,
@@ -396,7 +413,7 @@ class Pipeline:
         """
         # Inside the worker thread, held until the module returns, also after the wait for it
         # gave up (4.2.4: a timeout limits the wait, not the work).
-        with self.inference.prediction():
+        with self.inference.prediction(ticket):
             machine = self.machine.score(read, author)
         if machine.text_sha256 != text_hash(read.text):
             raise ValueError("the machine score's text_sha256 is not the post text's")

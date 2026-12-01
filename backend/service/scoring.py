@@ -1,6 +1,6 @@
 """«stateless» Scoring (figure 4.4): the Trust Index composed from the blend and the fact-check,
-the crowd's numbers, the reasons and the crowd as a viewer sees them (FR-VT-5); and the rounding of
-B.9. No state, no store, no clock: plain data in and out.
+the crowd's numbers, the reasons and the crowd as a viewer sees them (FR-VT-5), each rounded as B.9
+says (rounding.py). No state, no store, no clock: plain data in and out.
 """
 
 import math
@@ -8,6 +8,7 @@ from fractions import Fraction
 
 from ..adapters.store import VoteRecord
 from ..pipeline.interfaces import FACTORS, ReasonItem
+from ..rounding import as_written, fraction_half_up, half_up, half_up_places
 from .identity import Identity
 
 
@@ -19,12 +20,6 @@ def band(score: int) -> str:
 TIE_ORDER = {factor: rank for rank, factor in enumerate(FACTORS)}
 
 
-def half_up(x: float) -> int:
-    """`x` to the nearest whole number, an exact half going up (B.9); Python's round() sends 2.5
-    to 2. Exact, so a float just under a half, such as 0.49999999999999994, goes down."""
-    return math.floor(Fraction(float(x)) + Fraction(1, 2))
-
-
 def verdict_applies(fact_check: dict | None) -> bool:
     """Whether a post's fact-check snapshot holds a verdict that applies: a fact-check about this
     claim whose rating is in the rating table (FR-FC-3). Its mapped score is then the Trust Index,
@@ -34,9 +29,11 @@ def verdict_applies(fact_check: dict | None) -> bool:
 
 
 def thousandths(weight: float) -> int:
-    """A vote's weight as the store keeps it, in whole thousandths (4.1.5): 0.2 is 200. Integers
-    add up to the same total in any order, where floats may not (0.1 + 0.2 + 0.3)."""
-    return half_up(1000 * weight)
+    """A vote's weight as the store keeps it, in whole thousandths, half up (4.1.5, B.9): 0.2 is
+    200 and 0.5025 is 503. Integers add up to the same total in any order, where floats may not
+    (0.1 + 0.2 + 0.3). The decimal is multiplied, not the float: 1000 * 0.5025 is
+    502.49999999999994."""
+    return math.floor(1000 * as_written(weight) + Fraction(1, 2))
 
 
 def machine_points(m: int, items: list[ReasonItem]) -> list[dict]:
@@ -97,16 +94,33 @@ class Scoring:
         }
 
     @staticmethod
-    def crowd(blend: dict, m: int, blended: int, real_votes: int, fake_votes: int) -> dict:
+    def crowd(
+        blend: dict,
+        m: int,
+        blended: int,
+        real_votes: int,
+        fake_votes: int,
+        real_weight: int,
+        fake_weight: int,
+    ) -> dict:
         """The crowd's numbers kept on the post; `effect` is the crowd's item, the difference of
-        the blended index and M, each rounded (B.9)."""
+        the blended index and M, each rounded (B.9).
+
+        `real_weight` and `fake_weight` are the post's totals in whole thousandths (4.1.5). The
+        Real share and n_eff come from those integers, so they are rounded exactly; the blend's
+        floats of the two can lie just under an exact half. The weight holds a logarithm, so the
+        blend's float is rounded, as the decimal it is written as. The level, its reason and the
+        label come from the blend's numbers before they are rounded.
+        """
         n_votes = real_votes + fake_votes
+        total = real_weight + fake_weight
+        real_share = Fraction(100 * real_weight, total) if total else Fraction(50)
         return {
             "weight_level": blend["weight_level"],
             "low_weight_reason": "no_votes" if n_votes == 0 else blend["low_weight_reason"],
-            "weight": round(blend["weight"], 4),
-            "real_share": round(blend["real_share"], 1),
-            "n_eff": round(blend["n_eff"], 2),
+            "weight": half_up_places(blend["weight"], 4),
+            "real_share": fraction_half_up(real_share, 1),
+            "n_eff": fraction_half_up(Fraction(total, 1000), 2),
             "real_votes": real_votes,
             "fake_votes": fake_votes,
             "effect": blended - m,

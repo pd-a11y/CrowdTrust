@@ -40,7 +40,7 @@ CLIENT_VERSION_LOGGED = 64
 # to 99 with no leading zero; any other value is ignored, so one request cannot claim an unbounded
 # count and a malformed report never breaks the request.
 RECOGNITION_FAILURES = re.compile(r"[1-9][0-9]?")
-# FR-HS-9: what the catch-all handler (api/errors.py) answers for an exception a route raised.
+# FR-HS-9: what the last handler (api/errors.py) answers for an exception a middleware raised.
 UNHANDLED_STATUS = 503
 
 # The path parameter post_id has the contract's PostId pattern, so a post ID of another form is a
@@ -110,15 +110,24 @@ def create_api(
     # the service does not serve, so it gets the 404 of any other and no redirect.
     app = FastAPI(
         title="CrowdTrust API",
-        version="1.10.0",
+        version="1.11.0",
         openapi_tags=[{"name": tag} for tag in document.TAGS],
         redirect_slashes=False,
     )
     app.state.service = service
 
     # A middleware added later runs outside the ones added before it: the log line is outermost,
-    # then CORS, then maintenance, so a maintenance 503 carries the CORS headers and the browser
-    # can read it.
+    # then CORS, then maintenance, then `unhandled`, so a maintenance 503 and the 503 of an
+    # unhandled exception carry the CORS headers and the browser can read them.
+    @app.middleware("http")
+    async def unhandled(request: Request, call_next):
+        """FR-HS-9: an exception that none of the handlers of api/errors.py for its own type
+        answers, further in, is answered 503 here, inside CORS."""
+        try:
+            return await call_next(request)
+        except Exception as error:
+            return errors.unhandled_answer(error, service.metrics, settings)
+
     @app.middleware("http")
     async def maintenance(request: Request, call_next):
         """Maintenance mode (4.2.5): the public and the internal routes alike answer 503, so
@@ -155,10 +164,11 @@ def create_api(
 
     @app.middleware("http")
     async def log_request(request: Request, call_next):
-        """One JSON log line per request (4.1.7, 4.2.5), also for a request whose handler raised:
-        the catch-all handler that answers it 503 sits outside this middleware, so the line is
-        written here with that status and the exception goes on to it. The client's report of the
-        posts it failed to recognise is logged first, whatever the request's answer will be."""
+        """One JSON log line per request (4.1.7, 4.2.5), also for a request a route or a middleware
+        raised in. What a route raised was answered 503 further in. The last handler, which
+        answers 503 for what a middleware raised, sits outside this one, so the line is written
+        here with that status and the exception goes on to it. The client's report of the posts it
+        failed to recognise is logged first, whatever the request's answer will be."""
         report_recognition_failures(request, service.metrics)
         started = time.monotonic()
         record, token = metrics.start_request()

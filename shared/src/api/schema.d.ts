@@ -36,9 +36,13 @@ export interface paths {
          *
          *     A new check is registered on the post for 60 seconds, its lease. If the relevance gate or the
          *     model does not answer, the check fails with 503 `service_unavailable` and nothing of a result
-         *     is stored; the next request runs it again at once. If the whole request runs past its limit
-         *     of 15 seconds, it ends with 503 and the registration stands until its lease ends, after which
-         *     a new request takes the check over (system design 4.2.1, 4.2.2).
+         *     is stored; the next request runs it again at once. A check whose prediction had to wait for its
+         *     turn while other inferences ran, and had no score when its time for the model ran out, whether
+         *     or not it had started by then, ends the same way: the service is busy, and the model did not
+         *     fail on the post, so it neither counts toward `check_failed` nor resets the count (system
+         *     design 4.2.4, table 4.9). If the whole request runs past its limit of 15 seconds, it ends with
+         *     503 and the registration stands until its lease ends, after which a new request takes the check
+         *     over (system design 4.2.1, 4.2.2).
          *
          *     Limits: 30 checks per clock minute and D = 1,000 per Malaysian day per IP address, shared
          *     with the word-level explanation (FR-VT-4). Over the minute's limit the answer is 429
@@ -147,8 +151,9 @@ export interface paths {
          *     The response is the first point where this user sees the crowd's numbers and the crowd's
          *     reason item (FR-VT-5).
          *
-         *     An account votes only once it has agreed to a version of the privacy notice (system design
-         *     4.1.7); without that record the vote is 403 `consent_required` and nothing is written.
+         *     An account votes only once it has agreed to the current version of the privacy notice (system
+         *     design 4.1.7, table B-2); with no record of an agreement, or one to an older version, the vote
+         *     is 403 `consent_required` and nothing is written.
          *
          *     Limits: 10 votes per clock minute and 100 per Malaysian day per account (FR-VT-4); a refused
          *     vote counts too.
@@ -1067,7 +1072,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description The service cannot answer now (`service_unavailable`): a service it depends on is down, the model is still loading, another explanation is being worked out on the instance, or the service is in maintenance. `retry_after` says how long to wait; the client shows busy and keeps the input. */
+        /** @description The service cannot answer now (`service_unavailable`): a service it depends on is down, the model is still loading or busy with other work, another explanation is being worked out on the instance, or the service is in maintenance. `retry_after` says how long to wait; the client shows busy and keeps the input. */
         ServiceUnavailable: {
             headers: {
                 "Retry-After": components["headers"]["RetryAfter"];
@@ -1157,7 +1162,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            /** @description The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond (`reason` is `unavailable`); the web version asks the user to paste the text, or to try again. Or the post cannot be checked under the running model version (`check_failed`, system design B.2), which is not worth retrying until the model version changes: three checks of the post in a row ended without the model's score under that version, and the server registers and runs nothing for the post until a new model version is running. */
+            /** @description The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond (`reason` is `unavailable`); the web version asks the user to paste the text, or to try again. Or the post cannot be checked under the running model version (`check_failed`, system design B.2), which is not worth retrying until the model version changes: the model failed on the post in three checks in a row under that version (an error, a result that breaks the interface, or its own time limit, for a prediction that did not have to wait), and the server registers and runs nothing for the post until a new model version is running. A check the model was too busy for is answered 503 and does not count. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -1295,7 +1300,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["UnauthorizedVoter"];
-            /** @description The account's email is not verified (`email_not_verified`), or the account has not agreed to the privacy notice (`consent_required`): the client shows the notice and, once the user agrees, records it with `POST /me/consent` and sends the vote again. */
+            /** @description The account's email is not verified (`email_not_verified`), or the account has not agreed to the current version of the privacy notice (`consent_required`): the client shows the notice and, once the user agrees, records it with `POST /me/consent` and sends the vote again. */
             403: {
                 headers: {
                     [name: string]: unknown;

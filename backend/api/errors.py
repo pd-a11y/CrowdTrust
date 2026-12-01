@@ -37,6 +37,21 @@ def error_response(error: ServiceError) -> JSONResponse:
     return JSONResponse(error.body(), status_code=STATUS[error.code], headers=headers)
 
 
+def unhandled_answer(error: Exception, metrics: Metrics, settings: Settings) -> JSONResponse:
+    """FR-HS-9: anything a module throws is answered 503, never 500, and the process goes on.
+    Called while `error` is being handled: it writes the error's one log record, with the stack,
+    and counts the event."""
+    log.exception("unhandled error")
+    metrics.event("unhandled_error", kind=type(error).__name__)
+    return error_response(
+        ServiceError(
+            "service_unavailable",
+            "Something went wrong.",
+            retry_after=settings.service_retry_after_s,
+        )
+    )
+
+
 def install(app: FastAPI, metrics: Metrics, settings: Settings) -> None:
     """Registers the handlers that turn every exception into the Error schema."""
 
@@ -72,15 +87,9 @@ def install(app: FastAPI, metrics: Metrics, settings: Settings) -> None:
             )
         )
 
-    # FR-HS-9: anything a module throws becomes 503, never 500, and the process goes on.
+    # What a route throws is answered inside CORS (`unhandled` in routes.py). This handler runs
+    # outside every middleware, so it is left with what a middleware itself throws, and its answer
+    # carries no CORS header.
     @app.exception_handler(Exception)
     async def anything_else(_: Request, error: Exception):
-        log.exception("unhandled error")
-        metrics.event("unhandled_error", kind=type(error).__name__)
-        return error_response(
-            ServiceError(
-                "service_unavailable",
-                "Something went wrong.",
-                retry_after=settings.service_retry_after_s,
-            )
-        )
+        return unhandled_answer(error, metrics, settings)

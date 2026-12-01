@@ -97,8 +97,8 @@ class PostRecord:
     # 4.2.2, C.6: checks/{running_check_id} is the check registered on the post; None when none
     # runs. The closing transaction writes only while it still names its own check.
     running_check_id: str | None = None
-    # Table 4.9, B.2: the checks in a row whose model score did not arrive, under the model version
-    # `failed_model_version`; at 3 the post answers check_failed until the model version changes.
+    # Table 4.9, B.2: the checks in a row in which the model failed on the post, under the model
+    # version `failed_model_version`; at 3 the post answers check_failed until that version changes.
     check_failures: int = 0
     failed_model_version: str | None = None
     # Table 4.3, 4.2.2: the claim_hash of the verdict whose settlement this post has written, in

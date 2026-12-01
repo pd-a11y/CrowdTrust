@@ -5,6 +5,7 @@ of the design)."""
 
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -16,6 +17,7 @@ from backend.adapters.memory_store import MemoryStore
 from backend.main import create_app
 from backend.pipeline.interfaces import GateResult, Unreadable
 from backend.pipeline.pipeline import Pipeline
+from backend.service import check as check_module
 from backend.service.post_id import text_post_id
 from backend.service.posts import holds_result
 from backend.settings import Settings
@@ -31,6 +33,7 @@ from .conftest import (
     settled,
 )
 from .invariants import check_invariants
+from .test_inference import drained
 from .test_robustness import (
     BUSES,
     FOUND_FALSE,
@@ -242,6 +245,21 @@ def test_check_anyway_scores_a_post_the_gate_stopped_once_and_marks_it(status, r
 
 
 # ------------------------------------------------------------------ the poll (4.1.3, B.3)
+
+
+def test_the_typical_seconds_are_the_median_to_one_place_half_up():
+    """B.9: 0.25 and 1.15 go up, where Python's round() gives 0.2 and 1.1; no number under five
+    checks."""
+    checks = make().app.state.service.checks
+    for durations, expected in (
+        ([0.25] * 4, None),
+        ([0.25] * 5, 0.3),
+        ([0.2, 1.0, 1.15, 2.0, 9.0], 1.2),
+        ([1.0, 1.1, 1.2, 1.3, 1.4, 1.5], 1.3),  # 1.25
+    ):
+        checks._durations.clear()
+        checks._durations.extend(durations)
+        assert checks.typical_seconds() == expected, durations
 
 
 def test_a_poll_shows_the_stage_the_clock_gives_then_failed_past_the_lease_then_done():
@@ -715,3 +733,96 @@ def test_two_model_failures_then_a_result_never_reach_check_failed():
     assert done.status_code == 200
     record = store.get_post(done.json()["post_id"])
     assert (record.check_failures, record.failed_model_version) == (0, None)
+
+
+# ------------------------------------------------------------------ a busy model (4.2.4, table 4.9)
+
+
+# A pasted text has no reader, whose limit is N too.
+PASTED = {"text": "Buses are free from Monday."}
+PASTED_ID = text_post_id(PASTED["text"])
+
+
+@contextmanager
+def busy(client):
+    """The place of inference is taken by another inference, and N is short enough to wait out."""
+    pipeline = client.app.state.service.checks.pipeline
+    limits = pipeline.settings
+    with pipeline.inference.prediction():
+        pipeline.settings = replace(limits, external_timeout_s=0.05)
+        try:
+            yield
+        finally:
+            pipeline.settings = limits
+
+
+def test_busy_answers_never_make_a_post_check_failed_and_the_next_request_runs_at_once():
+    machine = FakeMachine()
+    client = make(machine=machine)
+    store = client.app.state.service.store
+    with busy(client):
+        for _ in range(4):
+            refused = client.post("/checks", json=PASTED)
+            assert refused.status_code == 503 and schema_errors("Error", refused.json()) == []
+            assert refused.json()["code"] == "service_unavailable"
+            assert refused.json()["message"] == "The model is busy with other checks."
+            assert refused.headers["Retry-After"] == str(refused.json()["retry_after"]) == "5"
+            record = store.get_post(PASTED_ID)
+            assert (record.check_failures, record.failed_model_version) == (0, None)
+            # Closed like any failure of the service: no lease to wait for, nothing of a result.
+            assert record.running_check_id is None and not holds_result(record)
+    assert machine.calls == 0
+    assert client.app.state.service.metrics.snapshot()["check_attempt_failed:busy"] == 4
+    done = client.post("/checks", json=PASTED)
+    assert done.status_code == 200 and done.json()["from_cache"] is False
+    assert check_invariants(store) == []
+
+
+def test_the_check_of_a_busy_answer_is_read_as_failed_with_its_error(monkeypatch):
+    monkeypatch.setattr(check_module, "new_check_id", lambda: "chk_0123456789ab")
+    client = make()
+    with busy(client):
+        refused = client.post("/checks", json=PASTED)
+    polled = client.get("/checks/chk_0123456789ab").json()
+    assert schema_errors("Check", polled) == []
+    assert polled["status"] == "failed" and polled["error"] == refused.json()
+
+
+def test_a_busy_answer_between_the_models_failures_neither_counts_nor_resets():
+    machine = FakeMachine("error")
+    client = make(machine=machine)
+    store = client.app.state.service.store
+
+    def attempt():
+        assert client.post("/checks", json=PASTED).status_code == 503
+        return store.get_post(PASTED_ID).check_failures
+
+    assert [attempt(), attempt()] == [1, 2]
+    with busy(client):
+        assert attempt() == 2
+    assert store.get_post(PASTED_ID).failed_model_version == "stub-0"
+    # The fourth attempt is the model's third failure: from here on the post is check_failed.
+    assert attempt() == 3
+    refused = client.post("/checks", json=PASTED)
+    assert refused.status_code == 422 and refused.json()["code"] == "check_failed"
+    assert machine.calls == 3
+
+
+def test_a_check_cut_by_t_behind_other_inferences_is_answered_as_cut_by_t():
+    machine = FakeMachine()
+    client = make(
+        Settings(firebase_project_id="test", external_timeout_s=10.0, public_timeout_s=0.5),
+        machine=machine,
+    )
+    service = client.app.state.service
+    with service.checks.pipeline.inference.prediction():
+        late = client.post("/checks", json={"url": BUSES})
+    assert late.status_code == 503 and late.json()["message"] == "The check ran out of time."
+    # Not closed (4.2.1), and counted as T's.
+    check_id = service.store.get_post(BUSES_ID).running_check_id
+    assert service.store.get_check(check_id).status == "running"
+    counts = service.metrics.snapshot()
+    assert counts["check_attempt_failed:timeout"] == 1
+    assert "check_attempt_failed:busy" not in counts
+    assert drained(service.checks.pipeline)
+    assert machine.calls == 0, "the prediction ran later, for nobody"

@@ -97,7 +97,12 @@ class Posts(UseCase):
         return self.result(record, identity, self.own_vote(record, identity))
 
     def history(self, post_id: str) -> dict:
+        """GET /posts/{post_id}/history: the entries, newest first, and the pseudonym they carry
+        (4.1.8). A post's pseudonym does not change in its life, so it is the stored one, never
+        computed again: after a rotation of the HMAC key the outsider's check would find no event
+        under the new one, and no entry's hash would recompute."""
         record = self.existing(post_id)
+        stored = self.store.entries_of(post_id)
         entries = [
             {
                 "v": VERSION,
@@ -116,11 +121,11 @@ class Posts(UseCase):
                 "tx_hash": e.tx_hash,
                 "explorer_url": self.explorer(e.tx_hash),
             }
-            for e in reversed(self.store.entries_of(post_id))
+            for e in reversed(stored)
         ]
         return {
             "post_id": post_id,
-            "post_key": self.recorder.post_key(record.post["post_id"], record.k_post),
+            "post_key": self.pseudonym(record, stored[-1] if stored else None),
             "entries": entries,
         }
 
@@ -278,7 +283,15 @@ class Posts(UseCase):
             ),
             "params_version": self.settings.params_version,
         }
-        record.crowd = Scoring.crowd(mix, m, blended, record.real_votes, record.fake_votes)
+        record.crowd = Scoring.crowd(
+            mix,
+            m,
+            blended,
+            record.real_votes,
+            record.fake_votes,
+            record.real_weight,
+            record.fake_weight,
+        )
         # A verdict closes voting. The one day a correction holds it closed (4.2.5) is not
         # stored here: `voting_held` decides it from the day when a vote arrives, an account is
         # deleted, a result is shown or the needs-votes list is read, so nothing has to open the
@@ -349,9 +362,10 @@ class Posts(UseCase):
         tx.append_history(entry)
 
     def pseudonym(self, record: PostRecord, last: HistoryEntry | None) -> str:
-        """The post's pseudonym (4.1.8): the one its tail entry carries, which is the same value,
-        or computed under the HMAC key for a post's first entry. So a correction, which an
-        administrator runs without the HMAC key (4.2.5), still continues the chain."""
+        """The post's pseudonym (4.1.8): the one its tail entry carries, as every entry of the
+        post does, whatever the HMAC key is by now; computed, under the key in force, only for a
+        post with no entry yet. So a correction, which an administrator runs without the HMAC key
+        (4.2.5), still continues the chain."""
         if last is not None and last.post_key:
             return last.post_key
         return self.recorder.post_key(record.post["post_id"], record.k_post)

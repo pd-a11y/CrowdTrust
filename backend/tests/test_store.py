@@ -517,7 +517,7 @@ def test_the_objects_listed_for_a_post_are_the_ones_the_api_shows_and_the_score_
     assert set(AUTHOR_FIELDS) == set(models.AuthorRecord.model_fields)
     assert set(REASON_FIELDS) == set(models.ReasonItem.model_fields)
     blend = {"weight_level": "low", "low_weight_reason": None, "weight": 0, "real_share": 50}
-    kept = Scoring.crowd({**blend, "n_eff": 0}, 50, 50, 0, 0)
+    kept = Scoring.crowd({**blend, "n_eff": 0}, 50, 50, 0, 0, 0, 0)
     assert set(POST_PARTS["crowd"]) == set(kept)
 
 

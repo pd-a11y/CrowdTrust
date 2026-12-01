@@ -5,6 +5,7 @@ call; never an IP address, an email or a post's text (4.1.7, 4.3.3)."""
 import json
 import logging
 import re
+from dataclasses import replace
 
 import pytest
 
@@ -204,6 +205,26 @@ def test_a_request_whose_handler_raises_still_has_its_line_at_503(lines):
     line = line_of(lines, "/checks")
     assert line["status"] == 503 and line["post_id"] == f"x:{POSTED}"
     assert call_of(line, "oembed")["n"] == 1
+
+
+def test_an_exception_of_a_middleware_is_503_too_with_one_line_and_one_record(lines, caplog):
+    """The last handler, outside every middleware, answers what a middleware raises."""
+    client, _ = make(replace(FAST, maintenance_mode=True))
+    count = client.app.state.service.metrics
+    event = count.event
+
+    def broken(name, **fields):
+        if name == "maintenance_503":
+            raise ZeroDivisionError
+        event(name, **fields)
+
+    count.event = broken
+    response = client.post("/checks", json={"url": BUSES})
+    assert response.status_code == 503 and response.json()["code"] == "service_unavailable"
+    assert response.json()["message"] == "Something went wrong."
+    assert line_of(lines, "/checks")["status"] == 503 and len(lines()) == 1
+    assert [r.getMessage() for r in caplog.records if r.exc_info] == ["unhandled error"]
+    assert count.snapshot()["unhandled_error"] == 1
 
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")

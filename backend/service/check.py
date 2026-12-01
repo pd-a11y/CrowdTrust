@@ -22,14 +22,15 @@ from ..adapters.store import CheckRecord, PostRecord, Transaction, new_post_key
 from ..metrics import set_post_id
 from ..pipeline.budget import Deadline
 from ..pipeline.interfaces import AuthorRecord, CheckRequest, ReadPost, Unreadable
-from ..pipeline.pipeline import DeadlinePassed, GateUnavailable, ScoreUnavailable
+from ..pipeline.pipeline import DeadlinePassed, GateUnavailable, ModelBusy, ScoreUnavailable
+from ..rounding import half_up, half_up_places
 from ..times import iso, stamp
 from .base import Deps, UseCase
 from .errors import ServiceError
 from .identity import Identity
 from .post_id import text_post_id, x_post_id
 from .posts import Posts, holds_result
-from .scoring import half_up, machine_points
+from .scoring import machine_points
 from .settlement import Settlement, fact_check_snapshot
 
 # A finished or failed check stays readable for this long (table 4.4), then the TTL policy removes
@@ -37,7 +38,7 @@ from .settlement import Settlement, fact_check_snapshot
 CHECK_KEEP_DAYS = 7
 
 # Table 4.9, B.2: model failures in a row under one model version after which a post answers
-# check_failed.
+# check_failed. A check the model was too busy for is not one: it neither counts nor resets.
 CHECK_FAILURES = 3
 
 # 4.1.3, B.3: the steps a poller sees, in order.
@@ -158,6 +159,13 @@ class Checks(UseCase):
             # Table 4.9: no result without the gate, and nothing of one is stored.
             self._attempt_failed(check.post_id, "gate", error.kind)
             failure = self._unavailable("The relevance gate did not answer.")
+            self._close_failed(check, failure)
+            raise failure from error
+        except ModelBusy as error:
+            # Table 4.9: the load's doing, not the post's; closed like any failure of the service
+            # and not counted toward check_failed.
+            self._attempt_failed(check.post_id, "machine", error.kind)
+            failure = self._unavailable("The model is busy with other checks.")
             self._close_failed(check, failure)
             raise failure from error
         except ScoreUnavailable as error:
@@ -291,9 +299,9 @@ class Checks(UseCase):
         self, check: CheckRecord, error: ServiceError, model_failed: bool = False
     ) -> None:
         """The closing transaction of a check that ends with an error the client is told: the
-        pointer cleared (with, when the model's score did not arrive, the count of such failures)
-        and the check failed with the Error body, two writes, only while the post still points to
-        this check."""
+        pointer cleared (with, when the model failed on the post, the count of such failures) and
+        the check failed with the Error body, two writes, only while the post still points to this
+        check."""
         model_version = self.settings.model_version
 
         def close(tx: Transaction) -> bool:
@@ -342,7 +350,11 @@ class Checks(UseCase):
         return self._answer(check.check_id, record, identity, from_cache=False)
 
     def typical_seconds(self) -> float | None:
-        return round(statistics.median(self._durations), 1) if len(self._durations) >= 5 else None
+        """The median of this instance's recent checks, to one place (B.3, B.9); None until there
+        are five of them."""
+        if len(self._durations) < 5:
+            return None
+        return half_up_places(statistics.median(self._durations), 1)
 
     def stage(self, check: CheckRecord, now: datetime) -> str:
         """The step a running check is at, from the time since it started and the typical time of
@@ -405,8 +417,8 @@ class Checks(UseCase):
         self, request: CheckRequest, registered: PostRecord, read: ReadPost, deadline: Deadline
     ) -> PostRecord:
         """The steps after the reading (table 4.9), writing nothing: the post as the close will
-        store it. Raises GateUnavailable or ScoreUnavailable when no result can be given, and
-        DeadlinePassed when T passed."""
+        store it. Raises GateUnavailable, ModelBusy or ScoreUnavailable when no result can be
+        given, and DeadlinePassed when T passed."""
         now = self.now()
         post_id = registered.post["post_id"]
         author = self._author(read.author_handle)

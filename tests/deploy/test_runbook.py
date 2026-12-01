@@ -113,7 +113,12 @@ def test_the_breach_section_states_the_designs_steps_and_what_is_left_open():
     assert places == sorted(places)
     for secret in ("factcheck-api-key", "chain-rpc-url", "chain-private-key", "audit-hmac-key"):
         assert secret in breach, secret
-    assert "a new contract" in breach and "every post's pseudonym" in breach
+    assert "a new contract" in breach
+    # 4.1.8: a post's pseudonym does not change in its life, so what a new HMAC key does not do.
+    hmac = one_line(breach).split("- the HMAC key (`audit-hmac-key`):", 1)[1]
+    assert "a new version is for the posts first checked after it" in hmac
+    assert "a rotation does not protect the earlier posts again" in hmac
+    assert "the outsider's check needs both" not in one_line(RUNBOOK)
     assert "depends on what leaked" in breach
     open_points = breach.split("What the design leaves open", 1)[1]
     assert "who tells the Commissioner, and through which form" in open_points

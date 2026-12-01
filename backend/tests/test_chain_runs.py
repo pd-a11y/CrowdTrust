@@ -749,6 +749,15 @@ def test_the_days_left_come_from_the_anchor_a_week_before_the_newest(monkeypatch
     assert summary["balance_days_left"] == 140.0 and len(low) == 1
 
 
+def test_the_days_left_are_rounded_half_up_to_one_place():
+    """B.9: 0.41 ETH left after 0.28 ETH in a week lasts 10.25 days, which is 10.3."""
+    client = make(Wallet(41 * ETH // 100))
+    store = client.app.state.service.store
+    anchored(store, "2026-10-30", 69 * ETH // 100)
+    anchored(store, "2026-11-06", ETH // 2)
+    assert run(client, "batch")["balance_days_left"] == 10.3
+
+
 @pytest.mark.parametrize(
     "week_before", [ETH // 20, ETH // 10, None], ids=["top-up", "same", "none"]
 )

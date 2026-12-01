@@ -13,6 +13,7 @@ import pytest
 from backend import logs
 from backend.pipeline.interfaces import GateResult
 from backend.service import jobs as jobs_module
+from backend.service.post_id import text_post_id
 
 from .conftest import auth, schema_errors
 from .test_rate_limits import SMALL
@@ -175,6 +176,16 @@ def test_each_failed_attempt_names_its_post_and_step(events):
     attempts = events("check_attempt_failed")
     assert [(e["step"], e["kind"]) for e in attempts] == [("machine", "error"), ("gate", "error")]
     assert attempts[0]["post_id"] == POST and attempts[1]["post_id"].startswith("text:")
+
+
+def test_a_check_the_model_was_too_busy_for_is_logged_as_busy_and_never_as_check_failed(events):
+    client, pipeline = make(replace(STEADY, external_timeout_s=0.05))
+    with pipeline.inference.prediction():
+        for _ in range(4):
+            assert client.post("/checks", json={"text": "A claim."}).status_code == 503
+    attempts = [(e["step"], e["kind"], e["post_id"]) for e in events("check_attempt_failed")]
+    assert attempts == [("machine", "busy", text_post_id("A claim."))] * 4
+    assert events("check_failed") == []
 
 
 def test_check_failed_is_logged_once_when_the_third_model_failure_is_reached(events):

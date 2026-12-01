@@ -7,6 +7,7 @@ runs in well under that. Every other test runs on STEADY, chapter 4's own limits
 waits, so a busy machine that stalls a step for a moment cannot fail it.
 """
 
+import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
+from backend import logs
 from backend.adapters.memory_store import MemoryStore
 from backend.adapters.store import StoreUnavailable
 from backend.main import create_app
@@ -297,6 +299,44 @@ def test_anything_a_route_throws_is_503_never_500():
     assert schema_errors("Error", response.json()) == []
     assert response.json()["retry_after"] == STEADY.service_retry_after_s
     assert client.app.state.service.metrics.snapshot()["unhandled_error"] == 1
+
+
+def test_the_503_of_an_unhandled_exception_can_be_read_by_a_browser_client(caplog):
+    """It carries the CORS headers of every other answer, for a listed origin alone, and the
+    exception is logged and counted once."""
+    origin = "https://crowdtrust.web.app"
+    client, _ = make(Settings(firebase_project_id="test", allowed_origins=[origin]))
+    client.app.state.service.checks._author = lambda handle: 1 / 0
+    caplog.set_level(logging.INFO, logger=logs.LOGGER)
+    response = client.post("/checks", json={"url": BUSES}, headers={"Origin": origin})
+    assert response.status_code == 503 and schema_errors("Error", response.json()) == []
+    assert response.json()["message"] == "Something went wrong."
+    assert response.headers["Retry-After"] == str(response.json()["retry_after"])
+    assert response.headers["access-control-allow-origin"] == origin
+    exposed = response.headers["access-control-expose-headers"]
+    assert {h.strip() for h in exposed.split(",")} == {"Location", "Retry-After"}
+    raised = [r for r in caplog.records if r.exc_info]
+    assert [(r.getMessage(), r.exc_info[0]) for r in raised] == [
+        ("unhandled error", ZeroDivisionError)
+    ]
+    events = [r.getMessage() for r in caplog.records if '"unhandled_error"' in r.getMessage()]
+    assert len(events) == 1 and '"ZeroDivisionError"' in events[0]
+    assert client.app.state.service.metrics.snapshot()["unhandled_error"] == 1
+    elsewhere = client.post(
+        "/checks",
+        json={"url": BUSES.replace("1845", "1846")},
+        headers={"Origin": "https://elsewhere.example"},
+    )
+    assert elsewhere.status_code == 503
+    assert "access-control-allow-origin" not in elsewhere.headers
+
+
+def test_an_exception_of_a_route_goes_no_further_than_its_503():
+    """Nothing is raised to the server, which would log the same exception again."""
+    client, _ = make()
+    client.app.state.service.checks._author = lambda handle: 1 / 0
+    with TestClient(client.app) as strict:  # raises what reaches the server
+        assert strict.post("/checks", json={"url": BUSES}).status_code == 503
 
 
 # ------------------------------------------------------------------ 4.2.2, concurrency and leases

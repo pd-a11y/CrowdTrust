@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.10.0
+  version: 1.11.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: thirteen public paths for the Chrome extension and the web version, which both use this one
@@ -17,7 +17,10 @@ info:
     operations the statuses the service already sent and they did not list: 400 for a parameter
     outside the contract, 401 for a token that is sent and not valid where the token is optional,
     and 503 for maintenance, a store that does not answer or a failure of the service (system
-    design 4.1.3, 4.2.5, table 4.9, table B-2).
+    design 4.1.3, 4.2.5, table 4.9, table B-2). Version 1.11 changed two rules and no schema: a
+    check the model was too busy for is not counted toward `check_failed` (system design 4.2.4,
+    table 4.9), and a vote needs the consent to the current version of the privacy notice (system
+    design 4.1.7, table B-2).
 
     Conventions
     - The backend computes bands, thresholds and reasons. Clients only display them.
@@ -88,9 +91,13 @@ paths:
 
         A new check is registered on the post for 60 seconds, its lease. If the relevance gate or the
         model does not answer, the check fails with 503 `service_unavailable` and nothing of a result
-        is stored; the next request runs it again at once. If the whole request runs past its limit
-        of 15 seconds, it ends with 503 and the registration stands until its lease ends, after which
-        a new request takes the check over (system design 4.2.1, 4.2.2).
+        is stored; the next request runs it again at once. A check whose prediction had to wait for its
+        turn while other inferences ran, and had no score when its time for the model ran out, whether
+        or not it had started by then, ends the same way: the service is busy, and the model did not
+        fail on the post, so it neither counts toward `check_failed` nor resets the count (system
+        design 4.2.4, table 4.9). If the whole request runs past its limit of 15 seconds, it ends with
+        503 and the registration stands until its lease ends, after which a new request takes the check
+        over (system design 4.2.1, 4.2.2).
 
         Limits: 30 checks per clock minute and D = 1,000 per Malaysian day per IP address, shared
         with the word-level explanation (FR-VT-4). Over the minute's limit the answer is 429
@@ -153,9 +160,11 @@ paths:
             The link cannot be read (`post_unreadable`), a private or deleted post, or X did not respond
             (`reason` is `unavailable`); the web version asks the user to paste the text, or to try again.
             Or the post cannot be checked under the running model version (`check_failed`, system design
-            B.2), which is not worth retrying until the model version changes: three checks of the post in
-            a row ended without the model's score under that version, and the server registers and runs
-            nothing for the post until a new model version is running.
+            B.2), which is not worth retrying until the model version changes: the model failed on the
+            post in three checks in a row under that version (an error, a result that breaks the
+            interface, or its own time limit, for a prediction that did not have to wait), and the server
+            registers and runs nothing for the post until a new model version is running. A check the
+            model was too busy for is answered 503 and does not count.
           content:
             application/json:
               schema:
@@ -283,8 +292,9 @@ paths:
         The response is the first point where this user sees the crowd's numbers and the crowd's
         reason item (FR-VT-5).
 
-        An account votes only once it has agreed to a version of the privacy notice (system design
-        4.1.7); without that record the vote is 403 `consent_required` and nothing is written.
+        An account votes only once it has agreed to the current version of the privacy notice (system
+        design 4.1.7, table B-2); with no record of an agreement, or one to an older version, the vote
+        is 403 `consent_required` and nothing is written.
 
         Limits: 10 votes per clock minute and 100 per Malaysian day per account (FR-VT-4); a refused
         vote counts too.
@@ -315,8 +325,8 @@ paths:
         '403':
           description: >-
             The account's email is not verified (`email_not_verified`), or the account has not agreed to the
-            privacy notice (`consent_required`): the client shows the notice and, once the user agrees,
-            records it with `POST /me/consent` and sends the vote again.
+            current version of the privacy notice (`consent_required`): the client shows the notice and, once
+            the user agrees, records it with `POST /me/consent` and sends the vote again.
           content:
             application/json:
               schema:
@@ -892,8 +902,9 @@ components:
     ServiceUnavailable:
       description: >-
         The service cannot answer now (`service_unavailable`): a service it depends on is down, the model is
-        still loading, another explanation is being worked out on the instance, or the service is in
-        maintenance. `retry_after` says how long to wait; the client shows busy and keeps the input.
+        still loading or busy with other work, another explanation is being worked out on the instance, or the
+        service is in maintenance. `retry_after` says how long to wait; the client shows busy and keeps the
+        input.
       headers:
         Retry-After:
           $ref: '#/components/headers/RetryAfter'

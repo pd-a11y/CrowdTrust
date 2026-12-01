@@ -1,0 +1,22 @@
+# The findings CD's image scan lets through (system design 4.3.3, appendix D.3), read by
+# .github/scripts/image_scan.py. No entry: every HIGH or CRITICAL finding stops the deployment.
+#
+# What may go in: a HIGH or CRITICAL finding in an operating system package of the base image that
+# its distribution has not fixed yet. The script holds an entry to that: once the scan shows a fix,
+# or shows any other kind of package, the finding stops the deployment whatever this file says.
+# What may not: a finding in a Python package (the image's own pip included) or in a front-end
+# one, one with a fix, one nobody has looked up. Those are cleared by an update.
+#
+# An entry names one finding in one package; a finding in several packages needs one for each.
+# All four keys are required, no other is allowed, and a mistake in this file stops the deployment.
+#
+#   [[accepted]]
+#   id = "CVE-2025-12345"     # the last part of the note's name in the scan's error
+#   package = "libfoo1"       # the package's name there
+#   expires = 2027-01-15      # a date without quotes: the last day the entry counts, in UTC
+#   reason = "no fix in Debian 13 yet: https://security-tracker.debian.org/tracker/CVE-2025-12345"
+#
+# How long: as short as the fix is expected to take. From the day after `expires` the finding stops
+# the deployment again, and the entry is renewed or removed. Who reads it: whoever reviews and
+# merges the pull request that adds an entry, against the distribution's tracker; then everyone who
+# opens a CD run, whose log and summary show each finding let through, until when and why.

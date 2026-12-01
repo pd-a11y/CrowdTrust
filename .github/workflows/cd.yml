@@ -91,15 +91,17 @@ jobs:
           gcloud auth configure-docker "$GCP_REGION-docker.pkg.dev" --quiet
           docker push "$IMAGE:$GITHUB_SHA"
           docker push "$IMAGE:main"
-      - name: The image's vulnerability scan; a HIGH or CRITICAL finding stops the deployment here
+      - name: The image's vulnerability scan; a HIGH or CRITICAL finding that is not accepted stops the deployment here
         run: |
           # 4.3, appendix D. Artifact Analysis scans the image once it is pushed (infra/01-project.sh
           # turns the API on); the script waits for the result, at most 15 minutes, before the
-          # database or any revision is touched.
+          # database or any revision is touched. The list is for the base image's findings that
+          # its distribution has not fixed yet, each until a date; its head says what may go in.
           image=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA")
           echo "image: $image"
           ACCESS_TOKEN=$(gcloud auth print-access-token) \
-            python .github/scripts/image_scan.py --project "$GCP_PROJECT_ID" --image "$image" --wait 900
+            python .github/scripts/image_scan.py --project "$GCP_PROJECT_ID" --image "$image" --wait 900 \
+              --accepted .github/image-scan-accepted.toml
       - name: The golden samples, inside the image just built; a failure stops the deployment here
         run: |
           # 4.3.2: each sample through POST /checks of the image's own service, in memory, with the

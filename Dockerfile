@@ -29,8 +29,11 @@ LABEL org.opencontainers.image.title="CrowdTrust API" \
 WORKDIR /app
 
 # The base image's Debian packages, brought up to date at build time: the tag can lag behind
-# Debian's security updates, and CD stops a deployment on any HIGH or CRITICAL finding in the
-# image's scan (4.3, appendix D). The package lists go in the same layer, so the image keeps none.
+# Debian's security updates, and CD stops a deployment on a HIGH or CRITICAL finding in the
+# image's scan (4.3, appendix D), but for one that Debian has not fixed yet and that
+# .github/image-scan-accepted.toml accepts until a date. Nothing is installed with apt, so a Debian
+# package here is always one of the base image. The package lists go in the same layer, so the
+# image keeps none.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade \
     && rm -rf /var/lib/apt/lists/*

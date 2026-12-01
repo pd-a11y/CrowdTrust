@@ -31,6 +31,27 @@ def test_the_environment_variables_are_the_way_in(monkeypatch):
     assert Keys.from_environment() == Keys("h", "s", "r", "f")
 
 
+@pytest.mark.parametrize("around", [("", "\r\n"), ("", "\n"), ("  ", " \t ")])
+def test_the_white_space_around_a_value_is_dropped(monkeypatch, around):
+    """A secret added with a line end (print on Windows writes CR LF) is kept with it by Secret
+    Manager and handed over as it is: the key is the value without it."""
+    before, after = around
+    for name in ("AUDIT_HMAC_KEY", "CHAIN_PRIVATE_KEY", "CHAIN_RPC_URL", "FACTCHECK_API_KEY"):
+        monkeypatch.setenv(name, f"{before}{name.lower()}{after}")
+    assert Keys.from_environment() == Keys(
+        "audit_hmac_key", "chain_private_key", "chain_rpc_url", "factcheck_api_key"
+    )
+
+
+def test_an_empty_value_stays_empty(monkeypatch):
+    """Empty, or white space only: no key, as when the variable is not there."""
+    monkeypatch.setenv("AUDIT_HMAC_KEY", "")
+    monkeypatch.setenv("CHAIN_PRIVATE_KEY", "\r\n")
+    monkeypatch.delenv("CHAIN_RPC_URL", raising=False)
+    monkeypatch.setenv("FACTCHECK_API_KEY", " ")
+    assert Keys.from_environment() == Keys()
+
+
 def test_with_firestore_an_empty_hmac_key_stops_the_start():
     settings = Settings(firebase_project_id="test", store="firestore")
     with pytest.raises(ValueError, match="AUDIT_HMAC_KEY"):

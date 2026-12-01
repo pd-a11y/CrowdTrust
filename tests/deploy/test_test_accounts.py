@@ -166,13 +166,14 @@ PLACEHOLDER = LF.join(
 )
 
 
-def run_script(tmp_path, env_file, *args, placeholders=()):
+def run_script(tmp_path, env_file, *args, placeholders=(), admin_sdk=True):
     """infra/05-test-accounts.sh in a copy of infra/ and config/ (project crowdtrust-test), with a
     `python3` that hands infra/config.py to the real interpreter and, for infra/accounts.py, only
     notes the project it was given and its arguments. Returns the process and those notes.
 
     `placeholders` names the interpreters that are the placeholder instead; the stand-in is then
-    the first of `python3` and `python` that is not one."""
+    the first of `python3` and `python` that is not one. Without `admin_sdk`, the stand-in cannot
+    import firebase_admin, as an interpreter without the backend's packages cannot."""
     root = tmp_path / "repo"
     shutil.copytree(ROOT / "infra", root / "infra")
     (root / "config").mkdir()
@@ -182,10 +183,15 @@ def run_script(tmp_path, env_file, *args, placeholders=()):
     tools = tmp_path / "bin"
     tools.mkdir()
     seen = tmp_path / "accounts.log"
+    if admin_sdk:
+        importing = "exit 0"
+    else:
+        importing = "echo \"ModuleNotFoundError: No module named 'firebase_admin'\" >&2; exit 1"
     python = LF.join(
         [
-            'case "$1" in',
-            f'  */accounts.py) shift; echo "$GCP_PROJECT_ID $*" >> "{seen.as_posix()}" ;;',
+            'case "$1 $2" in',
+            f'  "-c import firebase_admin") {importing} ;;',
+            f'  */accounts.py*) shift; echo "$GCP_PROJECT_ID $*" >> "{seen.as_posix()}" ;;',
             f'  *) exec "{pathlib.Path(sys.executable).as_posix()}" "$@" ;;',
             "esac",
             "",
@@ -261,3 +267,15 @@ def test_no_real_address_is_in_the_repository():
         text = path.read_text(encoding="utf-8")
         found = [m for m in address.findall(text) if not m.endswith(".gserviceaccount.com")]
         assert found == [], path
+
+
+@needs_bash
+def test_a_python_without_the_admin_sdk_stops_the_script_before_accounts_py(tmp_path):
+    """The first Python on PATH can be one without the backend's packages (Anaconda's, say):
+    the script names it and says what to do, rather than end in an ImportError."""
+    done, seen = run_script(tmp_path, None, "accounts", VERIFIED, UNVERIFIED, admin_sdk=False)
+    assert done.returncode == 1
+    assert seen == []
+    assert "python3 (" in done.stderr and "cannot import firebase_admin" in done.stderr
+    assert "-m pip install -r backend/requirements.txt" in done.stderr
+    assert "first on PATH" in done.stderr

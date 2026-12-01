@@ -76,3 +76,32 @@ grant_project_role() { # member, role
     --condition None --quiet >/dev/null
   echo "$2 -> $1"
 }
+
+# Google Cloud refuses a change to a resource while an earlier change to it is still settling, with
+# ABORTED: a database's settings, for one, in the first moments after the database is created. Such
+# a command is tried again, SETTLE_TRIES times in all, SETTLE_WAIT_S seconds apart. Any other
+# failure, and the last refusal, end with the command's own message and status. What the command
+# prints is passed on as it is.
+SETTLE_TRIES=8
+SETTLE_WAIT_S=15
+once_settled() { # command...
+  local try=1 errors status
+  while true; do
+    status=0
+    { errors="$("$@" 2>&1 >&3)"; } 3>&1 || status=$?
+    if [ "$status" -eq 0 ]; then
+      if [ -n "$errors" ]; then printf '%s\n' "$errors" >&2; fi
+      return 0
+    fi
+    if [[ "$errors" != *ABORTED* ]] || [ "$try" -ge "$SETTLE_TRIES" ]; then
+      printf '%s\n' "$errors" >&2
+      if [[ "$errors" == *ABORTED* ]]; then
+        echo "Refused $try times while an earlier change settles. Run the script again in a few minutes: it finds what exists." >&2
+      fi
+      return "$status"
+    fi
+    echo "refused while an earlier change settles (try $try of $SETTLE_TRIES): again in $SETTLE_WAIT_S s" >&2
+    sleep "$SETTLE_WAIT_S"
+    try=$((try + 1))
+  done
+}

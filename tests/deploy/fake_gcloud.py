@@ -1,6 +1,7 @@
 """A stand-in for the part of `gcloud` that infra/06-monitoring.sh calls, over a JSON file of what
 the project holds: log-based metrics, alert policies, notification channels, uptime checks and
-budgets. tests/deploy/test_monitoring.py runs the script against it.
+budgets; and the SDK's own list of its components. tests/deploy/test_monitoring.py runs the script
+against it.
 
     python fake_gcloud.py STATE CALLS ARG...
 
@@ -8,7 +9,8 @@ STATE is the JSON file of the project, read and written back; CALLS gets one JSO
 (the arguments as a list). Flags come as --name=value, as the script writes them. A command it
 does not know succeeds and does nothing, as `services enable` does here. A `describe` of what is
 missing, or a `create` of what exists, fails, which is the behaviour the script must not rely on
-being otherwise.
+being otherwise. `monitoring uptime create` refuses a flag that takes a value and is given none,
+as gcloud does.
 
 Two environment variables make it misbehave, for the tests of what the script does then. Each
 names commands by their words, as in `monitoring policies list`, separated by semicolons:
@@ -111,12 +113,56 @@ def channels(state, command, args):
     return 0, ""
 
 
+# The flags of `monitoring uptime create` that take a value, as the SDK's help text lists them
+# (--name=VALUE). gcloud stops at one given without its value. The script writes every flag as
+# --name=value, so here such a flag without `=` is refused whatever follows it; gcloud itself would
+# also take the next argument as the value, a form the script never uses.
+UPTIME_VALUE_FLAGS = {
+    "synthetic-target",
+    "group-id",
+    "group-type",
+    "resource-labels",
+    "resource-type",
+    "body",
+    "content-type",
+    "custom-content-type",
+    "headers",
+    "mask-headers",
+    "password",
+    "path",
+    "pings-count",
+    "port",
+    "protocol",
+    "request-method",
+    "service-agent-auth",
+    "username",
+    "validate-ssl",
+    "status-classes",
+    "status-codes",
+    "matcher-content",
+    "matcher-type",
+    "json-path",
+    "json-path-matcher-type",
+    "period",
+    "regions",
+    "timeout",
+    "user-labels",
+}
+
+
 def uptime(state, command, args):
     held = state["uptime"]
     if command == "list-configs":
         wanted = quoted(flags(args).get("filter", ""), "displayName")
         return 0, "\n".join(c["name"] for c in held if c["displayName"] == wanted)
     if command == "create":
+        for arg in args:
+            if arg.startswith("--") and arg[2:] in UPTIME_VALUE_FLAGS:
+                sys.stderr.write(
+                    "ERROR: (gcloud.monitoring.uptime.create) argument "
+                    f"{arg}: expected one argument\n"
+                )
+                return 2, ""
         number = len(held) + 1
         held.append(
             {
@@ -170,7 +216,17 @@ def answer(state, args):
         return uptime(state, command, args)
     if group == "billing budgets":
         return budgets(state, command, args)
+    if group == "components list":
+        return components(args)
     return 0, ""
+
+
+def components(args):
+    """The SDK here has its beta component: `components list --only-local-state` with the filter
+    on its id prints it. FAKE_GCLOUD_SILENT makes it an SDK without one, FAKE_GCLOUD_FAILS an SDK
+    without a component manager."""
+    asked = flags(args).get("filter") == "id=beta" and "--only-local-state" in args
+    return 0, "beta" if asked else ""
 
 
 def main() -> int:

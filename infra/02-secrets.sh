@@ -2,7 +2,7 @@
 # Once per project: the four secrets of system design 4.1.7, as empty containers in Secret Manager,
 # each readable by the service that needs it (the public service two, the internal one all four)
 # and listable (not readable) by CD. The values are added by an admin from
-# a shell and never pass through the repository (NFR-SC-2, NFR-SC-6):
+# a POSIX shell, without a line end, and never pass through the repository (NFR-SC-2, NFR-SC-6):
 #
 #   printf '%s' "$VALUE" | gcloud secrets versions add audit-hmac-key --data-file=- --project <id>
 #
@@ -50,10 +50,12 @@ done
 
 cat <<EOF
 
-Add each value once, from a shell, as above:
+Add each value once, from a POSIX shell (Git Bash on Windows: PowerShell adds a line end to what
+it pipes to a program), as above, with no line end; the services drop white space at both ends
+of a value in any case.
 
   audit-hmac-key     the key behind the posts' pseudonyms (4.1.8); 32 random bytes:
-                       python -c "import secrets; print(secrets.token_hex(32))"
+    python -c "import secrets, sys; sys.stdout.write(secrets.token_hex(32))" | gcloud secrets versions add audit-hmac-key --data-file=- --project <id>
                      needed before the first deployment, by both services (neither starts
                      without it); its loss or rotation changes every post_key
   chain-private-key  the internal service's Sepolia signing key, 0x + 64 hex, from a wallet with

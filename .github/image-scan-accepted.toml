@@ -20,3 +20,49 @@
 # the deployment again, and the entry is renewed or removed. Who reads it: whoever reviews and
 # merges the pull request that adds an entry, against the distribution's tracker; then everyone who
 # opens a CD run, whose log and summary show each finding let through, until when and why.
+
+# Found by the scan of 1 December 2026, all in the base image's packages of Debian 13. Debian brings
+# fixes with a point release, about every two months (the last on 21 November 2026, so the next is
+# due in January), or with a security update before it; the image's build takes both.
+
+[[accepted]]
+id = "CVE-2026-107493"
+package = "openssl"
+expires = 2027-01-31
+reason = "No fix in any Debian release yet, postponed to a future update in Debian 13; OpenSSL rates it Low. Only a program that gives PEM_X509_INFO_read_bio_ex() a stack of its own is affected, and Python's ssl never calls it: https://security-tracker.debian.org/tracker/CVE-2026-107493"
+
+[[accepted]]
+id = "CVE-2026-107496"
+package = "openssl"
+expires = 2027-01-31
+reason = "No fix in any Debian release yet, postponed to a future update in Debian 13; OpenSSL rates it Low. Only a program that encrypts CMS messages is affected, not TLS, and the service encrypts none: https://security-tracker.debian.org/tracker/CVE-2026-107496"
+
+[[accepted]]
+id = "CVE-2026-84786"
+package = "openssl"
+expires = 2027-01-31
+reason = "No fix in any Debian release yet, postponed to a future update in Debian 13; OpenSSL rates it Low. Only a TLS client that turns on DANE is affected, and Python's ssl has no DANE: https://security-tracker.debian.org/tracker/CVE-2026-84786"
+
+[[accepted]]
+id = "CVE-2026-54369"
+package = "acl"
+expires = 2027-01-31
+reason = "To be fixed in a point release of Debian 13. A local attack on a privileged program that follows a path the attacker controls; the container runs one unprivileged user, and no such program: https://security-tracker.debian.org/tracker/CVE-2026-54369"
+
+[[accepted]]
+id = "CVE-2026-54370"
+package = "acl"
+expires = 2027-01-31
+reason = "To be fixed in a point release of Debian 13. A local attack on getfacl, setfacl or chacl run by a privileged user; the container runs one unprivileged user, and none of them: https://security-tracker.debian.org/tracker/CVE-2026-54370"
+
+[[accepted]]
+id = "CVE-2026-54371"
+package = "attr"
+expires = 2027-01-31
+reason = "To be fixed in a point release of Debian 13. A local attack on getfattr or setfattr run by a privileged user; the container runs one unprivileged user, and neither of them: https://security-tracker.debian.org/tracker/CVE-2026-54371"
+
+[[accepted]]
+id = "CVE-2026-9538"
+package = "perl"
+expires = 2027-01-31
+reason = "Postponed in Debian 13 as a minor issue. It is in Archive::Tar, which Debian ships in perl-modules, not in the base image's perl-base, and the service runs no Perl: https://security-tracker.debian.org/tracker/CVE-2026-9538"

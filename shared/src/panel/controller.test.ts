@@ -3,11 +3,11 @@ import type { Api } from '../api/client';
 import { ApiError } from '../api/errors';
 import type { CheckRequest, Result } from '../api/types';
 import { localFeedback } from '../feedback';
-import { Panel, type LastSeen, type PanelHost } from './controller';
+import { Panel, type CheckInput, type LastSeen, type PanelHost } from './controller';
 
 interface Options {
   lastSeen?: LastSeen;
-  getPost?: () => Promise<Result>;
+  getPost?: (id: string, o?: { signal?: AbortSignal }) => Promise<Result>;
   host?: Partial<PanelHost>;
 }
 
@@ -454,4 +454,458 @@ test('Clear data on this device says it is done where its button was (19d)', asy
   expect(cleared).toBe(1);
   expect(text(root, '.ct-account__done')).toBe('Data on this device cleared.');
   expect(root.querySelectorAll('.ct-account .ct-button--text')).toHaveLength(1);
+});
+
+// The panel accepts only the current request, and the same post again is the check on its way (4.1.3, 4.3.2, B.5).
+describe('a check submitted while one runs', () => {
+  const ID = '1845000000000000000';
+  const LINK = `https://x.com/sample_city_news/status/${ID}`;
+  const input = (request: CheckRequest): CheckInput => ({ request, draft: { handle: null, date: null, text: request.url ?? request.text ?? '', pasted: false } });
+
+  /** Every check waits to be answered or refused by the test; a signal that is aborted refuses it, as the client does. */
+  function waiting(options: Options = {}) {
+    const checks: { answer(result: Result): void; refuse(error: unknown): void; signal?: AbortSignal }[] = [];
+    const s = setup(
+      (_, signal) =>
+        new Promise<Result>((answer, refuse) => {
+          checks.push({ answer, refuse, signal });
+          signal?.addEventListener('abort', () => refuse(new ApiError(0, 'aborted')));
+        }),
+      options,
+    );
+    return { ...s, checks };
+  }
+
+  test.each([
+    ['the same link', LINK, LINK],
+    ['twitter.com', LINK, `https://twitter.com/sample_city_news/status/${ID}`],
+    ['www.', LINK, `https://www.x.com/sample_city_news/status/${ID}`],
+    ['mobile.', LINK, `https://mobile.twitter.com/sample_city_news/status/${ID}`],
+    ['http and capitals', LINK, `HTTP://X.com/sample_city_news/status/${ID}`],
+    ['a query', LINK, `${LINK}?s=20&t=abc`],
+    ['a fragment', LINK, `${LINK}#m`],
+    ['a photo of it', LINK, `${LINK}/photo/1`],
+    ['another handle, which X ignores', LINK, `https://x.com/i/status/${ID}`],
+    ['space around it', LINK, ` ${LINK} `],
+    ['the same link to another site', 'https://example.com/a', 'https://example.com/a'],
+    ['that link with space around it', 'https://example.com/a', ' https://example.com/a\n'],
+  ])('the same post by its link (%s) sends nothing and leaves the screen as it is', async (_, first, second) => {
+    const { panel, root, checks, requests, results } = waiting();
+    void panel.run(input({ url: first }));
+    const screen = root.firstElementChild;
+    await panel.run(input({ url: second, page_text: 'What the page shows.' }));
+    expect(requests).toEqual([{ url: first }]);
+    expect(checks[0]!.signal?.aborted).toBe(false);
+    expect(root.firstElementChild).toBe(screen);
+    expect(results).toEqual([null]);
+    checks[0]!.answer(f.b13());
+    await settle();
+    expect(text(root, '#verdict-title')).toBe('Trust Index 51 out of 100: Uncertain');
+  });
+
+  test('the same text, as the box sends it, too', async () => {
+    const { panel, requests } = waiting();
+    panel.checkText(f.texts.buses);
+    panel.checkText(`  ${f.texts.buses}\n`);
+    await panel.run(input({ text: `${f.texts.buses} ` }));
+    expect(requests).toEqual([{ text: f.texts.buses }]);
+  });
+
+  test.each<[string, CheckRequest, CheckRequest]>([
+    ['another status', { url: LINK }, { url: `${LINK}1` }],
+    ['another link', { url: 'https://example.com/a' }, { url: 'https://example.com/b' }],
+    ['another text', { text: 'One.' }, { text: 'Two.' }],
+    ['a text that reads like the link', { url: LINK }, { text: LINK }],
+    ['a text that reads like a link to another site', { url: 'https://example.com/a' }, { text: 'https://example.com/a' }],
+    ['a text in other letters', { text: 'One.' }, { text: 'one.' }],
+    ['Check anyway', { url: LINK }, { url: LINK, override_gate: true }],
+    ['the check without it, after Check anyway', { text: 'One.', override_gate: true }, { text: 'One.', override_gate: false }],
+  ])('%s is another check: the one on its way is called off', async (_, first, second) => {
+    const { panel, checks, requests } = waiting();
+    void panel.run(input(first));
+    void panel.run(input(second));
+    expect(requests).toEqual([first, second]);
+    expect(checks.map((c) => c.signal?.aborted)).toEqual([true, false]);
+  });
+
+  test('override_gate left out is override_gate false', async () => {
+    const { panel, requests } = waiting();
+    void panel.run(input({ url: LINK, override_gate: false }));
+    await panel.run(input({ url: LINK }));
+    expect(requests).toHaveLength(1);
+  });
+
+  test('A, then B: only B is shown, also when A’s answer comes after it', async () => {
+    const answers: ((result: Result) => void)[] = [];
+    // A service whose answer can't be called off.
+    const { panel, root, results } = setup(() => new Promise((answer) => answers.push(answer)));
+    void panel.run(input({ url: f.urls.a }));
+    void panel.run(input({ url: f.urls.b }));
+    answers[1]!(f.b13());
+    await settle();
+    expect(text(root, '#verdict-title')).toBe('Trust Index 51 out of 100: Uncertain');
+    answers[0]!(f.a13());
+    await settle();
+    expect(text(root, '#verdict-title')).toBe('Trust Index 51 out of 100: Uncertain');
+    expect(results.filter(Boolean).map((r) => r!.post.post_id)).toEqual([f.ids.b]);
+  });
+
+  test('A’s late answer that can’t be drawn says nothing over B', async () => {
+    const answers: ((result: Result) => void)[] = [];
+    const { panel, root } = setup(() => new Promise((answer) => answers.push(answer)));
+    void panel.run(input({ url: f.urls.a }));
+    void panel.run(input({ url: f.urls.b }));
+    answers[0]!({ ...f.a13(), score: { ...f.a13().score!, band: 'mostly_fake' as never } });
+    await settle();
+    expect(text(root, 'h1')).toBe('Checking this post…');
+    expect(root.querySelector('.ct-alert')).toBeNull();
+  });
+
+  test('A, then B while what A’s result needs is read: only B is shown, and A’s score is not marked as seen', async () => {
+    let read!: (score: number | null) => void;
+    const seen: string[] = [];
+    const lastSeen: LastSeen = { get: (id) => (id === f.ids.a ? new Promise((r) => (read = r)) : Promise.resolve(null)), set: async (id) => void seen.push(id) };
+    const { panel, root, checks, results } = waiting({ lastSeen });
+    void panel.run(input({ url: f.urls.a }));
+    checks[0]!.answer(f.a13());
+    await settle();
+    void panel.run(input({ url: f.urls.b }));
+    read(null);
+    await settle();
+    expect(text(root, 'h1')).toBe('Checking this post…');
+    expect(panel.currentResult).toBeNull();
+    checks[1]!.answer(f.b13());
+    await settle();
+    expect(results.filter(Boolean).map((r) => r!.post.post_id)).toEqual([f.ids.b]);
+    expect(seen).toEqual([f.ids.b]);
+  });
+
+  test('B, then A again: A is checked anew, and then left to that check', async () => {
+    const { panel, requests } = waiting();
+    void panel.run(input({ url: f.urls.a }));
+    void panel.run(input({ url: f.urls.b }));
+    await settle();
+    void panel.run(input({ url: f.urls.a }));
+    await settle();
+    // A's first check and B's have settled by now, aborted: neither ends what A's second holds.
+    await panel.run(input({ url: f.urls.a }));
+    expect(requests).toEqual([{ url: f.urls.a }, { url: f.urls.b }, { url: f.urls.a }]);
+  });
+
+  const again = async (panel: Panel, requests: CheckRequest[]) => {
+    void panel.run(input({ url: LINK }));
+    await settle();
+    return requests.length;
+  };
+
+  test.each<[string, (c: { answer(result: Result): void; refuse(error: unknown): void }, s: { panel: Panel; root: Element }) => void]>([
+    ['its result', (c) => c.answer(f.b13())],
+    ['a result this version can’t draw', (c) => c.answer({ ...f.b13(), score: { ...f.b13().score!, band: 'mostly_real' as never } })],
+    ['an error', (c) => c.refuse(new ApiError(503, 'service_unavailable'))],
+    ['an error that isn’t the API’s', (c) => c.refuse(new TypeError('x is undefined'))],
+    ['a post that can’t be read', (c) => c.refuse(new ApiError(422, 'post_unreadable', 'deleted'))],
+    ['Cancel', (_, { root }) => root.querySelector<HTMLButtonElement>('#checking-cancel')!.click()],
+    ['a new check', (_, { panel }) => panel.newCheck()],
+  ])('after %s the same post is checked again', async (_, settles) => {
+    const { panel, root, checks, requests } = waiting();
+    void panel.run(input({ url: LINK }));
+    settles(checks[0]!, { panel, root });
+    await settle();
+    expect(await again(panel, requests)).toBe(2);
+  });
+
+  test.each<[string, (s: { panel: Panel; root: Element }) => void]>([
+    ['Cancel', ({ root }) => root.querySelector<HTMLButtonElement>('#checking-cancel')!.click()],
+    ['a new check', ({ panel }) => panel.newCheck()],
+  ])('after %s it is checked again at once, though the old request has not ended yet', async (_, stop) => {
+    const { panel, root, requests } = setup(() => new Promise(() => {}));
+    void panel.run(input({ url: LINK }));
+    stop({ panel, root });
+    expect(await again(panel, requests)).toBe(2);
+  });
+
+  test('until the result is drawn it is still that check; a host that throws at it doesn’t end the checks', async () => {
+    let throws = true;
+    const onResult = (result: Result | null) => {
+      if (result && throws) throw new Error('host');
+    };
+    const { panel, root, checks, requests } = waiting({ host: { onResult } });
+    void panel.run(input({ url: LINK }));
+    checks[0]!.answer(f.b13());
+    await panel.run(input({ url: LINK }));
+    expect(requests).toHaveLength(1);
+    await settle();
+    expect(text(root, '.ct-alert')).toContain('This version can’t show the answer.');
+    throws = false;
+    expect(await again(panel, requests)).toBe(2);
+  });
+
+  test('a throw while the checking screen is drawn, before anything is sent, too', async () => {
+    let throws = true;
+    const onResult = () => {
+      if (throws) throw new Error('host');
+    };
+    const { panel, requests } = setup(async () => f.b13(), { host: { onResult } });
+    await expect(panel.run(input({ url: LINK }))).rejects.toThrow('host');
+    expect(requests).toEqual([]);
+    throws = false;
+    expect(await again(panel, requests)).toBe(1);
+  });
+});
+
+describe('a row of Your votes whose post comes late', () => {
+  function opened(getPost: Options['getPost'], lastSeen?: LastSeen) {
+    const s = setup(async () => f.b13(), { getPost, lastSeen });
+    s.panel.showAccount('sample.reader@example.com', 'google');
+    s.panel.showVotes(f.myVotes());
+    return s;
+  }
+  const title = (root: Element) => text(root, '.ct-appbar__title');
+
+  test('is drawn while the list is open', async () => {
+    const { panel } = opened(async () => f.a13());
+    await panel.openPost(f.ids.a);
+    expect(panel.currentResult).toEqual(f.a13());
+    expect(panel.current.kind).toBe('result');
+  });
+
+  test.each([
+    ['the post', (answer: () => void) => answer(), undefined],
+    ['its error', undefined, (refuse: () => void) => refuse()],
+  ])('once the reader has gone back, %s is dropped', async (_, answers, refuses) => {
+    let answer!: () => void;
+    let refuse!: () => void;
+    const { panel, root, results } = opened(
+      () =>
+        new Promise<Result>((resolve, reject) => {
+          answer = () => resolve(f.a13());
+          refuse = () => reject(new ApiError(503, 'service_unavailable'));
+        }),
+    );
+    const open = panel.openPost(f.ids.a);
+    root.querySelector<HTMLAnchorElement>('.ct-appbar a')!.click();
+    answers?.(answer);
+    refuses?.(refuse);
+    await open;
+    expect(title(root)).toBe('Account');
+    expect(panel.currentResult).toBeNull();
+    expect(results).toEqual([]);
+  });
+
+  test('dropped also while what its result needs is read', async () => {
+    let read!: (score: number | null) => void;
+    const { panel, root, results } = opened(async () => f.a13(), { get: () => new Promise((r) => (read = r)), set: async () => {} });
+    const open = panel.openPost(f.ids.a);
+    await settle();
+    root.querySelector<HTMLAnchorElement>('.ct-appbar a')!.click();
+    read(null);
+    await open;
+    expect(title(root)).toBe('Account');
+    expect(results).toEqual([]);
+    // The list's page was not taken from under the reader: Back goes on.
+    root.querySelector<HTMLAnchorElement>('.ct-appbar a')!.click();
+    expect(text(root, 'h1')).toBe('New check');
+  });
+
+  test('once the reader has gone back, one this version can’t draw says nothing over the account page', async () => {
+    let answer!: (result: Result) => void;
+    const { panel, root } = opened(() => new Promise((r) => (answer = r)));
+    const open = panel.openPost(f.ids.a);
+    root.querySelector<HTMLAnchorElement>('.ct-appbar a')!.click();
+    answer({ ...f.a13(), score: { ...f.a13().score!, band: 'mostly_fake' as never } });
+    await open;
+    expect(title(root)).toBe('Account');
+  });
+
+  /** Every row's post waits to be answered or refused by the test. */
+  function rows() {
+    const asked: { id: string; answer(result: Result): void; refuse(error: unknown): void; signal?: AbortSignal }[] = [];
+    const s = opened((id, o) => new Promise((answer, refuse) => asked.push({ id, answer, refuse, signal: o?.signal })));
+    return { ...s, asked };
+  }
+
+  test.each<[string, (row: { answer(result: Result): void; refuse(error: unknown): void }) => void]>([
+    ['answered', (row) => row.answer(f.a13())],
+    ['answered with what this version can’t draw', (row) => row.answer({ ...f.a13(), score: { ...f.a13().score!, band: 'mostly_fake' as never } })],
+    ['refused', (row) => row.refuse(new ApiError(503, 'service_unavailable'))],
+  ])('two rows tapped: the last one is shown, also when the first is %s first', async (_, settles) => {
+    const { panel, root, asked, results } = rows();
+    void panel.openPost(f.ids.a);
+    void panel.openPost(f.ids.b);
+    expect(asked.map((row) => row.signal?.aborted)).toEqual([true, false]);
+    settles(asked[0]!);
+    await settle();
+    expect(title(root)).toBe('Your votes');
+    asked[1]!.answer(f.b13());
+    await settle();
+    expect(results.filter(Boolean).map((r) => r!.post.post_id)).toEqual([f.ids.b]);
+  });
+
+  test.each<[string, (panel: Panel) => void]>([
+    ['a check', (panel) => panel.checkText(f.urls.b)],
+    ['a new check', (panel) => panel.newCheck()],
+  ])('%s ends the read of a row', async (_, next) => {
+    const { panel, asked } = rows();
+    void panel.openPost(f.ids.a);
+    next(panel);
+    expect(asked[0]!.signal?.aborted).toBe(true);
+  });
+
+  test('Score history is the one of the post opened, not of the post before it', async () => {
+    const getHistory = vi.fn(async () => f.history.b14);
+    const { panel, root } = setup(async () => f.a13(), { host: { api: { check: async () => ({ result: f.a13(), fromCache: false }), getHistory, getPost: async () => f.b13() } as unknown as Api } });
+    const history = async () => {
+      root.querySelector<HTMLAnchorElement>('.ct-links a:last-child')!.click();
+      await settle();
+      expect(title(root)).toBe('Score history');
+    };
+    panel.checkText(f.urls.a);
+    await settle();
+    await history();
+    await panel.openPost(f.ids.b);
+    await history();
+    expect(getHistory.mock.calls).toEqual([[f.ids.a], [f.ids.b]]);
+  });
+
+  test('the result the list was opened over is gone: one updated under Details is the one Back shows', async () => {
+    const { panel, root } = setup(async () => f.a13(), { getPost: async () => f.b13() });
+    panel.checkText(f.urls.a);
+    await settle();
+    panel.showAccount('sample.reader@example.com', 'google');
+    panel.showVotes(f.myVotes());
+    await panel.openPost(f.ids.b);
+    root.querySelector<HTMLAnchorElement>('.ct-links a:first-child')!.click();
+    await settle();
+    expect(panel.current.kind).toBe('details');
+    panel.update(f.b13(true));
+    root.querySelector<HTMLAnchorElement>('.ct-appbar a')!.click();
+    const view = panel.current;
+    expect(view.kind === 'result' && view.result).toEqual(f.b13(true));
+  });
+});
+
+test('the history read for the change line (13) is the one Score history shows: it is read once', async () => {
+  const getHistory = vi.fn(async () => f.history.b14);
+  const { panel, root } = setup(async () => f.b14(), {
+    lastSeen: { get: async () => 51, set: async () => {} },
+    host: { api: { check: async () => ({ result: f.b14(), fromCache: false }), getHistory } as unknown as Api },
+  });
+  panel.checkText(f.urls.b);
+  await settle();
+  root.querySelector<HTMLAnchorElement>('.ct-links a:last-child')!.click();
+  await settle();
+  expect(text(root, '.ct-appbar__title')).toBe('Score history');
+  expect(getHistory).toHaveBeenCalledTimes(1);
+});
+
+test('a score that can’t be stored as seen doesn’t keep the result from the reader', async () => {
+  const { panel, root } = setup(async () => f.b13(), { lastSeen: { get: async () => null, set: () => Promise.reject(new Error('storage')) } });
+  panel.checkText(f.urls.b);
+  await settle();
+  expect(text(root, '#verdict-title')).toBe('Trust Index 51 out of 100: Uncertain');
+});
+
+test('an update with another post’s answer that this version can’t draw says nothing over the open one; its own gives 20e', async () => {
+  const { panel, root } = setup(async () => f.b13());
+  await panel.showResult(f.b13());
+  const screen = root.firstElementChild;
+  panel.update({ ...f.a13(), score: { ...f.a13().score!, band: 'mostly_fake' as never } });
+  expect(root.firstElementChild).toBe(screen);
+  panel.update({ ...f.b13(), post: undefined as never });
+  expect(text(root, '.ct-alert')).toContain('This version can’t show the answer.');
+  await panel.showResult(f.b13());
+  panel.update({ ...f.b13(), score: { ...f.b13().score!, band: 'mostly_fake' as never } });
+  expect(text(root, '.ct-alert')).toContain('This version can’t show the answer.');
+});
+
+// The checking screen has the Menu, and the Menu leads to Your votes: the row tapped there is the current request (4.1.3).
+describe('a row of Your votes tapped while a check runs', () => {
+  const input = (url: string): CheckInput => ({ request: { url }, draft: { handle: null, date: null, text: url, pasted: false } });
+
+  function checkingA() {
+    const checks: { answer(result: Result): void; refuse(error: unknown): void; signal?: AbortSignal }[] = [];
+    const posts: { answer(result: Result): void; refuse(error: unknown): void }[] = [];
+    // A service whose answers can't be called off.
+    const s = setup((_, signal) => new Promise((answer, refuse) => checks.push({ answer, refuse, signal })), {
+      getPost: () => new Promise((answer, refuse) => posts.push({ answer, refuse })),
+    });
+    void s.panel.run(input(f.urls.a));
+    s.panel.showAccount('sample.reader@example.com', 'google');
+    s.panel.showVotes(f.myVotes());
+    const open = s.panel.openPost(f.ids.b);
+    return { ...s, checks, posts, open };
+  }
+  const back = (root: Element) => root.querySelector<HTMLAnchorElement>('.ct-appbar a')!.click();
+  const title = (root: Element) => text(root, '.ct-appbar__title');
+  const VERDICT_B = 'Trust Index 51 out of 100: Uncertain';
+
+  test('the check is called off at the tap, and its answer is not drawn over the list, nor over the post', async () => {
+    const { root, checks, posts, open, results } = checkingA();
+    expect(checks[0]!.signal?.aborted).toBe(true);
+    checks[0]!.answer(f.a13());
+    await settle();
+    expect(title(root)).toBe('Your votes');
+    posts[0]!.answer(f.b13());
+    await open;
+    expect(text(root, '#verdict-title')).toBe(VERDICT_B);
+    expect(results.filter(Boolean).map((r) => r!.post.post_id)).toEqual([f.ids.b]);
+  });
+
+  test.each<[string, (check: { answer(result: Result): void; refuse(error: unknown): void }) => void]>([
+    ['answer', (check) => check.answer(f.a13())],
+    ['failure', (check) => check.refuse(new ApiError(503, 'service_unavailable'))],
+  ])('the check’s late %s leaves the post that was opened', async (_, settles) => {
+    const { root, checks, posts, open } = checkingA();
+    posts[0]!.answer(f.b13());
+    await open;
+    settles(checks[0]!);
+    await settle();
+    expect(text(root, '#verdict-title')).toBe(VERDICT_B);
+  });
+
+  test('with the post open, the post that was checked is checked anew when it is tapped', async () => {
+    const { panel, root, posts, open, requests } = checkingA();
+    posts[0]!.answer(f.b13());
+    await open;
+    void panel.run(input(f.urls.a));
+    expect(requests).toEqual([{ url: f.urls.a }, { url: f.urls.a }]);
+    expect(text(root, 'h1')).toBe('Checking this post…');
+  });
+
+  test('when the row can’t be read, Check sends that post too', async () => {
+    const { root, posts, open, requests } = checkingA();
+    posts[0]!.refuse(new ApiError(503, 'service_unavailable'));
+    await open;
+    box(root).value = f.urls.a;
+    enter(root);
+    expect(requests).toEqual([{ url: f.urls.a }, { url: f.urls.a }]);
+    expect(text(root, 'h1')).toBe('Checking this post…');
+  });
+
+  test('Back finds the box with the check’s link, as after Cancel, and Check asks again', async () => {
+    const { root, requests } = checkingA();
+    back(root);
+    expect(title(root)).toBe('Account');
+    back(root);
+    expect(text(root, 'h1')).toBe('New check');
+    expect(box(root).value).toBe(f.urls.a);
+    expect(root.querySelector('.ct-alert')).toBeNull();
+    enter(root);
+    expect(requests).toEqual([{ url: f.urls.a }, { url: f.urls.a }]);
+  });
+
+  test('without a row tapped, Back finds the check still running', async () => {
+    const { panel, root, checks, requests } = (() => {
+      const checks: { answer(result: Result): void; signal?: AbortSignal }[] = [];
+      return { ...setup((_, signal) => new Promise((answer) => checks.push({ answer, signal }))), checks };
+    })();
+    void panel.run(input(f.urls.a));
+    panel.showAccount('sample.reader@example.com', 'google');
+    panel.showVotes(f.myVotes());
+    back(root);
+    back(root);
+    expect(text(root, 'h1')).toBe('Checking this post…');
+    expect(checks[0]!.signal?.aborted).toBe(false);
+    expect(requests).toHaveLength(1);
+  });
 });

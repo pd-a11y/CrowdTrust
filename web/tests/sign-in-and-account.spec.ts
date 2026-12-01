@@ -260,6 +260,25 @@ test('28c: Get a new link opens Reset your password', async ({ page }) => {
   await expect(page.getByRole('dialog', { name: 'Reset your password' })).toBeVisible();
 });
 
+test('26 is there while Your votes are still read, with Sign out and Delete account; the votes come into their section', async ({ page }) => {
+  await signIn(page);
+  let release!: () => void;
+  const released = new Promise<void>((r) => (release = r));
+  await page.route('**/me/votes', async (route) => {
+    await released;
+    await route.fallback();
+  });
+  await page.goto('/account.html');
+  await expect(page.locator('.ct-account__email')).toHaveText(EMAIL);
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await expect(page.locator('.ct-webaccount__votes')).toHaveText('Your votes');
+  await page.getByRole('button', { name: 'Delete account' }).click();
+  release();
+  await loaded(page);
+  await expect(page.getByRole('dialog', { name: 'Delete your account?' })).toBeVisible();
+  await expect(page.locator('.ct-webaccount__votes .ct-needs__row')).not.toHaveCount(0);
+});
+
 test('Your votes rows open the post', async ({ page }) => {
   await signIn(page);
   await page.goto('/account.html');

@@ -18,7 +18,7 @@ The extension and the website show the same result panel, call the same API and 
 
 | Folder | Contents |
 |---|---|
-| `api/` | The API client, polling a running check, errors, the generated types, and in `types.ts` their names as the client uses them (contract v1.5: `blended_band`, `check_failed`, the `correction` cause, the word details' answer, which `explanation()` asks for) |
+| `api/` | The API client, its retries, polling a running check, errors, the generated types, and in `types.ts` their names as the client uses them (contract v1.5: `blended_band`, `check_failed`, the `correction` cause, the word details' answer, which `explanation()` asks for) |
 | `auth/` | `AuthPort`, the vote flow (sheets, consent, pending vote, the Menu, Report a problem), the Firebase adapter's shared half and the fake sign-in used by tests and the mock |
 | `feedback.ts` | Where Was this explanation helpful? (FR-CL-7) and Report a problem (FR-CL-8) go: a port; `apiFeedback` sends them to the API and keeps the reader's own answer on the device, so the thumb stays pressed; `localFeedback` is device-only, for a host without the API |
 | `model/` | Input parsing, the copy rules computed on the client (band lines, the calibration note, signed values, dates) and what this version knows of the API's values: a result it can't draw gives 20e, an unknown detail is left out; in `words.ts`, the words of an answer it can show, their groups and bars |
@@ -28,6 +28,10 @@ The extension and the website show the same result panel, call the same API and 
 | `test/` | Markup parity with the screen files, and the states each fixture renders |
 
 Every request names its client in `X-Client-Version` (system design 4.1.3): `extension-` and the manifest's version, or `web-` and the first seven characters of the commit the website was built from (`dev` for a build made outside GitHub Actions, `test` in tests). A host that gives `createApi` a source of recognition failures (the extension) also reports, in `X-Client-Recognition-Failures`, how many times it failed to recognise a post since the last report the server answered (table 4.10, appendix B.13): at most 99 a request, never twice for the same failures. Both are plain values, with no address and no text.
+
+The client sends a request again by itself when the service is busy or can't be reached (system design 4.1.3, appendix B.4): a check and its polls, a vote, the agreement to the privacy notice, and the reads of a post, of Your votes and of Needs votes, all idempotent. An answered 429 or 503 is sent again after its `retry_after` (from the Error object, else the `Retry-After` header), as long as these waits come to at most 7 s; the hosting platform's 429 or 503, which has no Error object, and a request that got no answer, after about 1, 2 and 4 s, each times a random factor from 0.5 to 1.5. At most three retries, none while the browser says it is offline, and none after Cancel, a new check or another post. Then, or for a longer `retry_after`, the reader sees the error as before and tries again. Everything else is sent once: Which words mattered (the reader's own Try again), the history and the account (a result and a vote go on without them), Delete account, and the feedback. `retry` in `client.ts` is off by default, so a new route is sent once unless it says otherwise.
+
+A running check is polled once a second for at most 30 s from the first answer that says it runs (4.1.3, 4.2.2); then the reader sees busy (20) with the text kept, and Try again asks again. While a check runs, the same post submitted again sends nothing: an X link is the same post by its status number, however it is written; Check anyway is a check of its own. From the tap on Fake or Real until the vote's answer is drawn, the two buttons don't respond (B.5).
 
 A correction (system design 4.2.5) has no frame in the UI package yet, so its words are this package's own, built as the frames beside them are. A history entry whose cause is `correction` reads “Fact-check removed” in Score history (18) and “fact-check removed” in the change line (13): “Changed from 10 on 14 Oct 2026: fact-check removed.” On the day of the correction the post takes no votes (`cannot_vote_reason` is `voting_paused`, API v1.7), and where the vote buttons were the status line reads “Fact-check removed. Voting reopens on 15 Oct 2026.”, the day taken from `voting_reopens_on`; a reader who voted keeps “You voted Real.” above it. A reason not to vote that this version doesn't know leaves the vote buttons out, as any detail it doesn't know is left out. The mock's `after_correction` plays the state.
 
@@ -41,7 +45,7 @@ Which words mattered is split as the package says (`ui/README.md`, Using it in t
 
 `GET /posts/{post_id}/explanation` (B.6) answers with the words of the text that was scored, its score's `model_version` and the text's SHA-256. Sample B's wording, and so the pasted sample, gives 16f's words (22j on the website); Samples A, C (after Check anyway) and D have words made up the same way (`fixtures.words`); any other text is `unavailable`. A post with no result, or none with a score, is a 404. The first ask for a post since the scenario was picked takes `MOCK_DELAY_MS`, as a check does, so 16e and 22i can be seen; later asks read what was saved.
 
-`GET /__mock/scenario?name=<scenario>` picks what the mock plays; this route exists only in the mock, and a name it doesn't know plays `normal`.
+`GET /__mock/scenario?name=<scenario>` picks what the mock plays, and a name it doesn't know plays `normal`. `GET /__mock/requests` counts the API's requests by method and path (`{"POST /checks": 1}`; preflights aren't counted), and `DELETE /__mock/requests` starts the count again. These routes exist only in the mock. Every 429 and 503 with a `retry_after` carries it in the `Retry-After` header too, as the service's do.
 
 | Scenario | What it plays |
 |---|---|
@@ -55,6 +59,10 @@ Which words mattered is split as the package says (`ui/README.md`, Using it in t
 | `high_weight`, `rechecks_ended` | Sample D on 14 Oct (10c) and on 13 Nov (12c) |
 | `words_unavailable` | Which words mattered answers every post `unavailable`, with no words (16g, 22k) |
 | `words_busy`, `words_rate_limited` | Which words mattered gets 503 with `retry_after` 2 (16h, 22l) or 429 with `retry_after` 60 (the rate-limited line); checks and results are as in `normal` |
+| `no_consent` | The account has not agreed to the privacy notice: `GET /me` answers `privacy_notice_version: null` and a vote is 403 `consent_required` (14b before a vote) until `POST /me/consent` arrives |
+| `platform_busy`, `platform_full` | The hosting platform's 429 when no instance is free, with no body and no CORS headers (system design B.4), so the extension reads it and the website sees no answer: for the first two requests after the scenario is picked, the rest as in `normal`; or for every request |
+| `busy_once` | The first request after the scenario is picked gets 503 with `retry_after` 1, the rest is as in `normal`: the client's retry brings the result |
+| `vote_slow` | A vote is answered after 2 s; the rest is as in `normal` |
 
 In every scenario `urls.unreadable` is a deleted post (04), `urls.unavailable` a post X didn't answer for (04b) and `urls.private` a private post (04c), whose page text is discarded; a short link (`urls.shortLink`) or a link to another site isn't opened (04d). X answers the mock for no other post: when the extension sends the page text, that text is checked as pasted text and the answer is kept under the text's id, never the link's (system design 4.1.3, table 4.9); without it, the post is deleted, or for `urls.unavailable`, X didn't respond. `GET /posts/{id}` answers every post the mock has checked, pasted text included, so a result page can load it again; a checked post outside the samples has a history of one entry, first checked.
 

@@ -10,7 +10,9 @@ const user = auth.current();
 if (!user?.emailVerified) location.replace('./');
 
 const flow = startSite('account', pageView());
-const votes = (await api.listMyVotes().catch(() => null))?.votes ?? [];
+
+// The page is there at once, with Sign out and Delete account; the votes come into their section when they are read.
+const votesSection = h('section', { class: 'ct-webaccount__votes', 'aria-labelledby': 'votes-title' }, h('h2', { class: 'ct-webaccount__title', id: 'votes-title' }, 'Your votes'));
 
 document.getElementById('app')!.replaceWith(
   h(
@@ -22,14 +24,7 @@ document.getElementById('app')!.replaceWith(
       h('div', { class: 'ct-article' }, h('h1', null, 'Account')),
       h('p', { class: 'ct-account__email' }, user?.email ?? ''),
       h('p', { class: 'ct-account__via' }, user?.provider === 'google' ? 'Signed in with Google' : 'Signed in with email'),
-      h(
-        'section',
-        { class: 'ct-webaccount__votes', 'aria-labelledby': 'votes-title' },
-        h('h2', { class: 'ct-webaccount__title', id: 'votes-title' }, 'Your votes'),
-        h('p', { class: 'ct-webaccount__lead' }, votes.length ? 'Posts you voted on, newest first.' : 'You haven’t voted yet.'),
-        votes.length > 0 && voteRows(votes, null, resultUrl),
-        votes.length > 0 && h('p', { class: 'ct-quiet-line' }, 'Only you see this list.'),
-      ),
+      votesSection,
       h(
         'ul',
         { class: 'ct-account__links' },
@@ -46,4 +41,8 @@ document.getElementById('app')!.replaceWith(
     ),
   ),
 );
+
+const votes = (await api.listMyVotes().catch(() => null))?.votes ?? [];
+votesSection.append(h('p', { class: 'ct-webaccount__lead' }, votes.length ? 'Posts you voted on, newest first.' : 'You haven’t voted yet.'));
+if (votes.length) votesSection.append(voteRows(votes, null, resultUrl), h('p', { class: 'ct-quiet-line' }, 'Only you see this list.'));
 document.documentElement.dataset.loaded = 'true';

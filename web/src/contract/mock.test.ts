@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { CLIENT_VERSION_HEADER, createApi, RECOGNITION_FAILURES_HEADER } from '@shared/api/client';
 import { NOTE_MAX } from '@shared/feedback';
 import * as f from '../../../shared/mock/fixtures.ts';
-import { server, textPostId } from '../../../shared/mock/server.ts';
+import { SCENARIOS, server, textPostId } from '../../../shared/mock/server.ts';
 import { specPath, validate } from './spec';
 
 process.env.MOCK_DELAY_MS = '0';
@@ -25,6 +25,10 @@ afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
 const anon = (pollMs = 1000) => createApi({ baseUrl: base, token: async () => null, fetch: recording, pollMs });
 const signedIn = () => createApi({ baseUrl: base, token: async () => 'mock-token-sample', fetch: recording });
+/** Its retries don't wait. */
+const hasty = () => createApi({ baseUrl: base, token: async () => 'mock-token-sample', fetch: recording, pause: async () => {} });
+const requests = async () => (await (await fetch(`${base}/__mock/requests`)).json()) as Record<string, number>;
+const reset = () => fetch(`${base}/__mock/requests`, { method: 'DELETE' });
 const play = async (name: string) => (await (await fetch(`${base}/__mock/scenario?name=${name}`)).json()) as { scenario: string };
 
 test('hashes pasted text like the PostId schema', () => {
@@ -131,7 +135,82 @@ describe('scenarios', () => {
     ['unknown_answer', { status: 200, code: 'unknown' }],
   ])('%s fails the check the way its state needs (20 to 20e)', async (name, error) => {
     await play(name);
-    await expect(anon().check({ text: f.texts.buses })).rejects.toMatchObject(error);
+    await expect(hasty().check({ text: f.texts.buses })).rejects.toMatchObject(error);
+  });
+
+  test.each([
+    ['busy', 503, 'service_unavailable', '30'],
+    ['busy_once', 503, 'service_unavailable', '1'],
+    ['rate_limited', 429, 'rate_limited', '60'],
+  ])('%s answers %i with the contract’s Error and its retry_after in Retry-After, which a page may read', async (name, status, code, seconds) => {
+    await play(name);
+    const res = await fetch(`${base}/checks`, { method: 'POST', body: JSON.stringify({ text: f.texts.buses }) });
+    expect([res.status, res.headers.get('Retry-After')]).toEqual([status, seconds]);
+    expect(res.headers.get('Access-Control-Expose-Headers')).toContain('Retry-After');
+    const body = (await res.json()) as { code: string; retry_after: number };
+    expect(validate('Error', body)).toEqual([]);
+    expect(body).toMatchObject({ code, retry_after: Number(seconds) });
+  });
+
+  test('busy_once refuses the first request only', async () => {
+    await play('busy_once');
+    await reset();
+    expect((await hasty().check({ url: f.urls.b })).result.score?.trust_index).toBe(51);
+    expect(await requests()).toEqual({ 'POST /checks': 2 });
+    // Picked again, it refuses again; whatever comes first.
+    await play('busy_once');
+    expect(await hasty().getPost(f.ids.b)).toMatchObject({ post: { post_id: f.ids.b } });
+    expect(await requests()).toEqual({ 'POST /checks': 2, [`GET /posts/${f.ids.b}`]: 2 });
+  });
+
+  // The one answer outside the contract: the hosting platform's, which has no Error object (system design B.4). The
+  // contract describes the service's answers only, so these two scenarios are not validated against it.
+  test('platform_busy and platform_full answer 429 with no body and no CORS headers', async () => {
+    for (const name of ['platform_busy', 'platform_full']) {
+      await play(name);
+      const res = await fetch(`${base}/checks`, { method: 'POST', body: JSON.stringify({ text: f.texts.buses }) });
+      expect([res.status, await res.text(), res.headers.get('Access-Control-Allow-Origin'), res.headers.get('Retry-After')]).toEqual([429, '', null, null]);
+    }
+  });
+
+  test('platform_busy refuses the first two requests, platform_full every one', async () => {
+    await play('platform_busy');
+    await reset();
+    expect((await hasty().check({ url: f.urls.b })).result.score?.trust_index).toBe(51);
+    expect(await requests()).toEqual({ 'POST /checks': 3 });
+    await play('platform_full');
+    await reset();
+    await expect(hasty().check({ url: f.urls.b })).rejects.toMatchObject({ status: 429, code: 'service_unavailable' });
+    await expect(hasty().helpful(f.ids.b, true)).rejects.toMatchObject({ status: 429, code: 'service_unavailable' });
+    expect(await requests()).toEqual({ 'POST /checks': 4, [`POST /posts/${f.ids.b}/feedback`]: 1 });
+  });
+
+  test('vote_slow answers a vote after 2 s', async () => {
+    await play('vote_slow');
+    await reset();
+    const sent = performance.now();
+    expect(validate('VoteResult', await signedIn().vote(f.ids.b, 'real'))).toEqual([]);
+    // A timer may fire a fraction of a millisecond early.
+    expect(performance.now() - sent).toBeGreaterThan(1990);
+    expect(await requests()).toEqual({ [`POST /posts/${f.ids.b}/vote`]: 1 });
+  });
+
+  test('the count of requests is by method and path, and leaves out preflights and the mock’s own routes', async () => {
+    await reset();
+    await fetch(`${base}/checks`, { method: 'OPTIONS' });
+    await play('normal');
+    await anon().getPost(f.ids.b);
+    await anon().getPost(f.ids.b);
+    await anon().getHistory(f.ids.b);
+    expect(await requests()).toEqual({ [`GET /posts/${f.ids.b}`]: 2, [`GET /posts/${f.ids.b}/history`]: 1 });
+    await reset();
+    expect(await requests()).toEqual({});
+  });
+
+  test('shared/README.md has a row for every scenario', () => {
+    const rows = readFileSync(new URL('../../../shared/README.md', import.meta.url), 'utf8').split('\n').filter((line) => line.startsWith('| `'));
+    const named = rows.flatMap((row) => Array.from((row.split('|')[1] ?? '').matchAll(/`(\w+)`/g), (m) => m[1]));
+    expect(named).toEqual(expect.arrayContaining([...SCENARIOS]));
   });
 
   test('a link that can’t be read stays unreadable when the check would fail (04)', async () => {

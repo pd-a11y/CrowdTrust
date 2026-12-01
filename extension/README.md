@@ -26,7 +26,7 @@ Load `dist/` at `chrome://extensions` (Developer mode, Load unpacked). Start the
 ```bash
 npm run lint        # tsc, eslint
 npm run test        # vitest: manifest (permissions, host access), content-script selectors, icon, last-seen storage, the count of recognition failures, Clear data
-npm run test:e2e    # playwright loads dist/ into Chromium: entry points, page text, voting, the Menu, and UI Pass 7.9.1's states and links (tests/pass-7-9-1.spec.ts)
+npm run test:e2e    # playwright loads dist/ into Chromium: entry points, page text, voting, the Menu, and UI Pass 7.9.1's states and links (tests/pass-7-9-1.spec.ts), the two timing tests of 4.3.2 and the client's retries (tests/retries.spec.ts)
 npm run build       # production build; fails if the output still holds mock or fake sign-in code
 npm run key -- <path outside the repository>.pem   # generates the manifest key that fixes the extension ID
 ```

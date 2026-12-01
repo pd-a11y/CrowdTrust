@@ -3,7 +3,7 @@
 // website's privacy page (30) in a new tab.
 import type { Request } from '@playwright/test';
 import { texts, urls } from '../../shared/mock/fixtures';
-import { expect, matches, newTabLink, opensInNewTab, POST_URL, scenario, tabIdOf, test, violations, WEB, xPostPage } from './fixtures';
+import { expect, matches, newTabLink, opensInNewTab, POST_URL, requests, resetRequests, scenario, tabIdOf, test, violations, WEB, xPostPage } from './fixtures';
 
 const PASTE = 'Paste a link to a post, or the text itself';
 const PRIVACY = `${WEB}/privacy.html`;
@@ -91,11 +91,14 @@ test('pasted text that can’t be checked stays in the box as 20c draws it, and 
 
 test('with no connection the text stays in the box as 20d draws it, and Try again checks it (no_connection)', async ({ openPanel }, info) => {
   await scenario('no_connection');
+  await resetRequests();
   const panel = await openPanel();
   const box = panel.getByRole('textbox', { name: PASTE });
   await box.fill(texts.buses);
   await box.press('Enter');
-  await expect(panel.getByRole('alert')).toHaveText('Can’t reach CrowdTrust. Your text is kept. Check your connection, then try again.');
+  // The client tries three times more by itself, for at most 10.5 s (system design B.4).
+  await expect(panel.getByRole('alert')).toHaveText('Can’t reach CrowdTrust. Your text is kept. Check your connection, then try again.', { timeout: 20_000 });
+  expect(await requests()).toEqual({ 'POST /checks': 4 });
   await expect(box).toHaveValue(texts.buses);
   await matches(panel, '20d-no-connection', info);
   await scenario('normal');

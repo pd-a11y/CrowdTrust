@@ -65,3 +65,9 @@ def main(argv=None, service=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+# $env:GOOGLE_CLOUD_PROJECT='crowdtrust-1226'; python tools\reports.py --env config\prod.env
+# python tools\reports.py --env config\prod.env --since 2026-12-02
+# python tools\reports.py --env config\prod.env --option broken_link
+# three options different_claim; broken_link; other
+# python tools\reports.py --env config\prod.env --option other --since 2026-12-01

@@ -1463,6 +1463,7 @@ def manifest_for(files: dict[str, bytes], bucket="gs://crowdtrust-models", versi
     return {
         "version": version,
         "bucket": bucket,
+        "reference_content_score": 47.25,
         "files": [
             {"path": path, "sha256": hashlib.sha256(data).hexdigest()}
             for path, data in files.items()
@@ -1502,6 +1503,58 @@ def test_a_malformed_manifest_stops_the_build(tmp_path):
     bad = {"version": "v 1", "bucket": "s3://x", "files": [{"path": "../a", "sha256": "zz"}]}
     with pytest.raises(SystemExit, match="malformed"):
         fetch_models.fetch(bad, tmp_path, fake_downloader({}))
+
+
+@pytest.mark.parametrize("c0", ["missing", None, "47.25", True, 0, 100, -3, 101, float("nan")])
+def test_a_manifest_without_c0_between_0_and_100_stops_the_build(tmp_path, c0):
+    """B.10: the reference content score of the version, which the service loads with it."""
+    manifest = manifest_for({"qtrust-1/tokenizer.json": b"{}"})
+    if c0 == "missing":
+        del manifest["reference_content_score"]
+    else:
+        manifest["reference_content_score"] = c0
+    with pytest.raises(SystemExit, match="reference_content_score"):
+        fetch_models.fetch(manifest, tmp_path, fake_downloader({}))
+
+
+@pytest.mark.parametrize("path", ["tokenizer.json", "qtrust-2/tokenizer.json", "qtrust-1/"])
+def test_a_file_outside_the_version_s_folder_stops_the_build(tmp_path, path):
+    """A release never writes over another's, and the service reads ml/artifacts/<version>/."""
+    manifest = manifest_for({path: b"{}"})
+    with pytest.raises(SystemExit, match="under the version's folder, qtrust-1/"):
+        fetch_models.fetch(manifest, tmp_path, fake_downloader({}))
+
+
+MANIFEST = ROOT / "ml" / "MODEL_MANIFEST.json"
+
+
+def release_problems(manifest: dict) -> list[str]:
+    """What CD would refuse after the merge, as far as CI can see it without the bucket: the
+    manifest's rules, and its bucket, the one CD's deployer may read (infra/01-project.sh)."""
+    problems = fetch_models.validate(manifest)
+    bucket = manifest.get("bucket")
+    if isinstance(bucket, str) and bucket.rstrip("/") != PROD["MODEL_BUCKET"].rstrip("/"):
+        problems.append(f"bucket: {bucket}, not MODEL_BUCKET of config/prod.env")
+    return problems
+
+
+@pytest.mark.skipif(not MANIFEST.exists(), reason="no model manifest: the image runs the stand-in")
+def test_a_release_s_manifest_is_checked_before_its_merge():
+    """4.1.9: a release is a pull request through the same CI path. CD would refuse a manifest
+    that breaks a rule only after the merge, which stops every deployment until a fix; the
+    hashes are CD's alone, since CI cannot read the bucket."""
+    assert release_problems(json.loads(MANIFEST.read_text(encoding="utf-8"))) == []
+
+
+def test_a_release_in_another_bucket_or_breaking_a_rule_is_refused_before_its_merge():
+    release = manifest_for({"qtrust-1/tokenizer.json": b"{}"}, bucket=PROD["MODEL_BUCKET"])
+    assert release_problems(release) == []
+    assert release_problems({**release, "bucket": "gs://crowdtrust-models"}) == [
+        "bucket: gs://crowdtrust-models, not MODEL_BUCKET of config/prod.env"
+    ]
+    assert release_problems({**release, "reference_content_score": 0}) == [
+        "reference_content_score: C0 of B.10, a number between 0 and 100"
+    ]
 
 
 # ---------------------------------------------------------------- the smoke test

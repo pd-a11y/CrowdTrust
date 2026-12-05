@@ -73,9 +73,15 @@ def test_with_the_stand_in_scorer_and_no_samples_it_passes(tmp_path, capsys):
     assert code == 0 and "PASS: 0 golden samples hold, model stub-0" in out
 
 
-def test_the_samples_file_of_the_repository_holds_none_yet():
-    assert golden.read_samples(golden.SAMPLES) == []
-    assert golden.main([]) == 0
+def test_the_repository_s_samples_are_enough_for_its_model():
+    """A release brings its twenty samples (4.3.2): CI sees that they are there before the
+    merge, and CD runs them inside the image after it. Without a manifest, the stand-in runs."""
+    manifest = ROOT / "ml" / "MODEL_MANIFEST.json"
+    if not manifest.exists():
+        assert golden.main([]) == 0
+        return
+    version = json.loads(manifest.read_text(encoding="utf-8"))["version"]
+    assert golden.missing_samples(golden.read_samples(golden.SAMPLES), version) is None
 
 
 def test_samples_whose_ranges_hold_pass(tmp_path, capsys):
@@ -153,9 +159,19 @@ def test_a_malformed_file_stops_the_gate(tmp_path):
 # ---------------------------------------------------------------- a real model
 
 
-@pytest.mark.parametrize("count", [0, 19])
-def test_a_real_model_with_fewer_than_twenty_samples_fails(tmp_path, capsys, monkeypatch, count):
+@pytest.fixture
+def real_model(monkeypatch):
+    """An image built with the model qtrust-1, whose scorer here is the stand-in: the samples are
+    made for it, and the gate reads only the version (the loading is backend/main.py's)."""
+    from backend import main
+    from backend.pipeline.stubs import StubMachine
+
     monkeypatch.setenv("MODEL_VERSION", "qtrust-1")
+    monkeypatch.setattr(main, "default_machine", lambda settings: StubMachine())
+
+
+@pytest.mark.parametrize("count", [0, 19])
+def test_a_real_model_with_fewer_than_twenty_samples_fails(tmp_path, capsys, real_model, count):
     code, out = gate(tmp_path, capsys, [sample(f"s{n}") for n in range(count)])
     assert code == 1
     assert "the model qtrust-1 needs at least 20 golden samples" in out
@@ -163,8 +179,7 @@ def test_a_real_model_with_fewer_than_twenty_samples_fails(tmp_path, capsys, mon
     assert "ok   s0" not in out
 
 
-def test_a_real_model_with_twenty_samples_that_hold_passes(tmp_path, capsys, monkeypatch):
-    monkeypatch.setenv("MODEL_VERSION", "qtrust-1")
+def test_a_real_model_with_twenty_samples_that_hold_passes(tmp_path, capsys, real_model):
     code, out = gate(tmp_path, capsys, [sample(f"s{n}") for n in range(20)])
     assert code == 0 and "PASS: 20 golden samples hold, model qtrust-1" in out
 
@@ -193,13 +208,13 @@ def test_cd_runs_the_samples_in_the_built_image_before_the_first_step_that_deplo
 
 
 def test_the_image_gains_no_test_file():
-    """The script and the samples are mounted, never copied: the build context keeps them out."""
-    allowed = [
-        line[1:].rstrip("/")
-        for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
-        if line.startswith("!")
-    ]
+    """The script and the samples are mounted, never copied: the build context keeps them out,
+    with the tests of the packages the image copies."""
+    lines = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    allowed = [line[1:].rstrip("/") for line in lines if line.startswith("!")]
     assert not any(entry.startswith(("tools", "tests")) for entry in allowed)
+    for package in ("backend", "crowd", "factcheck", "ml"):
+        assert f"{package}/tests/" in lines, package
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "WORKDIR /app" in dockerfile
     assert not any(line.startswith("COPY t") for line in dockerfile.splitlines())

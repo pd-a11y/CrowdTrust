@@ -2,7 +2,10 @@
 pipeline, the chain recorder, the service and the API (figure 4.1). Run:
 uvicorn backend.main:app --reload"""
 
+import json
+from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 
 from fastapi import FastAPI
 
@@ -16,7 +19,15 @@ from .api.routes import create_api
 from .api.verifier import FirebaseVerifier, GoogleOidcVerifier, SchedulerVerifier, Verifier
 from .metrics import Metrics
 from .pipeline.chain_recorder import ChainRecorder
+from .pipeline.interfaces import (
+    AuthorRecord,
+    MachineResult,
+    MachineScorer,
+    ReadPost,
+    WordExplanation,
+)
 from .pipeline.pipeline import Pipeline
+from .pipeline.stubs import StubMachine
 from .service.service import Service
 from .settings import Settings
 
@@ -71,6 +82,72 @@ def default_chain(settings: Settings, keys: Keys) -> Chain:
     return NoChain()
 
 
+# ml/ sits beside backend/, in a checkout and in the image (/app). CD downloads the files of the
+# manifest under ml/artifacts, each under its version's folder (.github/scripts/fetch_models.py).
+ML = Path(__file__).resolve().parents[1] / "ml"
+MODEL_MANIFEST = ML / "MODEL_MANIFEST.json"
+MODEL_ARTIFACTS = ML / "artifacts"
+# The version of an image built without a manifest: the stand-in scorer (Settings.model_version).
+STAND_IN_MODEL = "stub-0"
+
+
+class NoContentModel:
+    """The machine score of the internal service, which loads no content model (4.1.9, figure
+    4.2): its routes never score or explain a post. A call would be a mistake in the wiring, so
+    it fails, rather than store the stand-in's score under the real model's version."""
+
+    def score(self, post: ReadPost, author: AuthorRecord | None) -> MachineResult:
+        raise RuntimeError("the internal service loads no content model (4.1.9)")
+
+    def explain_words(
+        self, text: str, before_batch: Callable[[], None] | None = None
+    ) -> WordExplanation:
+        raise RuntimeError("the internal service loads no content model (4.1.9)")
+
+
+def model_release(version: str, manifest_path: Path = MODEL_MANIFEST) -> float:
+    """The reference content score C0 of the model `version` (B.10: computed once for each model
+    version and written into the manifest), from the manifest the image was built with; a
+    manifest of another version, or without a C0 between 0 and 100, stops the start."""
+    if not manifest_path.exists():
+        raise ValueError(f"MODEL_VERSION is {version!r}, but there is no {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("version") != version:
+        raise ValueError(
+            f"MODEL_VERSION is {version!r}, but {manifest_path.name} is the release of "
+            f"{manifest.get('version')!r}"
+        )
+    c0 = manifest.get("reference_content_score")
+    if isinstance(c0, bool) or not isinstance(c0, int | float) or not 0 < c0 < 100:
+        raise ValueError(
+            f"{manifest_path.name}: reference_content_score is {c0!r}, not C0 between 0 and 100"
+        )
+    return float(c0)
+
+
+def default_machine(
+    settings: Settings, manifest_path: Path = MODEL_MANIFEST, artifacts: Path = MODEL_ARTIFACTS
+) -> MachineScorer:
+    """The one place the machine score is built (4.1.9: a model is released with the image).
+
+    An image built without ml/MODEL_MANIFEST.json runs the stand-in scorer. Otherwise the public
+    service loads the Machine Score Lead's QTrustScorer (ml/scorer.py, docs/setup/model.md) here,
+    once, while the app is built: from the files of its version under ml/artifacts/<version>/,
+    with the C0 of the manifest. Uvicorn takes no request before the app is built, so an
+    instance answers its startup probe only once the model is loaded (4.1.9). The internal
+    service loads no content model.
+    """
+    version = settings.model_version
+    if version == STAND_IN_MODEL:
+        return StubMachine()
+    if not settings.serves_public:
+        return NoContentModel()
+    c0 = model_release(version, manifest_path)
+    from ml.scorer import QTrustScorer  # TensorFlow is imported here, by the public service only
+
+    return QTrustScorer(artifacts / version, model_version=version, reference_content_score=c0)
+
+
 def admin_service(settings: Settings) -> Service:
     """The service an administrator's script runs (4.2.5, C.2: administrative operations run
     with a personal account): the store from the environment, which with CROWDTRUST_STORE=firestore
@@ -114,10 +191,9 @@ def create_app(
         )
     # The stubs need no store. The fact-check module, once it replaces its stub here, is given the
     # store as its FactCheckCache (pipeline/interfaces.py, figure 4.3's factcheck_cache).
-    # Figure 4.2: the internal service needs only the fact-check side of the pipeline (the stance
-    # model); the modules are stubs that load nothing yet, so both services build the same
-    # pipeline until a module loads weights.
-    pipeline = pipeline or Pipeline()
+    # Figure 4.2, 4.1.9: the internal service needs only the fact-check side of the pipeline (the
+    # stance model), so only the public service loads the content model (default_machine).
+    pipeline = pipeline or Pipeline(machine=default_machine(settings))
     # The pipeline keeps its time limits and counts its degradations with the service's own.
     pipeline.settings = settings
     pipeline.metrics = metrics

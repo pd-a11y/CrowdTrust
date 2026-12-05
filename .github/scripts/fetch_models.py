@@ -8,18 +8,26 @@ Prints `MODEL_VERSION=<version>` for GITHUB_ENV. Without a manifest nothing is d
 version is stub-0: the service runs the skeleton's scorer. A hash that does not match stops the
 build, so a wrong download never becomes a revision.
 
-The manifest, kept by the Machine Score Lead and changed only through a pull request:
+The manifest, kept by the Machine Score Lead and changed only through a pull request
+(docs/setup/model.md):
 
     {
-      "version": "qtrust-2026.11",
+      "version": "qtrust-2026.12",
       "bucket": "gs://crowdtrust-models",
+      "reference_content_score": 47.25,
       "files": [
-        {"path": "qtrust-2026.11/quantum_a.h5", "sha256": "<64 hex digits>"}
+        {"path": "qtrust-2026.12/quantum_4i4o.weights.h5", "sha256": "<64 hex digits>"},
+        {"path": "qtrust-2026.12/tokenizer.json", "sha256": "<64 hex digits>"}
       ]
     }
 
 `path` is the object's path in the bucket and the file's path under --into, which the Dockerfile
-copies with the rest of ml/.
+copies with the rest of ml/. Every path is under the version's own folder, so a release never
+writes over another's files, and the public service finds them in ml/artifacts/<version>/
+(backend/main.py). `reference_content_score` is C0 (B.10), computed once for each model
+version: between 0 and 100. `bucket` is MODEL_BUCKET of config/prod.env, which CD's deployer is
+given read access to (infra/01-project.sh). CI checks these rules and the bucket before a
+release's merge (tests/deploy/test_deployment.py); the hashes, only CD can.
 """
 
 from __future__ import annotations
@@ -60,14 +68,20 @@ def validate(manifest: dict) -> list[str]:
     bucket = manifest.get("bucket")
     if not isinstance(bucket, str) or not bucket.startswith("gs://"):
         found.append("bucket: a gs:// URI")
+    c0 = manifest.get("reference_content_score")
+    if isinstance(c0, bool) or not isinstance(c0, int | float) or not 0 < c0 < 100:
+        found.append("reference_content_score: C0 of B.10, a number between 0 and 100")
     files = manifest.get("files")
     if not isinstance(files, list) or not files:
         found.append("files: a non-empty list")
         return found
+    folder = f"{version}/" if isinstance(version, str) else None
     for i, entry in enumerate(files):
         path = entry.get("path") if isinstance(entry, dict) else None
         if not isinstance(path, str) or not path or path.startswith("/") or ".." in path.split("/"):
             found.append(f"files[{i}].path: a relative path inside the bucket")
+        elif folder and (not path.startswith(folder) or path.endswith("/")):
+            found.append(f"files[{i}].path: a file under the version's folder, {folder}")
         digest = entry.get("sha256") if isinstance(entry, dict) else None
         if not isinstance(digest, str) or not SHA256.match(digest.lower()):
             found.append(f"files[{i}].sha256: 64 hex digits")

@@ -12,6 +12,6 @@ select = ["E", "F", "W", "I", "B", "UP"]
 testpaths = ["tests", "backend", "ml", "factcheck", "crowd"]
 addopts = "-ra"
 markers = [
-    "slow: needs TensorFlow, network access or large data; skipped in CI",
+    "slow: needs the real model's files, network access or large data; skipped in CI",
     "threat(row): shows the countermeasure of a row of table 4.6 (system design 4.1.7) refusing or holding",
 ]

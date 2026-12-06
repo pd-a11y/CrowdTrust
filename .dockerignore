@@ -8,6 +8,9 @@
 
 # Not needed at run time, or never in an image.
 backend/tests/
+crowd/tests/
+factcheck/tests/
+ml/tests/
 ml/data/
 **/__pycache__/
 **/*.py[cod]

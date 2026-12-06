@@ -630,37 +630,52 @@ def test_a_gate_that_fails_or_is_slow_is_503_stores_no_result_and_the_next_check
         }
 
 
+class HeldReader(FakeReader):
+    """The first read waits until the test lets it go; later ones answer at once."""
+
+    def __init__(self):
+        super().__init__("ok")
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def read(self, url):
+        first = not self.entered.is_set()
+        self.entered.set()
+        if first:
+            self.release.wait(5)
+        return super().read(url)
+
+
 def test_when_t_passes_the_check_is_503_stays_running_and_is_taken_over_after_its_lease():
-    reader = FakeReader("hang")
-    # Long enough for the second request below to find the registration within its lease on the
-    # emulator too.
-    lease = 1.0
-    client = make(
-        Settings(
-            firebase_project_id="test",
-            external_timeout_s=2.0,
-            public_timeout_s=0.2,
-            check_lease_s=lease,
-        ),
-        reader=reader,
-    )
-    store = client.app.state.service.store
-    started = time.monotonic()
-    late = client.post("/checks", json={"url": BUSES})
-    assert time.monotonic() - started < 0.9, "the wait was not cut to what was left of T"
-    assert late.status_code == 503 and late.json()["code"] == "service_unavailable"
-    assert late.json()["retry_after"] == 5
-    check_id = store.get_post(BUSES_ID).running_check_id
-    # Not closed (4.2.1): the registration stands until its lease ends.
-    assert store.get_check(check_id).status == "running"
-    assert client.post("/checks", json={"url": BUSES}).status_code == 202
-    time.sleep(lease + 0.1)
-    assert client.get(f"/checks/{check_id}").json()["status"] == "failed"
-    reader.mode = "ok"
-    again = client.post("/checks", json={"url": BUSES})
-    assert again.status_code == 200 and again.json()["check_id"] != check_id
-    assert client.app.state.service.metrics.snapshot()["lease_taken_over:check"] == 1
-    assert check_invariants(store, check_lease_s=lease) == []
+    reader, clock, store = HeldReader(), Clock(), make_store()
+    design = Settings(firebase_project_id="test", external_timeout_s=10.0)
+    # The first request waits out T on the held read. Its T is shorter than the design's, but the
+    # rate limit's count and the registration before the read hang nothing and must fit inside
+    # it, so it leaves them room on the emulator too, where a transaction can stall, or be aborted
+    # and run again after a pause.
+    short = make(replace(design, public_timeout_s=1.5), store=store, clock=clock, reader=reader)
+    # The requests after it hang nothing, so they go to another instance on the same store, as any
+    # instance may take a check over (4.2.2), with the design's T. The lease runs on the clock the
+    # test moves, so a slow store cannot make it end early.
+    client = make(design, store=store, clock=clock, reader=reader)
+    try:
+        started = time.monotonic()
+        late = short.post("/checks", json={"url": BUSES})
+        assert time.monotonic() - started < 3.0, "the wait was not cut to what was left of T"
+        assert late.status_code == 503 and late.json()["code"] == "service_unavailable"
+        assert late.json()["retry_after"] == 5
+        check_id = store.get_post(BUSES_ID).running_check_id
+        # Not closed (4.2.1): the registration stands until its lease ends.
+        assert store.get_check(check_id).status == "running"
+        assert client.post("/checks", json={"url": BUSES}).status_code == 202
+        clock.advance(design.check_lease_s)
+        assert client.get(f"/checks/{check_id}").json()["status"] == "failed"
+        again = client.post("/checks", json={"url": BUSES})
+        assert again.status_code == 200 and again.json()["check_id"] != check_id
+        assert client.app.state.service.metrics.snapshot()["lease_taken_over:check"] == 1
+        assert check_invariants(store, check_lease_s=design.check_lease_s) == []
+    finally:
+        reader.release.set()
 
 
 class SlowLimits(MemoryStore):
@@ -811,7 +826,9 @@ def test_a_busy_answer_between_the_models_failures_neither_counts_nor_resets():
 def test_a_check_cut_by_t_behind_other_inferences_is_answered_as_cut_by_t():
     machine = FakeMachine()
     client = make(
-        Settings(firebase_project_id="test", external_timeout_s=10.0, public_timeout_s=0.5),
+        # The request waits out T behind the held inference, and the rate limit's count and the
+        # registration before that hang nothing: T leaves them room on the emulator too.
+        Settings(firebase_project_id="test", external_timeout_s=10.0, public_timeout_s=1.5),
         machine=machine,
     )
     service = client.app.state.service

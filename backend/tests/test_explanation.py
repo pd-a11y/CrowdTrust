@@ -99,6 +99,14 @@ def scored(client):
     return post_id, f"/posts/{post_id}/explanation"
 
 
+def explanations_limited_to(client, seconds):
+    """T for the explanations from here on (B.11). The check that scored the post hangs nothing,
+    so it ran under the design's T: under a short one its store work alone can pass T on the
+    emulator."""
+    pipeline = client.app.state.service.explanations.pipeline
+    pipeline.settings = replace(pipeline.settings, public_timeout_s=seconds)
+
+
 def stored(client, post_id):
     return client.app.state.service.store.get_post(post_id)
 
@@ -193,8 +201,9 @@ def test_a_failing_model_is_503_with_retry_after_and_nothing_is_written():
 
 def test_an_explanation_over_the_time_limit_stops_and_is_503_with_nothing_written():
     machine = Explainer("slow")
-    client = make(machine, public_timeout_s=0.2)
+    client = make(machine)
     post_id, url = scored(client)
+    explanations_limited_to(client, 0.2)
     started = time.monotonic()
     response = client.get(url)
     assert time.monotonic() - started < 1.0
@@ -205,8 +214,9 @@ def test_an_explanation_over_the_time_limit_stops_and_is_503_with_nothing_writte
 
 def test_a_module_that_ignores_before_batch_is_still_cut_off_at_the_time_limit():
     machine = Explainer("hold")
-    client = make(machine, public_timeout_s=0.2)
+    client = make(machine)
     post_id, url = scored(client)
+    explanations_limited_to(client, 0.2)
     try:
         started = time.monotonic()
         assert busy(client.get(url))
@@ -245,8 +255,9 @@ def test_one_explanation_at_a_time_a_second_caller_gets_503_at_once():
 
 def test_after_a_time_limit_the_instance_explains_again_once_the_module_has_returned():
     machine = Explainer("hold")
-    client = make(machine, public_timeout_s=0.2)
+    client = make(machine)
     post_id, url = scored(client)
+    explanations_limited_to(client, 0.2)
     assert busy(client.get(url))
     # The module is still running: the instance stays busy, though the caller was answered.
     assert busy(client.get(url))

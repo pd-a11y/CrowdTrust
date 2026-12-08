@@ -2,7 +2,8 @@
 
 import string
 
-_STOP_WORDS = frozenset("""
+_STOP_WORDS = frozenset(
+    """
 a about above after again against ain all am an and any are aren aren't as at
 be because been before being below between both but by can couldn couldn't d
 did didn didn't do does doesn doesn't doing don don't down during each few for
@@ -17,7 +18,8 @@ they're they've this those through to too under until up ve very was wasn
 wasn't we we'd we'll we're we've were weren weren't what when where which while
 who whom why will with won won't wouldn wouldn't y you you'd you'll you're
 you've your yours yourself yourselves
-""".split())
+""".split()
+)
 
 
 def clean_text(text: object) -> str:

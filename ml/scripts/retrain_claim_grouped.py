@@ -82,13 +82,7 @@ def load_data(clean_text):
 
     # Stance-aware: keep the claim label for agreement; flip it for Disagree.
     labels = kept["target"].astype(int).to_numpy(copy=True)
-    disagree = (
-        kept["3_label_majority_answer"]
-        .astype(str)
-        .str.strip()
-        .eq("Disagree")
-        .to_numpy()
-    )
+    disagree = kept["3_label_majority_answer"].astype(str).str.strip().eq("Disagree").to_numpy()
     labels[disagree] = 1 - labels[disagree]
 
     claims = kept["statement"].astype(str).str.strip().to_numpy()
@@ -105,22 +99,16 @@ def prepare(args, texts, labels, claims, rows, is_test):
     test_idx = np.flatnonzero(is_test)
 
     if args.limit_train:
-        train_all = np.sort(
-            rng.choice(train_all, args.limit_train, replace=False)
-        )
+        train_all = np.sort(rng.choice(train_all, args.limit_train, replace=False))
     if args.limit_test:
-        test_idx = np.sort(
-            rng.choice(test_idx, args.limit_test, replace=False)
-        )
+        test_idx = np.sort(rng.choice(test_idx, args.limit_test, replace=False))
 
     splitter = GroupShuffleSplit(
         n_splits=1,
         test_size=0.1,
         random_state=0,
     )
-    tr_pos, va_pos = next(
-        splitter.split(train_all, groups=claims[train_all])
-    )
+    tr_pos, va_pos = next(splitter.split(train_all, groups=claims[train_all]))
     tr_idx, va_idx = train_all[tr_pos], train_all[va_pos]
 
     check(
@@ -141,10 +129,7 @@ def prepare(args, texts, labels, claims, rows, is_test):
         ("validation", va_idx),
         ("test", test_idx),
     ):
-        print(
-            f"{name:<10} {len(idx):>7} rows, "
-            f"{len(set(claims[idx])):>5} claims"
-        )
+        print(f"{name:<10} {len(idx):>7} rows, {len(set(claims[idx])):>5} claims")
 
     tokenizer = Tokenizer(num_words=5000)
     tokenizer.fit_on_texts(list(texts[tr_idx]))
@@ -207,11 +192,7 @@ def fit_temperature(y_true, probabilities):
     def binary_cross_entropy(log_temperature):
         temperature = np.exp(log_temperature)
         scaled = logits / temperature
-        losses = (
-            np.maximum(scaled, 0.0)
-            - scaled * y
-            + np.log1p(np.exp(-np.abs(scaled)))
-        )
+        losses = np.maximum(scaled, 0.0) - scaled * y + np.log1p(np.exp(-np.abs(scaled)))
         return float(np.mean(losses))
 
     # Search for the temperature using validation data only.
@@ -261,9 +242,7 @@ def train_one(variant, seed, data, args, quantum_layer, score):
 
     before = None
     if variant == "hybrid":
-        before = np.array(
-            model.get_layer("quantum_layer_output").get_weights()[0]
-        )
+        before = np.array(model.get_layer("quantum_layer_output").get_weights()[0])
 
     stop = EarlyStopping(
         monitor="val_loss",
@@ -299,9 +278,7 @@ def train_one(variant, seed, data, args, quantum_layer, score):
 
     moved = None
     if before is not None:
-        after = np.array(
-            model.get_layer("quantum_layer_output").get_weights()[0]
-        )
+        after = np.array(model.get_layer("quantum_layer_output").get_weights()[0])
         moved = float(np.abs(after - before).max())
 
     val_loss = history.history["val_loss"]
@@ -309,16 +286,10 @@ def train_one(variant, seed, data, args, quantum_layer, score):
     keep = ("accuracy", "f1", "auc_roc", "brier", "ece_10_bins")
 
     if variant == "hybrid":
-        candidate_dir = (
-            Path(args.out)
-            / "candidate_models"
-            / f"hybrid-seed-{seed}"
-        )
+        candidate_dir = Path(args.out) / "candidate_models" / f"hybrid-seed-{seed}"
         candidate_dir.mkdir(parents=True, exist_ok=True)
 
-        model.save_weights(
-            str(candidate_dir / "model.weights.h5")
-        )
+        model.save_weights(str(candidate_dir / "model.weights.h5"))
         (candidate_dir / "tokenizer.json").write_text(
             data["tokenizer"].to_json(),
             encoding="utf-8",
@@ -337,8 +308,7 @@ def train_one(variant, seed, data, args, quantum_layer, score):
                 "temperature": temperature,
             },
             "label_rule": (
-                "Label 1 means the tweet agrees with a true claim "
-                "or disagrees with a false claim."
+                "Label 1 means the tweet agrees with a true claim or disagrees with a false claim."
             ),
         }
         (candidate_dir / "config.json").write_text(
@@ -360,37 +330,22 @@ def train_one(variant, seed, data, args, quantum_layer, score):
     }
 
 
-
 def claim_bootstrap(y, p_a, p_b, claims, reps, seed=0):
     """95% interval of A minus B for AUC and accuracy, resampling whole test claims."""
     from sklearn.metrics import roc_auc_score
 
     rng = np.random.default_rng(seed)
     _, inverse = np.unique(claims, return_inverse=True)
-    groups = [
-        np.flatnonzero(inverse == k)
-        for k in range(inverse.max() + 1)
-    ]
+    groups = [np.flatnonzero(inverse == k) for k in range(inverse.max() + 1)]
     auc, acc = [], []
 
     for _ in range(reps):
-        idx = np.concatenate(
-            [
-                groups[k]
-                for k in rng.integers(0, len(groups), len(groups))
-            ]
-        )
+        idx = np.concatenate([groups[k] for k in rng.integers(0, len(groups), len(groups))])
         if len(set(y[idx])) < 2:
             continue
 
-        auc.append(
-            roc_auc_score(y[idx], p_a[idx])
-            - roc_auc_score(y[idx], p_b[idx])
-        )
-        acc.append(
-            ((p_a[idx] >= 0.5) == y[idx]).mean()
-            - ((p_b[idx] >= 0.5) == y[idx]).mean()
-        )
+        auc.append(roc_auc_score(y[idx], p_a[idx]) - roc_auc_score(y[idx], p_b[idx]))
+        acc.append(((p_a[idx] >= 0.5) == y[idx]).mean() - ((p_b[idx] >= 0.5) == y[idx]).mean())
 
     out = {}
     for name, values in (("auc_roc", auc), ("accuracy", acc)):
@@ -416,8 +371,7 @@ def summarise(out_dir, reps):
     lines = [
         "# Quantum layer ablation on the claim-grouped TruthSeeker split",
         "",
-        f"Test: {len(y)} rows, {len(set(claims))} claims. "
-        f"Written {dt.date.today()}.",
+        f"Test: {len(y)} rows, {len(set(claims))} claims. Written {dt.date.today()}.",
         "",
         "| Variant | Runs | AUC-ROC | Accuracy | F1 | Brier | ECE | Minutes per run |",
         "|---|---|---|---|---|---|---|---|",
@@ -431,24 +385,15 @@ def summarise(out_dir, reps):
             continue
 
         cols = [
-            [run["metrics"][key] for run in mine]
-            for key in ("auc_roc", "accuracy", "f1", "brier")
+            [run["metrics"][key] for run in mine] for key in ("auc_roc", "accuracy", "f1", "brier")
         ]
-        cols.append(
-            [run["metrics"]["ece_10_bins"] for run in mine]
-        )
+        cols.append([run["metrics"]["ece_10_bins"] for run in mine])
         minutes = np.mean([run["seconds"] for run in mine]) / 60
         cells = " | ".join(mean_sd(col) for col in cols)
-        lines.append(
-            f"| {variant} | {len(mine)} | {cells} | {minutes:.1f} |"
-        )
+        lines.append(f"| {variant} | {len(mine)} | {cells} | {minutes:.1f} |")
 
         stack = [
-            np.load(
-                out_dir / "raw" /
-                f"probs_{variant}_seed{run['seed']}.npy"
-            )
-            for run in mine
+            np.load(out_dir / "raw" / f"probs_{variant}_seed{run['seed']}.npy") for run in mine
         ]
         probs[variant] = np.mean(stack, axis=0)
         summary["variants"][variant] = {
@@ -458,8 +403,7 @@ def summarise(out_dir, reps):
 
     lines += ["", "## Paired comparison", ""]
     lines += [
-        f"Seed-averaged predictions, 95% interval over {reps} "
-        "resamples of the test claims.",
+        f"Seed-averaged predictions, 95% interval over {reps} resamples of the test claims.",
         "",
         "| A minus B | AUC-ROC | Accuracy |",
         "|---|---|---|",
@@ -467,13 +411,10 @@ def summarise(out_dir, reps):
 
     for a, b in PAIRS:
         if a in probs and b in probs:
-            result = claim_bootstrap(
-                y, probs[a], probs[b], claims, reps
-            )
+            result = claim_bootstrap(y, probs[a], probs[b], claims, reps)
             summary["pairs"][f"{a}-{b}"] = result
             cells = " | ".join(
-                f"[{result[key]['low']:+.4f}, "
-                f"{result[key]['high']:+.4f}]"
+                f"[{result[key]['low']:+.4f}, {result[key]['high']:+.4f}]"
                 for key in ("auc_roc", "accuracy")
             )
             lines.append(f"| {a} minus {b} | {cells} |")
@@ -487,10 +428,7 @@ def summarise(out_dir, reps):
         lines += [
             "",
             "Largest change of a quantum weight after training, by seed: "
-            + ", ".join(
-                f"seed {seed}: {change:.4f}"
-                for seed, change in moved
-            ),
+            + ", ".join(f"seed {seed}: {change:.4f}" for seed, change in moved),
         ]
 
     (out_dir / "summary.md").write_text(
@@ -535,10 +473,7 @@ def main(argv=None):
         help="repeat runs that are already saved",
     )
 
-    default_out = (
-        REPO / "ml" / "eval" / "results"
-        / f"quantum-ablation-{dt.date.today()}"
-    )
+    default_out = REPO / "ml" / "eval" / "results" / f"quantum-ablation-{dt.date.today()}"
     parser.add_argument("--out", default=str(default_out))
     args = parser.parse_args(argv)
 
@@ -550,9 +485,7 @@ def main(argv=None):
             f"unknown variant {variant}; use {', '.join(VARIANTS)}",
         )
 
-    clean_text, quantum_layer = import_ml_components(
-        "hybrid" in variants
-    )
+    clean_text, quantum_layer = import_ml_components("hybrid" in variants)
     sys.path.insert(0, str(REPO / "ml" / "eval"))
     from qtrust_accuracy import score
 
@@ -580,29 +513,18 @@ def main(argv=None):
 
     for variant in variants:
         for seed in seeds:
-            done = [
-                run for run in runs
-                if run["variant"] == variant and run["seed"] == seed
-            ]
+            done = [run for run in runs if run["variant"] == variant and run["seed"] == seed]
             if done and not args.force:
                 print(f"{variant} seed {seed}: already saved, skipped")
                 continue
 
             print(f"\n=== {variant}, seed {seed} ===")
-            probs, record = train_one(
-                variant, seed, data, args, quantum_layer, score
-            )
+            probs, record = train_one(variant, seed, data, args, quantum_layer, score)
             np.save(
                 out_dir / "raw" / f"probs_{variant}_seed{seed}.npy",
                 probs,
             )
-            runs = [
-                run for run in runs
-                if not (
-                    run["variant"] == variant
-                    and run["seed"] == seed
-                )
-            ]
+            runs = [run for run in runs if not (run["variant"] == variant and run["seed"] == seed)]
             runs.append(record)
             runs_path.write_text(
                 json.dumps(runs, indent=2) + "\n",

@@ -89,7 +89,6 @@ def _write_reliability_svg(path: Path, bins: list[dict]) -> None:
             *ticks,
             f'<line x1="{left}" y1="{bottom}" x2="{plot_right}" '
             f'y2="{top}" stroke="#555" stroke-dasharray="5 5"/>',
-            f'<line x1="{left}" y1="{bottom}" x2="{plot_right}" y2="{bottom}" stroke="#222"/>',
             f'<line x1="{left}" y1="{bottom}" x2="{left}" y2="{top}" stroke="#222"/>',
             *bars,
             f'<text x="{left + side / 2}" y="{height - 30}" '

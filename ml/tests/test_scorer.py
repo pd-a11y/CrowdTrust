@@ -2,10 +2,8 @@
 
 import json
 
-import numpy as np
 import pytest
-
-tf = pytest.importorskip("tensorflow")
+import tensorflow as tf
 from tensorflow.keras.preprocessing.text import Tokenizer
 
 from backend.tests.machine_contract import check_machine_scorer

@@ -5,7 +5,6 @@ Beta reputation is a smoothed estimate, so an author with no record has a neutra
 ERD has no independent source-credibility field or verified account metadata yet; do not infer
 those values from an X handle or from the content model.
 """
-
 from __future__ import annotations
 
 import json
@@ -14,7 +13,6 @@ from pathlib import Path
 
 import numpy as np
 
-from ml.text import clean_text
 from backend.pipeline.interfaces import (
     AuthorRecord,
     MachineResult,
@@ -22,6 +20,7 @@ from backend.pipeline.interfaces import (
     ReasonItem,
     text_hash,
 )
+from ml.text import clean_text
 
 
 class QTrustScorer:
@@ -37,7 +36,10 @@ class QTrustScorer:
         self.folder = Path(folder)
         self.model_version = model_version
         self.reference_content_score = float(reference_content_score)
-        if not math.isfinite(self.reference_content_score) or not 0 < self.reference_content_score < 100:
+        if (
+            not math.isfinite(self.reference_content_score)
+            or not 0 < self.reference_content_score < 100
+        ):
             raise ValueError("reference_content_score must be finite and between 0 and 100")
         if not model_version or len(model_version) > 63:
             raise ValueError("model_version must be a non-empty release version")
@@ -67,7 +69,9 @@ class QTrustScorer:
         self.embedding_dimension = int(self.config.get("embedding_dimension", 0))
         self.temperature = float(self.config.get("calibration", {}).get("temperature", math.nan))
         self.source_weight = float(self.config.get("combining", {}).get("source_weight", math.nan))
-        self.content_weight = float(self.config.get("combining", {}).get("content_weight", math.nan))
+        self.content_weight = float(
+            self.config.get("combining", {}).get("content_weight", math.nan)
+        )
         self.source_prior_strength = float(
             self.config.get("combining", {}).get("source_prior_strength", math.nan)
         )
@@ -86,6 +90,7 @@ class QTrustScorer:
         import tensorflow as tf
         from tensorflow.keras.preprocessing.sequence import pad_sequences
         from tensorflow.keras.preprocessing.text import tokenizer_from_json
+
         from ml.quantum import QuantumLayer
 
         try:
@@ -128,7 +133,11 @@ class QTrustScorer:
     def score(self, post: ReadPost, author: AuthorRecord | None) -> MachineResult:
         c = 100.0 * self._content_probability(self._encode(post.text))
         removed = author is not None and author.reputation is None
-        s = None if author is None or removed else self._source_score(author, self.source_prior_strength)
+        s = (
+            None
+            if author is None or removed
+            else self._source_score(author, self.source_prior_strength)
+        )
         source_term = 0.0 if s is None else self.source_weight * (s - 50.0)
         content_term = self.content_weight * (c - self.reference_content_score)
 
@@ -139,12 +148,10 @@ class QTrustScorer:
         # the exact two-factor Shapley values, rather than changing M after computing the reasons.
         m = combine(source_term, content_term)
         source_effect = 0.5 * (
-            combine(source_term, 0.0) - 50.0
-            + m - combine(0.0, content_term)
+            combine(source_term, 0.0) - 50.0 + m - combine(0.0, content_term)
         )
         content_effect = 0.5 * (
-            combine(0.0, content_term) - 50.0
-            + m - combine(source_term, 0.0)
+            combine(0.0, content_term) - 50.0 + m - combine(source_term, 0.0)
         )
         items: list[ReasonItem] = []
         if author is not None:
@@ -186,7 +193,10 @@ class QTrustScorer:
         """Explain the settled record and the neutral prior used for a cold-start author."""
         n = author.true_count + author.false_count
         if n == 0:
-            return "No fact-checked history is available for this author; the source signal uses a neutral prior."
+            return (
+                "No fact-checked history is available for this author; "
+                "the source signal uses a neutral prior."
+            )
         return (
             "The author's Beta reputation is adjusted for the size of the fact-checked history "
             f"({author.true_count} true, {author.false_count} false; {n} total)."

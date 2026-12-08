@@ -5,6 +5,7 @@ Beta reputation is a smoothed estimate, so an author with no record has a neutra
 ERD has no independent source-credibility field or verified account metadata yet; do not infer
 those values from an X handle or from the content model.
 """
+
 from __future__ import annotations
 
 import json

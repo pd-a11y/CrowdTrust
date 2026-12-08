@@ -147,12 +147,8 @@ class QTrustScorer:
         # Clipping keeps M in its public 0..100 range. Attribute any boundary interaction with
         # the exact two-factor Shapley values, rather than changing M after computing the reasons.
         m = combine(source_term, content_term)
-        source_effect = 0.5 * (
-            combine(source_term, 0.0) - 50.0 + m - combine(0.0, content_term)
-        )
-        content_effect = 0.5 * (
-            combine(0.0, content_term) - 50.0 + m - combine(source_term, 0.0)
-        )
+        source_effect = 0.5 * (combine(source_term, 0.0) - 50.0 + m - combine(0.0, content_term))
+        content_effect = 0.5 * (combine(0.0, content_term) - 50.0 + m - combine(source_term, 0.0))
         items: list[ReasonItem] = []
         if author is not None:
             source_label = (

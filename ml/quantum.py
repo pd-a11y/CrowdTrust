@@ -6,7 +6,6 @@ import pennylane as qml
 import tensorflow as tf
 from tensorflow.keras.layers import Layer
 
-
 _NUM_QUBITS = 4
 _DEVICE = qml.device("default.qubit", wires=_NUM_QUBITS)
 

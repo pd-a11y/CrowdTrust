@@ -1,0 +1,84 @@
+{
+  "version": "qtrust-2026.12.1",
+  "dataset": "TruthSeeker claim-grouped test split",
+  "selected_seed": 2,
+  "best_epoch": 1,
+  "best_validation_loss": 0.6340217590332031,
+  "validation_claims": 85,
+  "test_rows": 26839,
+  "test_claims": 212,
+  "calibration": {
+    "method": "temperature_scaling",
+    "temperature": 1.8418717381029712
+  },
+  "reference_content_score": 52.36907129057461,
+  "metrics": {
+    "accuracy": 0.8039792838779388,
+    "f1": 0.8024482745672337,
+    "auc_roc": 0.8737934930485424,
+    "brier": 0.15210476922781604,
+    "ece_10_bins": 0.0923217944380327
+  },
+  "reliability_bins": [
+    {
+      "bin": 0,
+      "count": 0,
+      "mean_confidence": null,
+      "accuracy": null
+    },
+    {
+      "bin": 1,
+      "count": 4260,
+      "mean_confidence": 0.16796170322198842,
+      "accuracy": 0.06244131455399061
+    },
+    {
+      "bin": 2,
+      "count": 3840,
+      "mean_confidence": 0.24623705696585815,
+      "accuracy": 0.14505208333333333
+    },
+    {
+      "bin": 3,
+      "count": 3170,
+      "mean_confidence": 0.35040164525490347,
+      "accuracy": 0.3309148264984227
+    },
+    {
+      "bin": 4,
+      "count": 2728,
+      "mean_confidence": 0.44792388280654327,
+      "accuracy": 0.45197947214076245
+    },
+    {
+      "bin": 5,
+      "count": 2950,
+      "mean_confidence": 0.5531160485791721,
+      "accuracy": 0.7023728813559322
+    },
+    {
+      "bin": 6,
+      "count": 3133,
+      "mean_confidence": 0.6499566021188816,
+      "accuracy": 0.8161506543249282
+    },
+    {
+      "bin": 7,
+      "count": 2820,
+      "mean_confidence": 0.7492910466019918,
+      "accuracy": 0.8765957446808511
+    },
+    {
+      "bin": 8,
+      "count": 3938,
+      "mean_confidence": 0.8474028053705865,
+      "accuracy": 0.9101066531234129
+    },
+    {
+      "bin": 9,
+      "count": 0,
+      "mean_confidence": null,
+      "accuracy": null
+    }
+  ]
+}

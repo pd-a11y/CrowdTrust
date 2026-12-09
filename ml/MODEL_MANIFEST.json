@@ -1,0 +1,23 @@
+{
+    "version":  "qtrust-2026.12",
+    "bucket":  "gs://crowdtrust-1226-models",
+    "reference_content_score":  50,
+    "files":  [
+                  {
+                      "path":  "qtrust-2026.12/config.json",
+                      "sha256":  "c35dfa4da180604b29cf500aea31ff767fb6b9bf5cab67b9e423bdc7e1bcf3c4"
+                  },
+                  {
+                      "path":  "qtrust-2026.12/model.weights.h5",
+                      "sha256":  "79550aea69a89a2488cfcd14bc8ffc59fc6b021b1136492b6dcc5c4981211481"
+                  },
+                  {
+                      "path":  "qtrust-2026.12/quantum_4i4o.weights.h5",
+                      "sha256":  "79550aea69a89a2488cfcd14bc8ffc59fc6b021b1136492b6dcc5c4981211481"
+                  },
+                  {
+                      "path":  "qtrust-2026.12/tokenizer.json",
+                      "sha256":  "9c1e8089703cdca331fae423eb2d6847ddefba1714419c4942c1ac1d38ecb84e"
+                  }
+              ]
+}

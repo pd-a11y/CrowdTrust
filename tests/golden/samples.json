@@ -1,22 +1,182 @@
 [
-{"id": "s01", "text": "The central bank announced a 0.25 percentage point interest rate adjustment today.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s02", "text": "Local health officials reported a seasonal flu increase across the city this month.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s03", "text": "City council approved new bike lanes along the main river road starting next quarter.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s04", "text": "The national rail operator published updated timetable schedules for commuter lines.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s05", "text": "Researchers published a study on urban tree canopy cooling effects in summer.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s06", "text": "The ministry of education released guidelines for digital literacy in secondary schools.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s07", "text": "Port authorities announced upgraded cargo screening equipment at the container terminal.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s08", "text": "Meteorologists forecast heavy afternoon thunderstorms across coastal districts this week.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s09", "text": "A university team demonstrated a low-cost water filtration membrane in lab trials.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s10", "text": "Municipal water utility scheduled overnight pipe maintenance in the northern district.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s11", "text": "Consumer protection agency issued a recall notice for a batch of electric kettles.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s12", "text": "The statistics department released quarterly employment figures for the service sector.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s13", "text": "A regional aviation regulator updated safety inspection intervals for commercial fleets.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s14", "text": "Public libraries expanded evening study hours ahead of final exam season.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s15", "text": "Agricultural extension officers shared soil moisture tips with regional farmers.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s16", "text": "The energy commission published annual solar rooftop installation capacity numbers.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s17", "text": "Hospital network launched a new appointment booking portal for outpatient clinics.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s18", "text": "Tourism board announced a cultural heritage walking trail map for visitors.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s19", "text": "Customs officials reported seizing counterfeit electronics at the border checkpoint.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0},
-{"id": "s20", "text": "The environmental agency published air quality monitoring data for metropolitan stations.", "band_min": "fake", "band_max": "real", "reasons_min": 1, "reasons_max": 5, "max_seconds": 15.0}
+  {
+    "id": "s01",
+    "text": "The central bank announced a 0.25 percentage point interest rate adjustment today.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s02",
+    "text": "Local health officials reported a seasonal flu increase across the city this month.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s03",
+    "text": "City council approved new bike lanes along the main river road starting next quarter.",
+    "band_min": "fake",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s04",
+    "text": "The national rail operator published updated timetable schedules for commuter lines.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s05",
+    "text": "Researchers published a study on urban tree canopy cooling effects in summer.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s06",
+    "text": "The ministry of education released guidelines for digital literacy in secondary schools.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s07",
+    "text": "Port authorities announced upgraded cargo screening equipment at the container terminal.",
+    "band_min": "uncertain",
+    "band_max": "real",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s08",
+    "text": "Meteorologists forecast heavy afternoon thunderstorms across coastal districts this week.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s09",
+    "text": "A university team demonstrated a low-cost water filtration membrane in lab trials.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s10",
+    "text": "Municipal water utility scheduled overnight pipe maintenance in the northern district.",
+    "band_min": "uncertain",
+    "band_max": "real",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s11",
+    "text": "Consumer protection agency issued a recall notice for a batch of electric kettles.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s12",
+    "text": "The statistics department released quarterly employment figures for the service sector.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s13",
+    "text": "A regional aviation regulator updated safety inspection intervals for commercial fleets.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s14",
+    "text": "Public libraries expanded evening study hours ahead of final exam season.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s15",
+    "text": "Agricultural extension officers shared soil moisture tips with regional farmers.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s16",
+    "text": "SHOCKING: Secret documents prove the moon landing was staged and the government is hiding the truth from you!",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s17",
+    "text": "Doctors HATE this one trick: drinking bleach cures every disease, the media will not tell you!",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s18",
+    "text": "BREAKING: Politicians secretly replaced all voting machines with rigged devices to steal the election.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s19",
+    "text": "The unemployment rate fell to 3.9 percent in November, according to the Bureau of Labor Statistics.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  },
+  {
+    "id": "s20",
+    "text": "NASA confirmed that the James Webb telescope has captured new images of distant galaxies.",
+    "band_min": "uncertain",
+    "band_max": "uncertain",
+    "reasons_min": 1,
+    "reasons_max": 1,
+    "max_seconds": 2.0
+  }
 ]

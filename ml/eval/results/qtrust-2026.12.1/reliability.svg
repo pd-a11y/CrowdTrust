@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 640 480">
+<style>text{font:13px sans-serif;fill:#222} .title{font-size:18px;font-weight:bold}</style>
+<text class="title" x="320.0" y="22" text-anchor="middle">TruthSeeker calibrated reliability (seed 2)</text>
+<line x1="64" y1="392.0" x2="424" y2="392.0" stroke="#ddd"/>
+<text x="52" y="396.0" text-anchor="end">0.0</text>
+<text x="64.0" y="414" text-anchor="middle">0.0</text>
+<line x1="64" y1="320.0" x2="424" y2="320.0" stroke="#ddd"/>
+<text x="52" y="324.0" text-anchor="end">0.2</text>
+<text x="136.0" y="414" text-anchor="middle">0.2</text>
+<line x1="64" y1="248.0" x2="424" y2="248.0" stroke="#ddd"/>
+<text x="52" y="252.0" text-anchor="end">0.4</text>
+<text x="208.0" y="414" text-anchor="middle">0.4</text>
+<line x1="64" y1="176.0" x2="424" y2="176.0" stroke="#ddd"/>
+<text x="52" y="180.0" text-anchor="end">0.6</text>
+<text x="280.0" y="414" text-anchor="middle">0.6</text>
+<line x1="64" y1="104.0" x2="424" y2="104.0" stroke="#ddd"/>
+<text x="52" y="108.0" text-anchor="end">0.8</text>
+<text x="352.0" y="414" text-anchor="middle">0.8</text>
+<line x1="64" y1="32.0" x2="424" y2="32.0" stroke="#ddd"/>
+<text x="52" y="36.0" text-anchor="end">1.0</text>
+<text x="424.0" y="414" text-anchor="middle">1.0</text>
+<line x1="64" y1="392" x2="424" y2="32" stroke="#555" stroke-dasharray="5 5"/>
+<line x1="64" y1="392" x2="64" y2="32" stroke="#222"/>
+<rect x="105.0" y="331.5" width="26.0" height="60.5" fill="#9bb8d3"/><rect x="111.5" y="369.5" width="13.0" height="22.5" fill="#d77a37"/>
+<rect x="141.0" y="303.4" width="26.0" height="88.6" fill="#9bb8d3"/><rect x="147.5" y="339.8" width="13.0" height="52.2" fill="#d77a37"/>
+<rect x="177.0" y="265.9" width="26.0" height="126.1" fill="#9bb8d3"/><rect x="183.5" y="272.9" width="13.0" height="119.1" fill="#d77a37"/>
+<rect x="213.0" y="230.7" width="26.0" height="161.3" fill="#9bb8d3"/><rect x="219.5" y="229.3" width="13.0" height="162.7" fill="#d77a37"/>
+<rect x="249.0" y="192.9" width="26.0" height="199.1" fill="#9bb8d3"/><rect x="255.5" y="139.1" width="13.0" height="252.9" fill="#d77a37"/>
+<rect x="285.0" y="158.0" width="26.0" height="234.0" fill="#9bb8d3"/><rect x="291.5" y="98.2" width="13.0" height="293.8" fill="#d77a37"/>
+<rect x="321.0" y="122.3" width="26.0" height="269.7" fill="#9bb8d3"/><rect x="327.5" y="76.4" width="13.0" height="315.6" fill="#d77a37"/>
+<rect x="357.0" y="86.9" width="26.0" height="305.1" fill="#9bb8d3"/><rect x="363.5" y="64.4" width="13.0" height="327.6" fill="#d77a37"/>
+<text x="244.0" y="450" text-anchor="middle">Mean predicted probability</text>
+<text transform="translate(18 212.0) rotate(-90)" text-anchor="middle">Observed positive rate</text>
+<rect x="452" y="112" width="14" height="14" fill="#9bb8d3"/><text x="472" y="124">Confidence</text>
+<rect x="452" y="138" width="14" height="14" fill="#d77a37"/><text x="472" y="150">Accuracy</text>
+</svg>

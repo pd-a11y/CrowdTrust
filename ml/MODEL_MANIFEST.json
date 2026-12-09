@@ -5,7 +5,7 @@
     "files":  [
                   {
                       "path":  "qtrust-2026.12/config.json",
-                      "sha256":  "c35dfa4da180604b29cf500aea31ff767fb6b9bf5cab67b9e423bdc7e1bcf3c4"
+                      "sha256":  "700d206bd61cf201e9634719849c0da83762bfe3fdeabd3285d4161f6b04cf72"
                   },
                   {
                       "path":  "qtrust-2026.12/model.weights.h5",

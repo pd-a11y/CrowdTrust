@@ -155,10 +155,19 @@ def test_a_link_x_did_not_answer_for_is_unavailable_unless_its_page_text_came(ev
     client, _ = make(FAST, reader=FakeReader("hang"))
     assert client.post("/checks", json={"url": BUSES}).status_code == 422
     assert events("degraded_check") == [{"kind": "unavailable", "post_id": POST}]
-    response = client.post("/checks", json={"url": BUSES, "page_text": PAGE_TEXT})
-    assert response.status_code == 200
-    assert len(events("degraded_check")) == 1
-    assert events("check_done")[-1]["read_via"] == "page_text"
+    # With the page text the gate and the model run, so the reader is held instead of hanging
+    # under short limits: N, the design's, ends the wait for it, and the gate and the model score
+    # the text under the design's limits too. X not answering is then no degradation, and nor
+    # is X failing at once.
+    for reader in (FakeReader("held"), FakeReader("http_5xx")):
+        client, _ = make(reader=reader)
+        try:
+            response = client.post("/checks", json={"url": BUSES, "page_text": PAGE_TEXT})
+        finally:
+            reader.release.set()
+        assert response.status_code == 200
+        assert len(events("degraded_check")) == 1
+        assert events("check_done")[-1]["read_via"] == "page_text"
     # A private post is X's answer, not a degradation.
     client, _ = make(reader=FakeReader("private"))
     assert client.post("/checks", json={"url": BUSES}).status_code == 422

@@ -66,16 +66,21 @@ def lost(argv):
     return lost_entries.main(["--contract", ADDRESS, "--since", "2026-11-07", *argv], service)
 
 
-def test_the_first_block_and_the_span_reach_the_readers_the_tools_build(built):
-    assert verify(["--from-block", "7000000", "--span", "500"]) == f"no history for {POST}"
-    assert lost(["--from-block", "7000001", "--span", "10"]) == 0
-    assert [(r["first_block"], r["log_span"]) for r in built] == [(7000000, 500), (7000001, 10)]
+def test_the_first_block_span_and_interval_reach_the_readers_the_tools_build(built):
+    argv = ["--from-block", "7000000", "--span", "500", "--interval", "1.5"]
+    assert verify(argv) == f"no history for {POST}"
+    assert lost(["--from-block", "7000001", "--span", "10", "--interval", "0"]) == 0
+    read = [(r["first_block"], r["log_span"], r["read_interval_s"]) for r in built]
+    assert read == [(7000000, 500, 1.5), (7000001, 10, 0.0)]
+    # The tools' readers ask a refused query again themselves, not through web3 as well.
+    assert [r["web3_retries"] for r in built] == [False, False]
 
 
-def test_without_span_the_reader_gets_the_default(built):
+def test_without_span_or_interval_the_reader_gets_the_defaults(built):
     verify(["--from-block", "0"])
     lost(["--from-block", "0"])
     assert [r["log_span"] for r in built] == [ethereum.LOG_SPAN] * 2
+    assert [r["read_interval_s"] for r in built] == [ethereum.READ_INTERVAL_S] * 2
 
 
 def test_the_first_block_is_required_exactly_when_the_tool_builds_its_reader(built, capsys):
@@ -101,9 +106,12 @@ def test_the_first_block_is_required_exactly_when_the_tool_builds_its_reader(bui
         ["--from-block", "0", "--span", "0"],
         ["--from-block", "seven"],
         ["--from-block", "0", "--span", "ten"],
+        ["--from-block", "0", "--interval", "-1"],
+        ["--from-block", "0", "--interval", "soon"],
+        ["--from-block", "0", "--interval", "nan"],
     ],
 )
-def test_a_block_or_a_span_that_is_not_such_a_number_is_a_usage_error(built, argv):
+def test_a_block_span_or_interval_that_is_not_such_a_number_is_a_usage_error(built, argv):
     asked = []
     with pytest.raises(SystemExit) as stopped:
         script.main(

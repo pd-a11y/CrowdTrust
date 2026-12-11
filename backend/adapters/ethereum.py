@@ -5,14 +5,19 @@ Every call has a cap (`chain_timeout_s`) and every failure is a ChainError, so t
 table 4.9 says; nothing here is on the waiting path of a check or a vote (NFR-PF-6). Transactions
 are EIP-1559; a replacement raises both fees by a quarter per bump, above the tenth a node asks for.
 The same client reads the events back for the outsider's check, with no key at all, from the block
-the contract was deployed in to the latest one, a fixed span of blocks a query (`pages`).
+the contract was deployed in to the latest one, a fixed span of blocks a query (`pages`): one
+read of the range for both events, its queries spaced out, and a query the node refuses for its
+rate (HTTP 429) or fails (HTTP 5xx) asked again a bounded number of times (`_read`).
 """
 
+import email.utils
 import json
 import math
 import pathlib
+import random
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from ..metrics import record_call
@@ -25,6 +30,45 @@ GWEI = 10**9
 # The blocks one query for event logs covers. Most hosted nodes take this many blocks in one query;
 # some free plans take far fewer, and the tools that read the logs take a smaller number (--span).
 LOG_SPAN = 2_000
+# The reads of the event logs only, not the recorder's calls. A query starts READ_INTERVAL_S at
+# least after the start of the one before. A query the node refuses for its rate (HTTP 429) or
+# fails (HTTP 5xx) is asked again, READ_ATTEMPTS queries in all, after pauses drawn between half
+# and one and a half times a backoff that starts at READ_BACKOFF_S and doubles up to
+# READ_PAUSE_MAX_S, and never shorter than the node's Retry-After. A Retry-After over
+# RETRY_AFTER_MAX_S is not waited for: the read fails at once.
+READ_INTERVAL_S = 0.25
+READ_ATTEMPTS = 6
+READ_BACKOFF_S = 1.0
+READ_PAUSE_MAX_S = 30.0
+RETRY_AFTER_MAX_S = 60.0
+
+
+def retry_after_s(value: str | None, now: datetime | None = None) -> float | None:
+    """The pause a Retry-After header asks for, in seconds: a number of seconds or an HTTP date
+    (RFC 9110, 10.2.3), a past date being no pause. None when there is none or it is neither."""
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        when = when if when.tzinfo else when.replace(tzinfo=UTC)
+        seconds = (when - (now or datetime.now(UTC))).total_seconds()
+    return max(seconds, 0.0) if math.isfinite(seconds) else None
+
+
+def refusal(error: BaseException) -> tuple[int, float | None] | None:
+    """A query the node refused for its rate (HTTP 429) or failed (HTTP 5xx): the status, and the
+    pause its Retry-After asks for. None for any other failure, which asking again does not mend:
+    a span wider than the node takes, a node that does not answer, a wrong address."""
+    response = getattr(error.__cause__, "response", None)
+    status = getattr(response, "status_code", None)
+    if not isinstance(status, int) or not (status == 429 or 500 <= status <= 599):
+        return None
+    return status, retry_after_s(response.headers.get("Retry-After"))
 
 
 def pages(first_block: int, head: int, span: int) -> list[tuple[int, int]]:
@@ -69,17 +113,35 @@ class EthereumChain:
         abi: list | None = None,
         first_block: int = 0,
         log_span: int = LOG_SPAN,
+        read_interval_s: float = READ_INTERVAL_S,
+        read_attempts: int = READ_ATTEMPTS,
+        web3_retries: bool = True,
     ):
-        """`first_block` and `log_span` serve only the reads of the events: the block the
-        contract was deployed in (no event is older) and the blocks of one query."""
+        """`first_block`, `log_span`, `read_interval_s` and `read_attempts` serve only the reads
+        of the events: the block the contract was deployed in (no event is older), the blocks of
+        one query, the least time from the start of one query to the next, and the queries one
+        span may take (`_read`). With `web3_retries` False, web3 does not ask a failed request
+        again itself (five times within about two seconds, whatever the node's Retry-After): the
+        tools' readers turn it off, since their reads ask again as `_read` says."""
         from eth_account import Account
         from web3 import HTTPProvider, Web3
 
         if first_block < 0 or log_span < 1:
             raise ValueError("the first block is 0 or more and the span of a query 1 or more")
+        if not read_interval_s >= 0 or read_attempts < 1:
+            raise ValueError("the interval between queries is 0 or more and the attempts 1 or more")
         self.first_block = first_block
         self.log_span = log_span
-        self.w3 = w3 or Web3(HTTPProvider(rpc_url, request_kwargs={"timeout": timeout_s}))
+        self.read_interval_s = read_interval_s
+        self.read_attempts = read_attempts
+        self.sleep, self.clock = time.sleep, time.monotonic
+        self._last_query: float | None = None
+        self._events: tuple[list[dict], list[dict]] = ([], [])
+        self._read_to: int | None = None  # the last block read so far
+        retries = {} if web3_retries else {"exception_retry_configuration": None}
+        self.w3 = w3 or Web3(
+            HTTPProvider(rpc_url, request_kwargs={"timeout": timeout_s}, **retries)
+        )
         self.chain_id = chain_id
         self.account = Account.from_key(private_key) if private_key else None
         self.address = self.account.address if self.account else None
@@ -208,48 +270,103 @@ class EthereumChain:
 
     def score_events(self, post_key: str) -> list[dict]:
         """The ScoreRecorded events of one post, by its pseudonym, in block order."""
-        event = self.contract.events.ScoreRecorded()
-        logs = self._logs(event, {"postKey": bytes.fromhex(post_key)})
-        return [self._event(log) for log in logs]
+        key = bytes.fromhex(post_key).hex()
+        return [event for event in self._read_events()[0] if event["postKey"] == key]
 
     def all_score_events(self) -> list[dict]:
         """Every ScoreRecorded event of the contract, of every post, in block order: after a
         restore, what the old contract holds is compared with the restored database
         (tools/lost_entries.py, 4.2.5)."""
-        logs = self._logs(self.contract.events.ScoreRecorded())
-        return [self._event(log) for log in logs]
+        return list(self._read_events()[0])
 
     def day_events(self) -> list[dict]:
         """Every DayRecorded event, in block order."""
-        logs = self._logs(self.contract.events.DayRecorded())
-        return [self._event(log) for log in logs]
+        return list(self._read_events()[1])
 
-    def _logs(self, event, argument_filters: dict | None = None) -> list:
-        """An event's logs from the first block to the head, in block order, one query per span
-        of `log_span` blocks (`pages`).
+    def _read_events(self) -> tuple[list[dict], list[dict]]:
+        """Every ScoreRecorded event, of every post, and every DayRecorded event, each in block
+        order, both from the same queries. The client keeps what it has read: a later read asks
+        for the head again and reads only the blocks after the last one it read, so a run reads
+        each block once, and a client kept while blocks are added still sees their events. A read
+        that fails adds nothing, so the next one reads those blocks again."""
+        kinds = (self.contract.events.ScoreRecorded(), self.contract.events.DayRecorded())
+        by_topic = {kind.topic.lower(): kind for kind in kinds}
+        head = self._read(self.head)
+        first = (
+            self.first_block if self._read_to is None else max(self.first_block, self._read_to + 1)
+        )
+        found: dict[str, list[dict]] = {topic: [] for topic in by_topic}
+        for log in self._logs(list(by_topic), first, head):
+            topic = "0x" + bytes(log["topics"][0]).hex()
+            found[topic].append(self._event(by_topic[topic].process_log(log)))
+        score, day = found.values()
+        self._events = (self._events[0] + score, self._events[1] + day)
+        self._read_to = head if self._read_to is None else max(self._read_to, head)
+        return self._events
 
-        The head is read once, first, and every query names its first and its last block, so the
-        pages do not move while the read goes on and the node's own default for the last block
-        plays no part. A node caps the blocks of one query, by a number that depends on the
-        provider and the plan. The span stays fixed for the whole read: it is not halved on a
-        refusal nor grown on success, and the node's error is not read for a hint, because the
-        refusal's code and text differ from node to node, a read that changes its own span fails
-        slowly and opaquely, and the person who runs the read knows the node's plan and sets the
-        span. A query the node refuses, or does not answer, is a ChainError, and the read then
-        returns nothing: never a part of the events."""
-        head = self.head()
+    def _logs(self, topics: list[str], first_block: int, head: int) -> list:
+        """The contract's logs of the events whose topics `topics` lists, from `first_block` to
+        `head`, in block order, one query per span of `log_span` blocks (`pages`), each query
+        spaced and asked again as `_read` says.
+
+        The head is read once, before the queries (`_read_events`), and every query names its
+        first and its last block, so the pages do not move while the read goes on and the node's
+        own default for the last block plays no part. A node caps the blocks of one query, by a
+        number that depends on the provider and the plan. The span stays fixed for the whole
+        read: it is not halved on a refusal nor grown on success, and the node's error is not read
+        for a hint, because the refusal's code and text differ from node to node, a read that
+        changes its own span fails slowly and opaquely, and the person who runs the read knows the
+        node's plan and sets the span. A query the node refuses, or does not answer, once `_read`
+        has done what it can, is a ChainError, and the read then returns nothing: never a part of
+        the events."""
         logs = []
-        for first, last in pages(self.first_block, head, self.log_span):
-            logs += self._query(event, argument_filters, first, last)
+        for first, last in pages(first_block, head, self.log_span):
+            logs += self._read(lambda first=first, last=last: self._query(topics, first, last))
         return logs
 
-    def _query(self, event, argument_filters: dict | None, first: int, last: int) -> list:
-        """One eth_getLogs over the blocks `first` to `last`, both included."""
-        return self._guard(
-            lambda: event.get_logs(
-                argument_filters=argument_filters, from_block=first, to_block=last
-            )
-        )
+    def _query(self, topics: list[str], first: int, last: int) -> list:
+        """One eth_getLogs over the blocks `first` to `last`, both included, for the contract's
+        events whose topic is any of `topics`."""
+        params = {
+            "address": self.contract.address,
+            "fromBlock": first,
+            "toBlock": last,
+            "topics": [topics],
+        }
+        return self._guard(lambda: self.w3.eth.get_logs(params))
+
+    def _read(self, call: Callable[[], Any]) -> Any:
+        """One query of a read of the events, `call`, started `read_interval_s` at least after
+        the one before. A query the node refuses for its rate or fails (`refusal`) is asked again
+        after a pause, as READ_ATTEMPTS's comment says, `read_attempts` queries at most. Any other
+        failure, the last refusal, or a Retry-After over RETRY_AFTER_MAX_S is the ChainError at
+        once, so a node that keeps refusing still fails the read."""
+        attempt = 1
+        while True:
+            self._pace()
+            try:
+                return call()
+            except ChainError as error:
+                refused = refusal(error)
+                if refused is None:
+                    raise
+                status, asked = refused
+                if attempt >= self.read_attempts:
+                    raise ChainError(f"{error} (HTTP {status} on {attempt} attempts)") from error
+                if asked is not None and asked > RETRY_AFTER_MAX_S:
+                    message = f"{error} (the node asks for a pause of {asked:g} s)"
+                    raise ChainError(message) from error
+                backoff = min(READ_BACKOFF_S * 2 ** (attempt - 1), READ_PAUSE_MAX_S)
+                self.sleep(max(random.uniform(0.5 * backoff, 1.5 * backoff), asked or 0.0))
+                attempt += 1
+
+    def _pace(self) -> None:
+        """Waits until `read_interval_s` has passed since the start of the read's last query."""
+        if self._last_query is not None:
+            wait = self._last_query + self.read_interval_s - self.clock()
+            if wait > 0:
+                self.sleep(wait)
+        self._last_query = self.clock()
 
     @staticmethod
     def _event(log) -> dict:

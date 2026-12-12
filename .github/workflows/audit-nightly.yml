@@ -62,7 +62,8 @@ jobs:
             contracts+=(--contract "$contract")
           done < <(python infra/config.py audit-contracts | tr -d '\r')
           # The events are read from the first contract's deployment block, a span of blocks a
-          # query: the script's default span, or CHAIN_LOG_SPAN when the node's plan takes fewer.
+          # query: CHAIN_LOG_SPAN, the most the node in use takes, or the script's default span
+          # while that is empty.
           reads=(--from-block "$CHAIN_FIRST_BLOCK")
           if [ -n "${CHAIN_LOG_SPAN:-}" ]; then
             reads+=(--span "$CHAIN_LOG_SPAN")

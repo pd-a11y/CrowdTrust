@@ -76,5 +76,6 @@ def span_hint(span: int) -> str:
         f"A node may refuse a query that covers too many blocks: this read asked for {span} "
         f"at a time, and --span sets a smaller number. A query the node refuses for its rate "
         f"(HTTP 429) is asked {READ_ATTEMPTS} times in all, and --interval spaces the queries "
-        "further."
+        "further. A node that refuses at any interval may be refusing the network this machine "
+        "is on: run the read later, from another network, or with another node."
     )

@@ -290,7 +290,7 @@ def test_the_check_runs_once_the_five_values_are_set(tmp_path):
 
 @needs_bash
 def test_with_no_list_the_step_gives_one_contract(tmp_path):
-    runner = Runner(tmp_path, env_file(tmp_path, **NEEDED))
+    runner = Runner(tmp_path, env_file(tmp_path, **NEEDED, CHAIN_LOG_SPAN=""))
     done = runner.check()
     assert done.returncode == 0, done.stderr
     assert runner.read("calls").splitlines() == [
@@ -309,7 +309,8 @@ def test_with_no_list_the_step_gives_one_contract(tmp_path):
 @needs_bash
 def test_with_a_list_the_step_gives_each_contract_in_order(tmp_path):
     listed = f"{OLD} {NEW}@2026-12-02"
-    runner = Runner(tmp_path, env_file(tmp_path, **NEEDED, CHAIN_AUDIT_CONTRACTS=listed))
+    changes = {**NEEDED, "CHAIN_AUDIT_CONTRACTS": listed, "CHAIN_LOG_SPAN": ""}
+    runner = Runner(tmp_path, env_file(tmp_path, **changes))
     done = runner.check()
     assert done.returncode == 0, done.stderr
     calls = runner.read("calls").splitlines()

@@ -155,10 +155,11 @@ def report(store, reader, since: str) -> None:
     print("(nothing written)")
 
 
-def chain_reader(address: str, settings, first_block: int, span: int):
+def chain_reader(address: str, settings, first_block: int, span: int, interval: float):
     """A keyless reader of the old contract on the RPC node the service uses, reading from
-    `first_block`, `span` blocks a query, or SystemExit(NOT_PRODUCTION) when the environment
-    names no node or `address` is not one."""
+    `first_block`, `span` blocks a query, `interval` seconds apart, asking a refused query again
+    itself rather than through web3, or SystemExit(NOT_PRODUCTION) when the environment names no
+    node or `address` is not one."""
     from backend.adapters.ethereum import EthereumChain
     from backend.adapters.keys import Keys
 
@@ -175,6 +176,8 @@ def chain_reader(address: str, settings, first_block: int, span: int):
             settings.chain_timeout_s,
             first_block=first_block,
             log_span=span,
+            read_interval_s=interval,
+            web3_retries=False,
         )
     except ValueError:
         print(f"refused: {address!r} is not a contract's address", file=sys.stderr)
@@ -205,7 +208,9 @@ def main(argv=None, service=None, reader=None) -> int:
     if service is None:
         service = admin.production_service(args.env)
     if reader is None:
-        reader = chain_reader(args.contract, service.settings, args.from_block, args.span)
+        reader = chain_reader(
+            args.contract, service.settings, args.from_block, args.span, args.interval
+        )
     try:
         report(service.store, reader, args.since)
     except ChainError as problem:

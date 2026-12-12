@@ -238,9 +238,11 @@ def record_in_many_blocks(chain) -> None:
 
 
 def reader_of(chain, **options):
-    """A keyless client of the fixture's contract, with a first block and a span of its own."""
+    """A keyless client of the fixture's contract, with a first block and a span of its own, its
+    queries not spaced out unless the test says so."""
     from backend.adapters.ethereum import EthereumChain, load_artifact
 
+    options.setdefault("read_interval_s", 0)
     return EthereumChain(
         "",
         chain.chain_id,
@@ -261,7 +263,13 @@ def in_one_query(chain, event_name: str, argument_filters=None) -> list[dict]:
     return [EthereumChain._event(log) for log in logs]
 
 
-def test_the_three_reads_page_and_return_what_one_query_returns(chain):
+def topics_of_both_events(chain) -> list[list[str]]:
+    """The topics of a query for both events: either event's signature in the first place."""
+    events = chain.contract.events
+    return [[events.ScoreRecorded().topic.lower(), events.DayRecorded().topic.lower()]]
+
+
+def test_the_three_reads_share_one_paged_read_and_return_what_one_query_returns(chain):
     record_in_many_blocks(chain)
     post_key = "ab" * 32
     one_post = in_one_query(chain, "ScoreRecorded", {"postKey": bytes.fromhex(post_key)})
@@ -274,8 +282,11 @@ def test_the_three_reads_page_and_return_what_one_query_returns(chain):
     assert reader.score_events(post_key) == one_post
     assert reader.all_score_events() == every_score
     assert reader.day_events() == every_day
-    pages = [(0, 1), (2, 3), (4, 5), (6, 7), (8, 9)]
-    assert node.spans() == pages * 3
+    assert node.spans() == [(0, 1), (2, 3), (4, 5), (6, 7), (8, 9)]
+    for query in node.queries:
+        assert [[str(topic).lower() for topic in query["topics"][0]]] == topics_of_both_events(
+            chain
+        )
 
 
 def test_the_queries_follow_each_other_from_the_first_block_to_the_head(chain):
@@ -292,7 +303,7 @@ def test_the_queries_follow_each_other_from_the_first_block_to_the_head(chain):
 
 def test_a_span_wider_than_the_node_takes_is_a_chain_error_with_no_event(chain):
     record_in_many_blocks(chain)
-    CappedNode(chain.w3, CAP)
+    node = CappedNode(chain.w3, CAP)
     reader = reader_of(chain, log_span=CAP + 1)
     for read in (
         lambda: reader.score_events("ab" * 32),
@@ -301,6 +312,8 @@ def test_a_span_wider_than_the_node_takes_is_a_chain_error_with_no_event(chain):
     ):
         with pytest.raises(ChainError, match="Web3RPCError"):
             read()
+    # Each read asked its first span once: asking again does not mend a span the node refuses.
+    assert node.spans() == [(0, 2)] * 3
 
 
 def test_events_before_the_first_block_are_not_read_and_one_beyond_the_head_reads_nothing(chain):
@@ -315,9 +328,9 @@ def test_events_before_the_first_block_are_not_read_and_one_beyond_the_head_read
     assert node.queries == []
 
 
-def test_the_head_is_read_once_per_read(chain):
+def test_the_head_is_read_once_per_read_and_each_block_once_per_client(chain):
     record_in_many_blocks(chain)
-    CappedNode(chain.w3, CAP)
+    node = CappedNode(chain.w3, CAP)
     reader = reader_of(chain, log_span=CAP)
     heads = []
     asked = reader.head
@@ -325,14 +338,187 @@ def test_the_head_is_read_once_per_read(chain):
     reader.score_events("ab" * 32)
     reader.all_score_events()
     reader.day_events()
-    assert len(heads) == 3
+    assert len(heads) == 3 and len(node.queries) == 5
 
 
-def test_every_page_of_a_posts_read_narrows_by_its_pseudonym(chain):
+def test_a_later_read_reads_only_the_blocks_added_since_and_sees_their_events(chain):
     record_in_many_blocks(chain)
     node = CappedNode(chain.w3, CAP)
-    events = reader_of(chain, log_span=CAP).score_events("ef" * 32)
+    reader = reader_of(chain, log_span=CAP)
+    assert len(reader.all_score_events()) == 2 * ROUNDS
+    chain.broadcast(chain.sign_batch(RECORDS, chain.nonce()).raw)
+    every_score = reader.all_score_events()
+    assert len(every_score) == 2 * ROUNDS + len(RECORDS)
+    assert every_score[-1]["block"] == chain.head() == 10
+    assert node.spans() == [(0, 1), (2, 3), (4, 5), (6, 7), (8, 9), (10, 10)]
+
+
+def test_a_posts_events_are_picked_by_its_pseudonym_from_the_one_read(chain):
+    record_in_many_blocks(chain)
+    every_day = in_one_query(chain, "DayRecorded")
+    node = CappedNode(chain.w3, CAP)
+    reader = reader_of(chain, log_span=CAP)
+    events = reader.score_events("EF" * 32)
     assert [event["postKey"] for event in events] == ["ef" * 32] * ROUNDS
+    assert reader.day_events() == every_day
     assert len(node.queries) == 5
-    for query in node.queries:
-        assert str(query["topics"][1]).lower().removeprefix("0x") == "ef" * 32
+
+
+# ---- a node that limits the rate of its queries
+
+
+def refused_with(status: int, retry_after: str | None = None):
+    """The error the HTTP layer under web3 raises for an answer with HTTP `status`."""
+    import requests
+
+    response = requests.Response()
+    response.status_code = status
+    if retry_after is not None:
+        response.headers["Retry-After"] = retry_after
+    return requests.HTTPError(f"{status} Error for the test", response=response)
+
+
+class RefusingNode(CappedNode):
+    """A capped node that raises `error()` for each query whose number, from 1, `refuses` names,
+    and answers the others as CappedNode does."""
+
+    def __init__(self, w3, refuses, error):
+        super().__init__(w3, CAP)
+        self.refuses, self.error = refuses, error
+
+    def get_logs(self, params):
+        if self.refuses(len(self.queries) + 1):
+            self.queries.append(dict(params))
+            raise self.error()
+        return super().get_logs(params)
+
+
+class Waits:
+    """The reader's clock and sleep: time moves only by the reader's pauses, each kept."""
+
+    def __init__(self, reader):
+        self.now, self.pauses = 0.0, []
+        reader.clock, reader.sleep = self.clock, self.sleep
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.pauses.append(seconds)
+        self.now += seconds
+
+
+def test_a_query_refused_for_the_nodes_rate_is_asked_again_and_the_read_completes(chain):
+    record_in_many_blocks(chain)
+    every_score = in_one_query(chain, "ScoreRecorded")
+    every_day = in_one_query(chain, "DayRecorded")
+    node = RefusingNode(chain.w3, lambda n: n in (1, 2, 4), lambda: refused_with(429, "3"))
+    reader = reader_of(chain, log_span=CAP)
+    waits = Waits(reader)
+    heads, asked = [], reader.head
+
+    def head():
+        heads.append(1)
+        if len(heads) == 1:
+            raise ChainError("HTTPError: 503") from refused_with(503)
+        return asked()
+
+    reader.head = head
+    assert (reader.all_score_events(), reader.day_events()) == (every_score, every_day)
+    assert len(heads) == 3
+    assert node.spans() == [(0, 1)] * 3 + [(2, 3)] * 2 + [(4, 5), (6, 7), (8, 9)]
+    # The head's 503 has no Retry-After: the first backoff, a second either way by half. The
+    # node's Retry-After of 3 s is longer than the first two backoffs drawn, so it is the pause.
+    assert 0.5 <= waits.pauses[0] <= 1.5 and waits.pauses[1:] == [3.0, 3.0, 3.0]
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_a_node_that_keeps_refusing_fails_the_read_after_the_last_attempt(chain, status):
+    from backend.adapters.ethereum import READ_ATTEMPTS, READ_BACKOFF_S
+
+    record_in_many_blocks(chain)
+    every_day = in_one_query(chain, "DayRecorded")
+    node = RefusingNode(chain.w3, lambda n: True, lambda: refused_with(status))
+    reader = reader_of(chain, log_span=CAP)
+    waits = Waits(reader)
+    with pytest.raises(ChainError, match=f"HTTP {status} on {READ_ATTEMPTS} attempts"):
+        reader.day_events()
+    assert node.spans() == [(0, 1)] * READ_ATTEMPTS
+    backoffs = [READ_BACKOFF_S * 2**n for n in range(READ_ATTEMPTS - 1)]
+    assert len(waits.pauses) == len(backoffs)
+    for pause, backoff in zip(waits.pauses, backoffs, strict=True):
+        assert 0.5 * backoff <= pause <= 1.5 * backoff
+    # The failed read kept nothing: once the node answers, the next read reads every block.
+    node.refuses = lambda n: False
+    assert reader.day_events() == every_day
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (lambda: refused_with(400), "400 Error"),
+        (lambda: refused_with(429, "3600"), "asks for a pause of 3600 s"),
+        (lambda: ConnectionError("no answer"), "no answer"),
+    ],
+)
+def test_a_failure_asking_again_cannot_mend_fails_the_read_at_once(chain, error, said):
+    record_in_many_blocks(chain)
+    node = RefusingNode(chain.w3, lambda n: True, error)
+    reader = reader_of(chain, log_span=CAP)
+    waits = Waits(reader)
+    with pytest.raises(ChainError, match=said):
+        reader.all_score_events()
+    assert (len(node.queries), waits.pauses) == (1, [])
+
+
+def test_the_queries_of_a_read_start_the_interval_apart_at_least(chain):
+    record_in_many_blocks(chain)
+    node = CappedNode(chain.w3, CAP)
+    reader = reader_of(chain, log_span=CAP, read_interval_s=0.25)
+    waits = Waits(reader)
+    answer = node.get_logs
+
+    def slow(params):
+        waits.now += 0.1
+        return answer(params)
+
+    chain.w3.eth.get_logs = slow
+    reader.all_score_events()
+    reader.day_events()
+    # The head, then five spans, each query 0.1 s long: the first span waits the whole interval
+    # after the head, which took no time, and each later query what is left of it, the second
+    # read's head too (no block was added, so it reads no span).
+    assert waits.pauses == pytest.approx([0.25, 0.15, 0.15, 0.15, 0.15, 0.15])
+
+
+def test_the_reads_space_queries_by_default_and_the_tools_turn_off_web3s_own_retry():
+    from backend.adapters.ethereum import READ_INTERVAL_S, EthereumChain
+
+    address = "0x" + "12" * 20
+    default = EthereumChain("http://127.0.0.1:9", 11155111, address, None)
+    tools = EthereumChain("http://127.0.0.1:9", 11155111, address, None, web3_retries=False)
+    assert default.read_interval_s == READ_INTERVAL_S == 0.25
+    assert default.w3.provider.exception_retry_configuration is not None
+    assert tools.w3.provider.exception_retry_configuration is None
+
+
+@pytest.mark.parametrize(
+    ("value", "seconds"),
+    [
+        ("3", 3.0),
+        ("0.5", 0.5),
+        ("-2", 0.0),
+        (None, None),
+        ("", None),
+        ("soon", None),
+        ("inf", None),
+        ("Sat, 12 Dec 2026 02:00:30 GMT", 30.0),
+        ("Sat, 12 Dec 2026 01:59:00 GMT", 0.0),
+    ],
+)
+def test_a_retry_after_is_seconds_or_an_http_date(value, seconds):
+    from datetime import UTC, datetime
+
+    from backend.adapters.ethereum import retry_after_s
+
+    assert retry_after_s(value, now=datetime(2026, 12, 12, 2, 0, tzinfo=UTC)) == seconds

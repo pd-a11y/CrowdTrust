@@ -1,20 +1,22 @@
-"""The two options of the tools that read the audit contract's event logs (tools/verify_audit.py and
+"""The options of the tools that read the audit contract's event logs (tools/verify_audit.py and
 tools/lost_entries.py; system design 4.1.8, appendix C.3, 4.2.5).
 
 The logs are read from `--from-block`, the block the contract was deployed in
-(docs/chain/README.md records it), to the latest block, `--span` blocks a query
-(backend/adapters/ethereum.py). From block 0 a read of Sepolia would be thousands of queries, so
-there is no default first block; the span's default is LOG_SPAN. A value that is not such a
-number is a usage error, before anything is read.
+(docs/chain/README.md records it), to the latest block, `--span` blocks a query, the queries
+`--interval` seconds apart at least (backend/adapters/ethereum.py). From block 0 a read of Sepolia
+would be thousands of queries, so there is no default first block; the span's default is
+LOG_SPAN and the interval's READ_INTERVAL_S. A value that is not such a number is a usage error,
+before anything is read.
 """
 
 import argparse
+import math
 import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from backend.adapters.ethereum import LOG_SPAN  # noqa: E402
+from backend.adapters.ethereum import LOG_SPAN, READ_ATTEMPTS, READ_INTERVAL_S  # noqa: E402
 
 
 def a_whole_number(text: str, least: int) -> int:
@@ -38,8 +40,19 @@ def a_span(text: str) -> int:
     return a_whole_number(text, 1)
 
 
+def an_interval(text: str) -> float:
+    """The least seconds between two queries: a number, 0 or more."""
+    try:
+        seconds = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number of seconds: {text!r}") from None
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError(f"{text} is not 0 or more seconds")
+    return seconds
+
+
 def add_read_options(parser: argparse.ArgumentParser, required: bool, from_block_help: str) -> None:
-    """`--from-block` (required when the tool builds its own reader) and `--span`."""
+    """`--from-block` (required when the tool builds its own reader), `--span` and `--interval`."""
     parser.add_argument("--from-block", type=a_block, required=required, help=from_block_help)
     parser.add_argument(
         "--span",
@@ -48,11 +61,20 @@ def add_read_options(parser: argparse.ArgumentParser, required: bool, from_block
         help=f"the blocks of one query for event logs (default {LOG_SPAN}); a node caps it at "
         "a number that depends on the provider and the plan",
     )
+    parser.add_argument(
+        "--interval",
+        type=an_interval,
+        default=READ_INTERVAL_S,
+        help=f"the least seconds from the start of one query to the next (default "
+        f"{READ_INTERVAL_S:g}); a node limits how many queries it takes a second",
+    )
 
 
 def span_hint(span: int) -> str:
-    """The sentence that ends a failed read's message: the likeliest cause, and what to do."""
+    """The sentences that end a failed read's message: the likeliest causes, and what to do."""
     return (
         f"A node may refuse a query that covers too many blocks: this read asked for {span} "
-        "at a time, and --span sets a smaller number."
+        f"at a time, and --span sets a smaller number. A query the node refuses for its rate "
+        f"(HTTP 429) is asked {READ_ATTEMPTS} times in all, and --interval spaces the queries "
+        "further."
     )

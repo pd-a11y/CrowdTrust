@@ -1,7 +1,6 @@
 """Settings come from the environment in production (config/prod.env, system design 4.1.9): an
 unset value keeps the design's default, a set one is read, a wrong one stops the start."""
 
-import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -185,14 +184,15 @@ def limits_of_fast() -> dict:
 
 
 def test_a_check_ends_at_the_configured_t(clean):
-    """4.2.1: with T set to 0.2 s, under the reader's own limit N, a hanging reader ends the check
-    with 503 at T; with the default T the same reader would end at N with 422 unavailable."""
+    """4.2.1: with T set to 0.2 s, under the reader's own limit N, the check of a link whose reader
+    hangs ends with T's 503; with the default T it would end at N with 422 unavailable."""
     clean.setenv("PUBLIC_TIMEOUT_S", "0.2")
     client, _ = make(Settings(**limits_of_fast()), reader=FakeReader("hang"))
-    started = time.monotonic()
     late = client.post("/checks", json={"url": BUSES})
+    # The answer names the limit that ended the check, so the request is not timed: the store's
+    # work before the read counts against T too, and a slow store would stretch any window.
     assert late.status_code == 503 and late.json()["code"] == "service_unavailable"
-    assert time.monotonic() - started < 0.9
+    assert late.json()["message"] == "The check ran out of time."
 
 
 def test_the_progress_follows_the_configured_step_times(clean):

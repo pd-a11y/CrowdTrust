@@ -42,8 +42,6 @@ from .test_robustness import (
     FakeGate,
     FakeMachine,
     FakeReader,
-    HeldFactChecks,
-    HeldMachine,
 )
 
 BUSES_ID = "x:1845000000000000000"
@@ -103,26 +101,79 @@ def test_a_stored_result_writes_nothing_and_its_check_id_cannot_be_polled():
     assert polled["status"] == "done" and polled["result"]["post"]["post_id"] == BUSES_ID
 
 
+# A held fake below waits at most this long for the test to let it go. While it waits the test
+# makes other requests, reads and polls: store work and fakes that answer at once, which on a slow
+# store take seconds, and they must all end inside the hold. A passing test lets it go as soon as
+# it has what it waits for, so it never waits this out.
+HOLD_S = 60.0
+# The held tests give the held step a limit N, and the check a T, longer than the hold, so only the
+# test ends the wait; a test that cuts T on purpose (a check cut by T) ends it there.
+HELD = Settings(
+    firebase_project_id="test", external_timeout_s=2 * HOLD_S, public_timeout_s=2 * HOLD_S
+)
+
+
+class HeldLookup(FakeFactChecks):
+    """The first lookup waits until the test lets it go, at most HOLD_S; later ones answer at
+    once. A check held here holds no place of inference (4.2.4), so another check can score
+    meanwhile."""
+
+    def __init__(self):
+        super().__init__("ok")
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def lookup(self, post):
+        first = not self.entered.is_set()
+        self.entered.set()
+        if first:
+            self.release.wait(HOLD_S)
+        return super().lookup(post)
+
+
+class HeldPrediction(FakeMachine):
+    """The first prediction waits until the test lets it go, at most HOLD_S; later ones answer at
+    once."""
+
+    def __init__(self):
+        super().__init__("ok")
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def score(self, post, author):
+        first = not self.entered.is_set()
+        self.entered.set()
+        if first:
+            self.release.wait(HOLD_S)
+        return super().score(post, author)
+
+
 def test_the_post_points_to_its_running_check_and_the_close_clears_the_pointer():
-    machine = HeldMachine()
-    client = make(machine=machine)
+    machine = HeldPrediction()
+    # The check must still be waiting in its prediction after the reads and the vote below: the
+    # hold bounds that wait, not the time the store takes to answer them.
+    client = make(HELD, machine=machine)
     store = client.app.state.service.store
     done = {}
     thread = threading.Thread(
         target=lambda: done.setdefault("r", client.post("/checks", json={"url": BUSES}))
     )
     thread.start()
-    assert machine.entered.wait(5)
-    registered = store.get_post(BUSES_ID)
-    assert registered.post == {"post_id": BUSES_ID} and not holds_result(registered)
-    check = store.get_check(registered.running_check_id)
-    assert (check.status, check.post_id, check.error) == ("running", BUSES_ID, None)
-    # Until the check closes with a result the post does not exist for any reader.
-    assert client.get(f"/posts/{BUSES_ID}").status_code == 404
-    assert client.get(f"/posts/{BUSES_ID}/history").status_code == 404
-    vote = client.post(f"/posts/{BUSES_ID}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
-    assert vote.status_code == 404
-    machine.release.set()
+    try:
+        assert machine.entered.wait(HOLD_S)
+        registered = store.get_post(BUSES_ID)
+        assert registered.post == {"post_id": BUSES_ID} and not holds_result(registered)
+        check = store.get_check(registered.running_check_id)
+        assert (check.status, check.post_id, check.error) == ("running", BUSES_ID, None)
+        # Until the check closes with a result the post does not exist for any reader.
+        assert client.get(f"/posts/{BUSES_ID}").status_code == 404
+        assert client.get(f"/posts/{BUSES_ID}/history").status_code == 404
+        vote = client.post(
+            f"/posts/{BUSES_ID}/vote", json={"vote": "real"}, headers=auth("tok-alice")
+        )
+        assert vote.status_code == 404
+    finally:
+        machine.release.set()
     thread.join()
     assert done["r"].status_code == 200
     closed = store.get_post(BUSES_ID)
@@ -132,19 +183,22 @@ def test_the_post_points_to_its_running_check_and_the_close_clears_the_pointer()
 
 
 def test_two_requests_for_a_new_post_run_it_once_and_the_second_polls_the_result():
-    machine = HeldMachine()
-    client = make(machine=machine)
+    machine = HeldPrediction()
+    # The first must still be waiting in its prediction when the second has registered.
+    client = make(HELD, machine=machine)
     first = {}
     thread = threading.Thread(
         target=lambda: first.setdefault("r", client.post("/checks", json={"url": BUSES}))
     )
     thread.start()
-    assert machine.entered.wait(5)
-    second = client.post("/checks", json={"url": BUSES})
-    assert second.status_code == 202 and second.json()["status"] == "running"
-    assert second.headers["Location"] == f"/checks/{second.json()['check_id']}"
-    assert schema_errors("Check", second.json()) == []
-    machine.release.set()
+    try:
+        assert machine.entered.wait(HOLD_S)
+        second = client.post("/checks", json={"url": BUSES})
+        assert second.status_code == 202 and second.json()["status"] == "running"
+        assert second.headers["Location"] == f"/checks/{second.json()['check_id']}"
+        assert schema_errors("Check", second.json()) == []
+    finally:
+        machine.release.set()
     thread.join()
     assert first["r"].status_code == 200 and first["r"].json()["from_cache"] is False
     polled = client.get(second.headers["Location"]).json()
@@ -156,26 +210,28 @@ def test_two_requests_for_a_new_post_run_it_once_and_the_second_polls_the_result
 def test_a_check_taken_over_after_its_lease_writes_nothing_when_it_ends_late():
     """4.2.2: the late close finds the post pointing to another check and gives up every write;
     there is one first_check entry, and the late request answers with the stored result."""
-    machine = HeldFactChecks()
-    lease = 0.5
-    client = make(
-        Settings(firebase_project_id="test", external_timeout_s=3.0, check_lease_s=lease),
-        facts=machine,
-    )
+    facts, clock = HeldLookup(), Clock()
+    # The late check must still be waiting in its lookup when the other request has taken it over
+    # and closed: the hold bounds that wait, not the time the store takes. The lease runs on the
+    # clock the test moves, and is not the default, so a lease that ignores the setting fails.
+    settings = replace(HELD, check_lease_s=30.0)
+    client = make(settings, clock=clock, facts=facts)
     store = client.app.state.service.store
     late = {}
     thread = threading.Thread(
         target=lambda: late.setdefault("r", client.post("/checks", json={"url": BUSES}))
     )
     thread.start()
-    assert machine.entered.wait(5)
-    late_id = store.get_post(BUSES_ID).running_check_id
-    time.sleep(lease + 0.1)
-    winner = client.post("/checks", json={"url": BUSES})
-    assert winner.status_code == 200 and winner.json()["from_cache"] is False
-    stored, history = store.get_post(BUSES_ID), store.entries_of(BUSES_ID)
-    late_check = store.get_check(late_id)
-    machine.release.set()
+    try:
+        assert facts.entered.wait(HOLD_S)
+        late_id = store.get_post(BUSES_ID).running_check_id
+        clock.advance(settings.check_lease_s)
+        winner = client.post("/checks", json={"url": BUSES})
+        assert winner.status_code == 200 and winner.json()["from_cache"] is False
+        stored, history = store.get_post(BUSES_ID), store.entries_of(BUSES_ID)
+        late_check = store.get_check(late_id)
+    finally:
+        facts.release.set()
     thread.join()
     assert late["r"].status_code == 200
     assert late["r"].json()["from_cache"] is True
@@ -187,7 +243,7 @@ def test_a_check_taken_over_after_its_lease_writes_nothing_when_it_ends_late():
     # Its registration reads failed: the lease is over.
     assert client.get(f"/checks/{late_id}").json()["status"] == "failed"
     assert client.app.state.service.metrics.snapshot()["lease_taken_over:check"] == 1
-    assert check_invariants(store, check_lease_s=lease) == []
+    assert check_invariants(store, check_lease_s=settings.check_lease_s) == []
 
 
 class StoppingGate(FakeGate):
@@ -264,37 +320,41 @@ def test_the_typical_seconds_are_the_median_to_one_place_half_up():
 
 def test_a_poll_shows_the_stage_the_clock_gives_then_failed_past_the_lease_then_done():
     clock = Clock()
-    machine = HeldMachine()
-    settings = Settings(firebase_project_id="test", external_timeout_s=3.0)
+    machine = HeldPrediction()
+    # The check must still be waiting in its prediction after the polls and the lease: the hold
+    # bounds that wait, not the time the store takes to answer the polls.
+    settings = HELD
     client = make(settings, clock=clock, machine=machine)
     thread = threading.Thread(target=lambda: client.post("/checks", json={"url": BUSES}))
     thread.start()
-    assert machine.entered.wait(5)
-    running = client.post("/checks", json={"url": BUSES}).json()
-    url = f"/checks/{running['check_id']}"
-    stages = []
-    # The boundaries: 0.74, 1.04, 1.44 (figure 4.16's typical times, Settings).
-    for at in (0.0, 0.5, 0.8, 1.2, 1.5, 30.0):
-        clock.moment = datetime(2026, 11, 7, 10, 0, 0, tzinfo=UTC) + timedelta(seconds=at)
-        polled = client.get(url).json()
-        assert schema_errors("Check", polled) == []
-        stages.append(polled["progress"]["stage"])
-    assert stages == [
-        "reading",
-        "reading",
-        "checking_claim",
-        "finding_fact_checks",
-        "scoring",
-        "scoring",
-    ]
-    clock.advance(settings.check_lease_s)
-    interrupted = client.get(url).json()
-    assert interrupted["status"] == "failed" and schema_errors("Check", interrupted) == []
-    assert interrupted["error"]["code"] == "service_unavailable"
-    assert interrupted["error"]["retry_after"] == settings.service_retry_after_s
-    # Nobody writes that it expired: the document still says running.
-    assert client.app.state.service.store.get_check(running["check_id"]).status == "running"
-    machine.release.set()
+    try:
+        assert machine.entered.wait(HOLD_S)
+        running = client.post("/checks", json={"url": BUSES}).json()
+        url = f"/checks/{running['check_id']}"
+        stages = []
+        # The boundaries: 0.74, 1.04, 1.44 (figure 4.16's typical times, Settings).
+        for at in (0.0, 0.5, 0.8, 1.2, 1.5, 30.0):
+            clock.moment = datetime(2026, 11, 7, 10, 0, 0, tzinfo=UTC) + timedelta(seconds=at)
+            polled = client.get(url).json()
+            assert schema_errors("Check", polled) == []
+            stages.append(polled["progress"]["stage"])
+        assert stages == [
+            "reading",
+            "reading",
+            "checking_claim",
+            "finding_fact_checks",
+            "scoring",
+            "scoring",
+        ]
+        clock.advance(settings.check_lease_s)
+        interrupted = client.get(url).json()
+        assert interrupted["status"] == "failed" and schema_errors("Check", interrupted) == []
+        assert interrupted["error"]["code"] == "service_unavailable"
+        assert interrupted["error"]["retry_after"] == settings.service_retry_after_s
+        # Nobody writes that it expired: the document still says running.
+        assert client.app.state.service.store.get_check(running["check_id"]).status == "running"
+    finally:
+        machine.release.set()
     thread.join()
     # The close checks only the pointer: no other request took the check over, so it closed.
     done = client.get(url).json()
@@ -606,14 +666,13 @@ def test_a_link_x_did_not_answer_is_checked_from_its_page_text_under_the_texts_i
 
 def test_a_gate_that_fails_or_is_slow_is_503_stores_no_result_and_the_next_check_runs():
     for mode in ("error", "hang"):
-        gate = FakeGate(mode)
-        client = make(
-            # A gate that answers at once must pass under the same limit on a busy machine.
-            Settings(firebase_project_id="test", gate_timeout_s=0.15, external_timeout_s=1.0),
-            gate=gate,
+        gate, store = FakeGate(mode), make_store()
+        # Only the gate's limit is cut, so the wait for its hang ends after 0.15 s, long before
+        # the hang would.
+        short = make(
+            Settings(firebase_project_id="test", gate_timeout_s=0.15), store=store, gate=gate
         )
-        store = client.app.state.service.store
-        failed = client.post("/checks", json={"url": BUSES})
+        failed = short.post("/checks", json={"url": BUSES})
         assert failed.status_code == 503, mode
         assert failed.json()["code"] == "service_unavailable"
         assert failed.headers["Retry-After"] == str(failed.json()["retry_after"])
@@ -621,7 +680,14 @@ def test_a_gate_that_fails_or_is_slow_is_503_stores_no_result_and_the_next_check
         assert not holds_result(record) and record.running_check_id is None
         assert record.check_failures == 0  # only the model's failures count (table 4.9)
         gate.mode = "ok"
-        ran = client.post("/checks", json={"url": BUSES})
+        # The next check runs on the same instance, so whatever the gate's failure left there
+        # counts, with the design's gate limit back: a gate that answers at once is never judged
+        # under the cut one.
+        pipeline = short.app.state.service.checks.pipeline
+        pipeline.settings = replace(
+            pipeline.settings, gate_timeout_s=Settings(firebase_project_id="test").gate_timeout_s
+        )
+        ran = short.post("/checks", json={"url": BUSES})
         assert ran.status_code == 200 and ran.json()["from_cache"] is False
         assert ran.json()["result"]["gate"] == {
             "status": "pass",
@@ -631,7 +697,8 @@ def test_a_gate_that_fails_or_is_slow_is_503_stores_no_result_and_the_next_check
 
 
 class HeldReader(FakeReader):
-    """The first read waits until the test lets it go; later ones answer at once."""
+    """The first read waits until the test lets it go, at most HOLD_S; later ones answer at
+    once."""
 
     def __init__(self):
         super().__init__("ok")
@@ -642,18 +709,18 @@ class HeldReader(FakeReader):
         first = not self.entered.is_set()
         self.entered.set()
         if first:
-            self.release.wait(5)
+            self.release.wait(HOLD_S)
         return super().read(url)
 
 
 def test_when_t_passes_the_check_is_503_stays_running_and_is_taken_over_after_its_lease():
     reader, clock, store = HeldReader(), Clock(), make_store()
-    design = Settings(firebase_project_id="test", external_timeout_s=10.0)
+    design = Settings(firebase_project_id="test", external_timeout_s=2 * HOLD_S)
     # The first request waits out T on the held read. Its T is shorter than the design's, but the
     # rate limit's count and the registration before the read hang nothing and must fit inside
     # it, so it leaves them room on the emulator too, where a transaction can stall, or be aborted
     # and run again after a pause.
-    short = make(replace(design, public_timeout_s=1.5), store=store, clock=clock, reader=reader)
+    short = make(replace(design, public_timeout_s=3.0), store=store, clock=clock, reader=reader)
     # The requests after it hang nothing, so they go to another instance on the same store, as any
     # instance may take a check over (4.2.2), with the design's T. The lease runs on the clock the
     # test moves, so a slow store cannot make it end early.
@@ -661,7 +728,9 @@ def test_when_t_passes_the_check_is_503_stays_running_and_is_taken_over_after_it
     try:
         started = time.monotonic()
         late = short.post("/checks", json={"url": BUSES})
-        assert time.monotonic() - started < 3.0, "the wait was not cut to what was left of T"
+        # T is 3 s; a wait that T did not cut would last until the held read returns on its own,
+        # HOLD_S later.
+        assert time.monotonic() - started < 5.0, "the wait was not cut to what was left of T"
         assert late.status_code == 503 and late.json()["code"] == "service_unavailable"
         assert late.json()["retry_after"] == 5
         check_id = store.get_post(BUSES_ID).running_check_id
@@ -828,7 +897,7 @@ def test_a_check_cut_by_t_behind_other_inferences_is_answered_as_cut_by_t():
     client = make(
         # The request waits out T behind the held inference, and the rate limit's count and the
         # registration before that hang nothing: T leaves them room on the emulator too.
-        Settings(firebase_project_id="test", external_timeout_s=10.0, public_timeout_s=1.5),
+        Settings(firebase_project_id="test", external_timeout_s=10.0, public_timeout_s=3.0),
         machine=machine,
     )
     service = client.app.state.service

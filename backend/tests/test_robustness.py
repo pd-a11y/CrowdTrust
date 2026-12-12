@@ -1,16 +1,20 @@
 """4.3.4 of the system design: the failure matrix (table 4.9), concurrency, leases, replays, the 503
 handlers.
 
-The dependencies are fakes with a mode each. A test whose dependency hangs runs on FAST, the
-limits shrunk through Settings, so a "hang" of a second is far over every limit and the test still
-runs in well under that. Every other test runs on STEADY, chapter 4's own limits: nothing in it
-waits, so a busy machine that stalls a step for a moment cannot fail it.
+The dependencies are fakes with a mode each. A test runs on the design's step limits (STEADY: N
+2 s, the gate 1 s, T 15 s, with short leases), or on a longer N where a held call must stay in its
+step, so a busy machine that stalls a step for a moment cannot fail it. A dependency that does not
+answer is held: it waits until the test lets it go, HOLD at most, so a test can tell that an answer
+came while it was still held, however slow the store, up to the hold. A test cuts a limit to FAST's
+only to wait out such a dependency sooner, and only where no step that answers at once waits under
+that limit too.
 """
 
 import logging
+import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -46,8 +50,8 @@ from .conftest import (
 from .invariants import check_invariants
 
 BUSES = "https://x.com/sample_city_news/status/1845000000000000000"
-# The limits of a test in which no dependency hangs: N = 2 s for the lookup and the model, 1 s for
-# the gate (table 4.9), with short leases.
+# The design's limits, N = 2 s for the reader, the lookup and the model and 1 s for the gate (table
+# 4.9), with short leases.
 STEADY = Settings(
     firebase_project_id="test",
     external_timeout_s=2.0,
@@ -55,11 +59,15 @@ STEADY = Settings(
     check_lease_s=0.2,
     task_lease_s=0.5,
 )
-# The limits of a test in which a dependency hangs: HANG is far over each of them, and each is far
-# over what a step that answers at once needs on a busy machine.
+# Shorter limits, used where one dependency does not answer and nothing else waits under them (or
+# where nothing waits at all), so the wait for it ends sooner: HANG and HOLD are far over each.
 FAST = replace(STEADY, external_timeout_s=0.25, gate_timeout_s=0.15)
 HANG = 1.0  # far over every limit of FAST; a test waits for none of it
 SLOW = 0.15  # under a budget of 2 s, long enough for other requests to find the check running
+# The most a held call waits for its test to let it go: far over a short limit and the store work
+# after it, so an answer that came while the call was still held did not wait for it. The test lets
+# it go as soon as it has what it waits for, so a passing test never waits this long.
+HOLD = 10.0
 
 
 class Clock:
@@ -77,12 +85,16 @@ class Clock:
 
 
 class Mode:
-    """A dependency's behaviour: ok, slow, hang, error, or an HTTP failure from upstream."""
+    """A dependency's behaviour: ok, slow, hang, held, error, or an HTTP failure from upstream. A
+    held call waits until the test sets `release` (HOLD at most), then sets `came_back`."""
 
     def __init__(self, mode="ok"):
         self.mode = mode
         self.calls = 0
         self._lock = threading.Lock()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.came_back = threading.Event()
 
     def act(self, value):
         with self._lock:
@@ -91,6 +103,10 @@ class Mode:
             time.sleep(SLOW)
         elif self.mode == "hang":
             time.sleep(HANG)
+        elif self.mode == "held":
+            self.entered.set()
+            self.release.wait(HOLD)
+            self.came_back.set()
         elif self.mode == "error":
             raise RuntimeError("boom")
         elif self.mode in ("http_5xx", "http_429"):
@@ -188,6 +204,22 @@ def make(settings=STEADY, store=None, verifier=None, **deps):
     return (client if settings.maintenance_mode else agree(client)), pipeline
 
 
+def step_waits(pipeline):
+    """The seconds each wait for a step of `pipeline` took, by step (reader, gate, machine,
+    fact_checks). A wait for a step holds no store work, so a slow store cannot stretch it."""
+    inner, waits = pipeline.budgets.wait, {}
+
+    def wait(step, future, seconds):
+        began = time.monotonic()
+        try:
+            return inner(step, future, seconds)
+        finally:
+            waits.setdefault(step, []).append(time.monotonic() - began)
+
+    pipeline.budgets.wait = wait
+    return waits
+
+
 SCHED = {"Authorization": "Bearer sched-ok"}
 
 
@@ -223,16 +255,36 @@ def test_a_failing_dependency_degrades_as_table_4_9_says(
         "fact_checks": FakeFactChecks(),
         "machine": FakeMachine(),
     }
-    fakes[dependency].mode = mode
-    client, _ = make(FAST, **fakes)
+    # A hung dependency is held until the answer has come, so no store's speed can make the
+    # answer look as if it had waited for it.
+    hung = fakes[dependency]
+    hung.mode = "held" if mode == "hang" else mode
+    # A row cuts a limit only to wait out a held call sooner, and only where no step that answers
+    # at once waits under it too. The reader, the lookup and the model share N, so a held lookup
+    # or model, or a held reader whose page text is then checked, waits out the design's N.
+    limits = STEADY
+    if mode == "hang" and dependency == "gate":
+        limits = replace(STEADY, gate_timeout_s=FAST.gate_timeout_s)
+    elif mode == "hang" and dependency == "reader" and not page_text:
+        limits = replace(STEADY, external_timeout_s=FAST.external_timeout_s)
+    client, pipeline = make(limits, **fakes)
+    waits = step_waits(pipeline)
     body = {"url": BUSES}
     if page_text:
         body["page_text"] = page_text
-    started = time.monotonic()
-    response = client.post("/checks", json=body)
-    elapsed = time.monotonic() - started
+    try:
+        response = client.post("/checks", json=body)
+        held = not hung.came_back.is_set()
+    finally:
+        hung.release.set()
     assert response.status_code == status, response.text
-    assert elapsed < HANG, "the answer waited for the dependency: the limit was not kept"
+    # The failing dependency was waited for once: it is not tried again.
+    assert len(waits[dependency]) == 1, waits
+    if mode == "hang":
+        assert held, "the answer waited for the dependency"
+        # The wait itself holds no store work, so it is held to the dependency's own limit.
+        own = limits.gate_timeout_s if dependency == "gate" else limits.external_timeout_s
+        assert waits[dependency][0] < own + 0.5, "the wait was not cut at the dependency's limit"
     data = response.json()
     if status != 200:
         assert schema_errors("Error", data) == []
@@ -257,8 +309,13 @@ def test_a_failing_dependency_degrades_as_table_4_9_says(
 
 
 def test_degraded_and_failed_checks_are_counted_for_the_logs():
-    client, _ = make(FAST, fact_checks=FakeFactChecks("hang"))
-    client.post("/checks", json={"url": BUSES})
+    # The lookup is held past the design's N, the only limit it misses.
+    facts = FakeFactChecks("held")
+    client, _ = make(fact_checks=facts)
+    try:
+        client.post("/checks", json={"url": BUSES})
+    finally:
+        facts.release.set()
     counts = client.app.state.service.metrics.snapshot()
     assert counts["degraded_check:searched_false"] == 1
     assert counts["external_failure:timeout"] == 1
@@ -344,13 +401,22 @@ def test_an_exception_of_a_route_goes_no_further_than_its_503():
 
 def test_twenty_concurrent_checks_of_one_post_run_the_pipeline_once():
     machine = FakeMachine("slow")
+    # T far above the design's: on the emulator a rate-limit count or a registration the twenty
+    # contend for can be aborted and run again after pauses, and the request that registers must
+    # not pass T before its run, or it would leave the check running and nothing would run it.
     client, pipeline = make(
-        Settings(firebase_project_id="test", external_timeout_s=2.0), machine=machine
+        Settings(firebase_project_id="test", external_timeout_s=2.0, public_timeout_s=60.0),
+        machine=machine,
     )
     with ThreadPoolExecutor(max_workers=20) as pool:
         responses = list(pool.map(lambda _: client.post("/checks", json={"url": BUSES}), range(20)))
     statuses = sorted(r.status_code for r in responses)
-    assert set(statuses) <= {200, 202} and statuses.count(200) >= 1
+    # Table 4.9: a transaction the store could not commit in five attempts (4.2.2) is a 503 with
+    # Retry-After 1. The memory store commits every one, so there none may come. On the emulator
+    # the twenty contend for the one rate-limit count of their address and for the post, and
+    # some may be refused, as votes may be in the fifty votes below.
+    refusing = os.environ.get("CROWDTRUST_TEST_STORE") == "firestore"
+    assert set(statuses) <= ({200, 202, 503} if refusing else {200, 202}), statuses
     assert machine.calls == 1
     for response in responses:
         if response.status_code == 202:
@@ -360,33 +426,29 @@ def test_twenty_concurrent_checks_of_one_post_run_the_pipeline_once():
                 and response.headers["Location"] == f"/checks/{body['check_id']}"
             )
             assert response.headers["Retry-After"] == "1"
-    # A result answered from the store has no check document to poll; the one that ran has.
-    ran = next(r for r in responses if not r.json().get("from_cache"))
-    polled = client.get(f"/checks/{ran.json()['check_id']}")
-    assert polled.json()["status"] == "done"
+        elif response.status_code == 503:
+            assert response.json() == {
+                "code": "service_unavailable",
+                "message": "The store did not answer.",
+                "reason": None,
+                "retry_after": 1,
+            }
+            assert response.headers["Retry-After"] == "1"
+    # A result answered from the store has no check document to poll; the one that ran has. Only a
+    # store that refuses can leave none: when the run's own close was refused, it answered 503.
+    ran = next((r for r in responses if r.status_code == 200 and not r.json()["from_cache"]), None)
+    if ran is None:
+        assert refusing and 503 in statuses, "no request was answered from the run"
+    else:
+        polled = client.get(f"/checks/{ran.json()['check_id']}")
+        assert polled.json()["status"] == "done"
     assert count_documents(client.app.state.service.store, "posts") == 1
     assert check_invariants(client.app.state.service.store) == []
 
 
-class HeldMachine(FakeMachine):
-    """The first prediction waits until the test lets it go; later ones answer at once."""
-
-    def __init__(self):
-        super().__init__("ok")
-        self.entered = threading.Event()
-        self.release = threading.Event()
-
-    def score(self, post, author):
-        first = not self.entered.is_set()
-        self.entered.set()
-        if first:
-            self.release.wait(5)
-        return super().score(post, author)
-
-
 class HeldFactChecks(FakeFactChecks):
-    """The first lookup waits until the test lets it go; later ones answer at once. A check held
-    here holds no place of inference (4.2.4), so another check can score meanwhile."""
+    """The first lookup waits until the test lets it go, HOLD at most; later ones answer at once.
+    A check held here holds no place of inference (4.2.4), so another check can score meanwhile."""
 
     def __init__(self):
         super().__init__("ok")
@@ -397,22 +459,23 @@ class HeldFactChecks(FakeFactChecks):
         first = not self.entered.is_set()
         self.entered.set()
         if first:
-            self.release.wait(5)
+            self.release.wait(HOLD)
         return super().lookup(post)
 
 
 def test_a_check_whose_lease_expired_is_taken_over():
     """The first check is held inside its fact-check lookup until the lease has run out and
     another request has taken the check over, so no store's speed decides the order. (Held in its
-    prediction, it would keep the one place of inference, 4.2.4, and the second could not score.)"""
-    facts = HeldFactChecks()
+    prediction, it would keep the one place of inference, 4.2.4, and the second could not score.)
+    The lease runs on the clock the test moves, so a slow store cannot end it early."""
+    facts, clock = HeldFactChecks(), Clock()
     machine = FakeMachine()
-    lease = 0.5
-    client, _ = make(
-        Settings(firebase_project_id="test", external_timeout_s=3.0, check_lease_s=lease),
-        machine=machine,
-        fact_checks=facts,
-    )
+    # A lease other than the default, so a lease that ignores the setting fails. The lookup's
+    # limit outlasts the hold (T, 15 s from the request's start, caps it, still above HOLD), so the
+    # first stays in its lookup until the test lets it go.
+    settings = Settings(firebase_project_id="test", external_timeout_s=2 * HOLD, check_lease_s=30.0)
+    lease = settings.check_lease_s
+    client, _ = make(settings, machine=machine, fact_checks=facts, clock=clock)
     first = {}
 
     def run_first():
@@ -420,15 +483,17 @@ def test_a_check_whose_lease_expired_is_taken_over():
 
     thread = threading.Thread(target=run_first)
     thread.start()
-    assert facts.entered.wait(5)
-    assert client.post("/checks", json={"url": BUSES}).status_code == 202
-    time.sleep(lease + 0.1)
-    second = client.post("/checks", json={"url": BUSES})
-    store = client.app.state.service.store
-    post_id = second.json()["post_id"]
-    stored, history = store.get_post(post_id), store.entries_of(post_id)
-    facts.release.set()
-    thread.join()
+    try:
+        assert facts.entered.wait(HOLD)
+        assert client.post("/checks", json={"url": BUSES}).status_code == 202
+        clock.advance(seconds=lease)
+        second = client.post("/checks", json={"url": BUSES})
+        store = client.app.state.service.store
+        post_id = second.json()["post_id"]
+        stored, history = store.get_post(post_id), store.entries_of(post_id)
+    finally:
+        facts.release.set()
+        thread.join()
     assert second.status_code == 200 and first["response"].status_code == 200
     assert machine.calls == 2
     assert client.app.state.service.metrics.snapshot()["lease_taken_over:check"] == 1
@@ -610,9 +675,13 @@ def test_internal_routes_take_only_the_schedulers_token():
 
 
 def test_the_recheck_searches_again_what_was_not_searched_and_applies_a_verdict():
-    facts, clock = FakeFactChecks("hang"), Clock()
-    client, _ = make(FAST, fact_checks=facts, clock=clock)
-    post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    # The first lookup is held past the design's N; the recheck's then answers at once under it.
+    facts, clock = FakeFactChecks("held"), Clock()
+    client, _ = make(fact_checks=facts, clock=clock)
+    try:
+        post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
+    finally:
+        facts.release.set()
     assert client.get(f"/posts/{post_id}").json()["fact_check"]["searched"] is False
     facts.mode, facts.found = "ok", FOUND_FALSE
     # Table 4.9: a failed lookup is tried again the next day, not at the run of the same day.
@@ -692,7 +761,8 @@ def test_a_recheck_that_fails_keeps_what_the_last_lookup_found_and_is_due_the_ne
 def test_a_post_scored_from_the_page_text_is_not_listed_as_needing_votes():
     """4.1.3: text taken from the page, like pasted text, may hold a third party's personal data;
     only a post read from X is listed."""
-    client, _ = make(FAST, reader=FakeReader("hang"))
+    # X fails at once, so the page text is checked under the design's limits.
+    client, _ = make(reader=FakeReader("http_5xx"))
     body = {"url": BUSES, "page_text": "Text the page shows."}
     result = client.post("/checks", json=body).json()["result"]
     assert result["post"]["read_via"] == "page_text" and result["score"]["band"] == "uncertain"
@@ -794,20 +864,27 @@ def test_a_recheck_run_takes_the_posts_in_the_order_they_fell_due():
 
 def test_a_second_run_of_a_job_while_one_holds_the_lease_is_409():
     facts, clock = FakeFactChecks("error"), Clock()  # the lookup fails: due the next day
+    # The job's lease is the design's, on the clock the test moves; the lookup's limit outlasts
+    # the hold, so the run that claims the lease keeps it until the test lets its lookup go.
     client, _ = make(
-        Settings(firebase_project_id="test", external_timeout_s=2.0, task_lease_s=5.0),
+        Settings(firebase_project_id="test", external_timeout_s=2 * HOLD),
         fact_checks=facts,
         clock=clock,
     )
     client.post("/checks", json={"url": BUSES})
     clock.advance(days=1)
-    # The run now holds the lease for HANG (1 s, under the 2 s budget): longer than a contender's
-    # retry pause on the emulator, so the second trigger finds the registration whichever side
-    # of the first one's commit its read falls on.
-    facts.mode = "hang"
+    # Two triggers at once. The run that claims the lease is held in its lookup until the other
+    # has answered, so the other's claim finds the lease held however late the store commits it
+    # (on the emulator, after aborts and pauses).
+    facts.mode = "held"
     with ThreadPoolExecutor(max_workers=2) as pool:
-        responses = list(
-            pool.map(lambda _: client.post("/internal/recheck", headers=SCHED), range(2))
-        )
+        runs = [pool.submit(client.post, "/internal/recheck", headers=SCHED) for _ in range(2)]
+        try:
+            answered, _ = wait(runs, timeout=HOLD, return_when=FIRST_COMPLETED)
+            refused = [run.result() for run in answered]
+        finally:
+            facts.release.set()
+        responses = [run.result() for run in runs]
+    assert [r.status_code for r in refused] == [409], "no trigger was refused while a run held it"
+    assert refused[0].json()["code"] == "already_running"
     assert sorted(r.status_code for r in responses) == [200, 409]
-    assert [r.json()["code"] for r in responses if r.status_code == 409] == ["already_running"]

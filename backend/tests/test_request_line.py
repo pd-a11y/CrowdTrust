@@ -78,7 +78,9 @@ def test_a_check_that_fails_after_its_id_is_known_still_names_its_post(lines):
 
 
 def test_a_page_text_fallback_names_the_texts_id_the_one_that_was_checked(lines):
-    client, _ = make(FAST, reader=FakeReader("hang"))
+    # X fails at once rather than hanging: the gate and the model then score the page text under
+    # the design's limits, not under the short ones a hanging reader would need.
+    client, _ = make(reader=FakeReader("http_5xx"))
     response = client.post("/checks", json={"url": BUSES, "page_text": PAGE_TEXT})
     assert response.status_code == 200
     post_id = response.json()["post_id"]

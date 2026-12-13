@@ -12,6 +12,7 @@ rate (HTTP 429) or fails (HTTP 5xx) asked again a bounded number of times (`_rea
 
 import email.utils
 import json
+import logging
 import math
 import pathlib
 import random
@@ -31,16 +32,20 @@ GWEI = 10**9
 # some free plans take far fewer, and the tools that read the logs take a smaller number (--span).
 LOG_SPAN = 2_000
 # The reads of the event logs only, not the recorder's calls. A query starts READ_INTERVAL_S at
-# least after the start of the one before. A query the node refuses for its rate (HTTP 429) or
-# fails (HTTP 5xx) is asked again, READ_ATTEMPTS queries in all, after pauses drawn between half
-# and one and a half times a backoff that starts at READ_BACKOFF_S and doubles up to
-# READ_PAUSE_MAX_S, and never shorter than the node's Retry-After. A Retry-After over
-# RETRY_AFTER_MAX_S is not waited for: the read fails at once.
-READ_INTERVAL_S = 0.25
-READ_ATTEMPTS = 6
+# least after the start of the one before: a node's limit is the whole account's, which the
+# service shares. A query the node refuses for its rate (HTTP 429) or fails (HTTP 5xx) is asked
+# again, READ_ATTEMPTS queries in all, after pauses drawn between half and one and a half times a
+# backoff that starts at READ_BACKOFF_S and doubles up to READ_PAUSE_MAX_S, and never shorter
+# than the node's Retry-After. The attempts are many because a node can refuse half of the
+# queries or more at random, whatever their pace (docs/chain/README.md, "Checking the record").
+# A Retry-After over RETRY_AFTER_MAX_S is not waited for: the read fails at once.
+READ_INTERVAL_S = 1.0
+READ_ATTEMPTS = 20
 READ_BACKOFF_S = 1.0
-READ_PAUSE_MAX_S = 30.0
+READ_PAUSE_MAX_S = 15.0
 RETRY_AFTER_MAX_S = 60.0
+
+log = logging.getLogger(__name__)
 
 
 def retry_after_s(value: str | None, now: datetime | None = None) -> float | None:
@@ -340,25 +345,35 @@ class EthereumChain:
         the one before. A query the node refuses for its rate or fails (`refusal`) is asked again
         after a pause, as READ_ATTEMPTS's comment says, `read_attempts` queries at most. Any other
         failure, the last refusal, or a Retry-After over RETRY_AFTER_MAX_S is the ChainError at
-        once, so a node that keeps refusing still fails the read."""
-        attempt = 1
+        once, so a node that keeps refusing still fails the read. The refusals of a query that is
+        answered in the end are logged, so a run's log tells a node that refuses at random from
+        one that does not answer at all."""
+        refusals, status = 0, None
         while True:
             self._pace()
             try:
-                return call()
+                answer = call()
             except ChainError as error:
                 refused = refusal(error)
                 if refused is None:
                     raise
                 status, asked = refused
-                if attempt >= self.read_attempts:
-                    raise ChainError(f"{error} (HTTP {status} on {attempt} attempts)") from error
+                refusals += 1
+                if refusals >= self.read_attempts:
+                    raise ChainError(f"{error} (HTTP {status} on {refusals} attempts)") from error
                 if asked is not None and asked > RETRY_AFTER_MAX_S:
                     message = f"{error} (the node asks for a pause of {asked:g} s)"
                     raise ChainError(message) from error
-                backoff = min(READ_BACKOFF_S * 2 ** (attempt - 1), READ_PAUSE_MAX_S)
+                backoff = min(READ_BACKOFF_S * 2 ** (refusals - 1), READ_PAUSE_MAX_S)
                 self.sleep(max(random.uniform(0.5 * backoff, 1.5 * backoff), asked or 0.0))
-                attempt += 1
+            else:
+                if refusals:
+                    log.warning(
+                        "refused before it was answered, one log query: HTTP %d, times: %d",
+                        status,
+                        refusals,
+                    )
+                return answer
 
     def _pace(self) -> None:
         """Waits until `read_interval_s` has passed since the start of the read's last query."""

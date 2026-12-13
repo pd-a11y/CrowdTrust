@@ -3,6 +3,7 @@ the two functions emit what they were given, only the recorder may call them, a 
 mined and read back, fees rise on a bump, and the service's jobs and the outsider's check run end
 to end on the real client (4.3, the audit's acceptance test on a test chain)."""
 
+import random
 from itertools import pairwise
 from types import SimpleNamespace
 
@@ -408,7 +409,7 @@ class Waits:
         self.now += seconds
 
 
-def test_a_query_refused_for_the_nodes_rate_is_asked_again_and_the_read_completes(chain):
+def test_a_query_refused_for_the_nodes_rate_is_asked_again_and_the_read_completes(chain, caplog):
     record_in_many_blocks(chain)
     every_score = in_one_query(chain, "ScoreRecorded")
     every_day = in_one_query(chain, "DayRecorded")
@@ -430,11 +431,30 @@ def test_a_query_refused_for_the_nodes_rate_is_asked_again_and_the_read_complete
     # The head's 503 has no Retry-After: the first backoff, a second either way by half. The
     # node's Retry-After of 3 s is longer than the first two backoffs drawn, so it is the pause.
     assert 0.5 <= waits.pauses[0] <= 1.5 and waits.pauses[1:] == [3.0, 3.0, 3.0]
+    # The run's log says how often the node refused each query it answered in the end.
+    said = [record.getMessage() for record in caplog.records if "refused" in record.msg]
+    assert said == [
+        f"refused before it was answered, one log query: HTTP {status}, times: {times}"
+        for status, times in ((503, 1), (429, 2), (429, 1))
+    ]
+
+
+def test_a_node_that_refuses_three_queries_in_five_at_random_is_read_to_the_end(chain):
+    """No pace gets such a node to answer more: only the number of attempts does."""
+    record_in_many_blocks(chain)
+    every_score = in_one_query(chain, "ScoreRecorded")
+    node = RefusingNode(chain.w3, lambda n: False, lambda: refused_with(429))
+    for seed in range(20):
+        draw = random.Random(seed)
+        node.refuses = lambda n, draw=draw: draw.random() < 0.6
+        reader = reader_of(chain, log_span=CAP)
+        Waits(reader)
+        assert reader.all_score_events() == every_score, seed
 
 
 @pytest.mark.parametrize("status", [429, 500, 503])
 def test_a_node_that_keeps_refusing_fails_the_read_after_the_last_attempt(chain, status):
-    from backend.adapters.ethereum import READ_ATTEMPTS, READ_BACKOFF_S
+    from backend.adapters.ethereum import READ_ATTEMPTS, READ_BACKOFF_S, READ_PAUSE_MAX_S
 
     record_in_many_blocks(chain)
     every_day = in_one_query(chain, "DayRecorded")
@@ -444,7 +464,7 @@ def test_a_node_that_keeps_refusing_fails_the_read_after_the_last_attempt(chain,
     with pytest.raises(ChainError, match=f"HTTP {status} on {READ_ATTEMPTS} attempts"):
         reader.day_events()
     assert node.spans() == [(0, 1)] * READ_ATTEMPTS
-    backoffs = [READ_BACKOFF_S * 2**n for n in range(READ_ATTEMPTS - 1)]
+    backoffs = [min(READ_BACKOFF_S * 2**n, READ_PAUSE_MAX_S) for n in range(READ_ATTEMPTS - 1)]
     assert len(waits.pauses) == len(backoffs)
     for pause, backoff in zip(waits.pauses, backoffs, strict=True):
         assert 0.5 * backoff <= pause <= 1.5 * backoff
@@ -497,7 +517,7 @@ def test_the_reads_space_queries_by_default_and_the_tools_turn_off_web3s_own_ret
     address = "0x" + "12" * 20
     default = EthereumChain("http://127.0.0.1:9", 11155111, address, None)
     tools = EthereumChain("http://127.0.0.1:9", 11155111, address, None, web3_retries=False)
-    assert default.read_interval_s == READ_INTERVAL_S == 0.25
+    assert default.read_interval_s == READ_INTERVAL_S == 1.0
     assert default.w3.provider.exception_retry_configuration is not None
     assert tools.w3.provider.exception_retry_configuration is None
 

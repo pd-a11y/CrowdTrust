@@ -9,9 +9,9 @@ steps, from public data only: the API and any Sepolia JSON-RPC node. No key is n
 events are read from there to the latest block, `--span` blocks a query (default 2000). A node
 caps the blocks of one query by a number that depends on its provider and plan; when a read is
 refused, a smaller `--span` is the answer, at the cost of more queries. One read of the blocks
-serves both events, its queries `--interval` seconds apart at least (default 0.25); a query the
-node refuses for its rate (HTTP 429) or fails (HTTP 5xx) is asked again, six times in all at most,
-after pauses that double and are never shorter than the node's Retry-After.
+serves both events, its queries `--interval` seconds apart at least (default 1); a query the node
+refuses for its rate (HTTP 429) or fails (HTTP 5xx) is asked again, twenty times in all at most,
+after pauses that double up to 15 seconds and are never shorter than the node's Retry-After.
 
 Step 1 reads GET /posts/{id}/history and checks the chain of prev_hash; step 2 reads the post's
 ScoreRecorded events by its pseudonym, compares their fields, and reports how long after each entry

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.11.0
+  version: 1.12.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: thirteen public paths for the Chrome extension and the web version, which both use this one
@@ -20,7 +20,10 @@ info:
     design 4.1.3, 4.2.5, table 4.9, table B-2). Version 1.11 changed two rules and no schema: a
     check the model was too busy for is not counted toward `check_failed` (system design 4.2.4,
     table 4.9), and a vote needs the consent to the current version of the privacy notice (system
-    design 4.1.7, table B-2).
+    design 4.1.7, table B-2). Version 1.12 added a voter's private record (system design 4.1.6.8):
+    `record` on the account, how many of its votes a fact-check settled each way, and `settlement` on
+    each of its votes, how that vote stands. From this version `fact_check.next_recheck_at` is null
+    once a post's daily rechecks have ended; before, it still gave the day after the last one.
 
     Conventions
     - The backend computes bands, thresholds and reasons. Clients only display them.
@@ -1271,7 +1274,9 @@ components:
         next_recheck_at:
           type: [string, 'null']
           format: date-time
-          description: When no verdict was found, the next daily recheck (FR-FC-5).
+          description: |
+            When no verdict was found, the next daily recheck (FR-FC-5). Null once a verdict applies, and once
+            the post's daily rechecks have ended: no search is planned any more.
         recheck_until:
           type: [string, 'null']
           format: date
@@ -1476,7 +1481,7 @@ components:
         The account fields the system stores (NFR-PR-1). Nothing is stored before the account agrees to the
         privacy notice: until then `display_name`, `photo_url`, `created_at` and `privacy_notice_version` are
         null, and the rest comes from the ID token.
-      required: [uid, email, email_verified, display_name, photo_url, reputation, is_new_account, created_at, privacy_notice_version]
+      required: [uid, email, email_verified, display_name, photo_url, reputation, is_new_account, record, created_at, privacy_notice_version]
       properties:
         uid:
           type: string
@@ -1502,6 +1507,8 @@ components:
           description: >-
             True while no vote of the account has been settled by a fact-check, however long ago it
             registered; until then its vote weight is capped (FR-VT-3).
+        record:
+          $ref: '#/components/schemas/PrivateRecord'
         created_at:
           type: [string, 'null']
           format: date-time
@@ -1511,6 +1518,29 @@ components:
           description: |
             The version of the privacy notice this account agreed to (system design 4.1.7), null while it has
             not agreed. When it is not the version the client shows, the client asks again.
+
+    PrivateRecord:
+      type: object
+      description: |
+        How published fact-checks have settled the account's own votes (system design 4.1.6.8), answered to
+        its owner only. The two counts are the ones the account's reputation is made of (FR-CR-6). A vote
+        that is waiting, not counted or without a fact-check is in neither, and the correction of a
+        fact-check takes its votes back out of them (system design 4.2.5). They can be higher than the
+        `matched` and `missed` rows of `GET /me/votes`: a removed post leaves that list, and the counts
+        stay. They are not the vote weight, and clients show no number for it.
+      required: [new_account, matched, missed]
+      properties:
+        new_account:
+          type: boolean
+          description: True while `matched` and `missed` are both 0 (FR-VT-3). Always the same as `is_new_account`.
+        matched:
+          type: integer
+          minimum: 0
+          description: How many of the account's votes were settled by a fact-check on the same side.
+        missed:
+          type: integer
+          minimum: 0
+          description: How many were settled by a fact-check on the other side.
 
     ConsentRequest:
       type: object
@@ -1535,7 +1565,7 @@ components:
 
     VoteRecord:
       type: object
-      required: [post_id, vote, cast_at, author_handle, text, trust_index, band]
+      required: [post_id, vote, cast_at, author_handle, text, trust_index, band, settlement]
       properties:
         post_id:
           $ref: '#/components/schemas/PostId'
@@ -1558,6 +1588,19 @@ components:
         cast_at:
           type: string
           format: date-time
+        settlement:
+          type: string
+          enum: [waiting, matched, missed, not_counted, no_fact_check]
+          description: |
+            How the vote stands with a published fact-check (system design 4.1.6.8, 4.2.2).
+            - `waiting`: no verdict applies to the post yet, and its daily rechecks still run.
+            - `matched`, `missed`: a verdict on the same side as the vote, or on the other side, settled it.
+            - `not_counted`: a verdict applies and cannot settle the vote. It was cast on or after the day the
+              fact-check was published, the fact-check gives no date, or its rating takes neither side.
+            - `no_fact_check`: the daily rechecks ended without a verdict that applies.
+
+            A corrected fact-check takes its settlement back (system design 4.2.5), and the vote is again what
+            the post then makes it. The value says nothing of other people's votes (FR-VT-5).
 
     NeedsVotesList:
       type: object

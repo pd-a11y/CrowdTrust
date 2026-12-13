@@ -148,6 +148,7 @@ def test_before_consent_me_answers_from_the_token_and_nothing_is_stored():
         "photo_url": None,
         "reputation": 0.5,
         "is_new_account": True,
+        "record": {"new_account": True, "matched": 0, "missed": 0},
         "created_at": None,
         "privacy_notice_version": None,
     }

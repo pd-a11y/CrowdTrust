@@ -74,7 +74,7 @@ class Accounts(UseCase):
     def me(self, identity: Identity) -> dict:
         """GET /me: the account's record. Before the account has agreed to the privacy notice there
         is none, and the answer comes from the token alone, with what an account without a record
-        has (no settled vote, new). It writes nothing."""
+        has (no settled vote, new: `_standing`). It writes nothing."""
         user = self.account_of(self.store, identity.uid)
         if user is None:
             return {
@@ -83,8 +83,7 @@ class Accounts(UseCase):
                 "email_verified": identity.email_verified,
                 "display_name": None,
                 "photo_url": None,
-                "reputation": self.pipeline.crowd.reputation(0, 0),
-                "is_new_account": self.pipeline.crowd.is_new(0, 0),
+                **self._standing(0, 0),
                 "created_at": None,
                 "privacy_notice_version": None,
             }
@@ -94,10 +93,21 @@ class Accounts(UseCase):
             "email_verified": identity.email_verified,
             "display_name": user.display_name,
             "photo_url": user.photo_url,
-            "reputation": self.pipeline.crowd.reputation(user.r, user.s),
-            "is_new_account": self.pipeline.crowd.is_new(user.r, user.s),
+            **self._standing(user.r, user.s),
             "created_at": user.created_at,
             "privacy_notice_version": user.privacy_notice_version,
+        }
+
+    def _standing(self, r: int, s: int) -> dict:
+        """What an account's two counts say of it: its reputation (FR-CR-6), whether it is new
+        (FR-VT-3), and the private record its owner reads (4.1.6.8), which is the counts
+        themselves: `r`, its votes a settled fact-check agreed with, and `s`, those it did
+        not."""
+        new = self.pipeline.crowd.is_new(r, s)
+        return {
+            "reputation": self.pipeline.crowd.reputation(r, s),
+            "is_new_account": new,
+            "record": {"new_account": new, "matched": r, "missed": s},
         }
 
     def delete_me(self, identity: Identity) -> None:

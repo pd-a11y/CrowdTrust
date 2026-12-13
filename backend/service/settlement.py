@@ -40,6 +40,9 @@ from .scoring import verdict_applies
 # The result kept on a vote (table 4.3: votes.settled), and the Beta count it raises.
 RIGHT, WRONG = "right", "wrong"
 COUNT_OF = {RIGHT: "r", WRONG: "s"}
+# Once a verdict applies, the settlement the account reads of its own vote, by the result kept
+# on it (4.1.6.8); None is a vote the verdict could not settle.
+SETTLEMENT_OF = {RIGHT: "matched", WRONG: "missed", None: "not_counted"}
 
 
 def fact_check_snapshot(
@@ -98,6 +101,23 @@ def published_at(review_date: str) -> str:
 def cast_stamp(cast_at: str) -> str:
     """A vote's `cast_at` as a stamp, comparable as a string with `published_at`."""
     return stamp(datetime.fromisoformat(cast_at.replace("Z", "+00:00")))
+
+
+def how_settled(vote: VoteRecord, record: PostRecord) -> str:
+    """How an account's own vote stands with a published fact-check (4.1.6.8), from what the
+    vote and its post already hold; nothing is computed again and nothing is written.
+
+    While no verdict applies, the post decides: `waiting` while it is in its recheck period,
+    `no_fact_check` once it has left it (FR-FC-5). A fact-check that is only related, or whose
+    rating is outside the table, is no verdict. Once one applies, the result kept on the vote
+    decides: `matched` or `missed`, the two the account's counts are made of, or
+    `not_counted` for a vote the verdict could not settle: cast on or after the fact-check's
+    publication day, a verdict with no review date, a mixed rating (C.6). A correction clears
+    the result and the verdict together (4.2.5), so the vote is then what the post makes it.
+    """
+    if not verdict_applies(record.fact_check):
+        return "waiting" if record.recheck_active else "no_fact_check"
+    return SETTLEMENT_OF[vote.settled]
 
 
 @dataclass

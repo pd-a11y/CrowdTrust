@@ -48,9 +48,27 @@ test.each(Object.entries(f.history))('history %s matches History', (_, value) =>
 
 test('the other fixtures match their schemas', () => {
   expect(validate('VoteResult', f.b13Voted())).toEqual([]);
-  expect(validate('User', f.user())).toEqual([]);
-  expect(validate('VoteList', f.myVotes())).toEqual([]);
   expect(validate('NeedsVotesList', f.needsVotes())).toEqual([]);
+});
+
+// The private record (system design 4.1.6.8; contract v1.12): what Account counts is what Your votes shows line by line.
+test.each([
+  ['13 Oct (19e, 19c3, 26c)', f.user(), { votes: [] }, 0, 0],
+  ['14 Oct (19, 19c, 26)', f.user14(), f.myVotes(), 0, 1],
+  ['20 Nov (19f, 19c2, 26d)', f.user20Nov(), f.myVotes20Nov(), 2, 1],
+])('the reader on %s: the account and its votes match their schemas and tell the same story', (_, me, list, matched, missed) => {
+  expect(validate('User', me)).toEqual([]);
+  expect(validate('VoteList', list)).toEqual([]);
+  const settled = (kind: string) => list.votes.filter((v) => v.settlement === kind).length;
+  expect([settled('matched'), settled('missed')]).toEqual([matched, missed]);
+  expect(me.record).toEqual({ new_account: matched + missed === 0, matched, missed });
+  expect(me.is_new_account).toBe(me.record.new_account);
+  const cast = list.votes.map((v) => v.cast_at);
+  expect(cast).toEqual([...cast].sort().reverse());
+});
+
+test('the votes of 20 Nov show every way a vote can stand', () => {
+  expect(new Set(f.myVotes20Nov().votes.map((v) => v.settlement))).toEqual(new Set(['waiting', 'matched', 'missed', 'not_counted', 'no_fact_check']));
 });
 
 test('reasons add up to blended_index', () => {

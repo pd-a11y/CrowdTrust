@@ -59,6 +59,17 @@ def as_returned(name: str, part: dict | None) -> dict | None:
     return {key: value for key, value in part.items() if key not in hidden}
 
 
+def fact_check_returned(record: PostRecord) -> dict | None:
+    """The post's fact-check as the API returns it. A search that finds no verdict notes the
+    next one a day later, the last search of the recheck period too, and no run takes that one
+    up: the post has left the period (`recheck_active`), so no next recheck is returned and a
+    client can say that the rechecks have ended (FR-FC-5)."""
+    returned = as_returned("fact_check", record.fact_check)
+    if returned is not None and not record.recheck_active:
+        returned["next_recheck_at"] = None
+    return returned
+
+
 class Posts(UseCase):
     def result(self, record: PostRecord, identity: Identity | None, own: VoteRecord | None) -> dict:
         result = {
@@ -67,7 +78,7 @@ class Posts(UseCase):
             "score": record.score,
             "reasons": None,
             "machine": record.machine,
-            "fact_check": as_returned("fact_check", record.fact_check),
+            "fact_check": fact_check_returned(record),
             "crowd": None,
         }
         if record.score is None:

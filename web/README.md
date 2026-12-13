@@ -11,7 +11,7 @@ Paste a link or text to get a score, on a desktop or phone browser. Covers posts
 | `how-it-works.html` | How the score works, its limits, the record on Ethereum and your data |
 | `privacy.html` | The privacy policy: what is kept, for how long, how to delete it, authors, the record on Ethereum |
 | `needs-votes.html` | Uncertain posts with few votes, for signed-in users (F14) |
-| `account.html` | The signed-in user's account, votes and deletion |
+| `account.html` | The signed-in user's account, vote weight, votes with how each one settled, and deletion |
 | `new-password.html` | Where the password-reset (28 to 28c) and email-verification (29, 29b) links land |
 
 `harness.html` renders one panel state from the fixtures; it is for development and tests only and is not in the production build.

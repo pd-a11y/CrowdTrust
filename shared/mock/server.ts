@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import type { CheckRequest, History, Result, Vote } from '../src/api/types.ts';
+import type { CheckRequest, History, Result, User, Vote, VoteList } from '../src/api/types.ts';
 import * as f from './fixtures.ts';
 
 const port = Number(process.env.MOCK_PORT ?? 4010);
@@ -16,9 +16,12 @@ const port = Number(process.env.MOCK_PORT ?? 4010);
  *   `high_weight` (10c) and `rechecks_ended` (12c) change Sample D's.
  * - Which words mattered (16f to 16h; 22j to 22l): `words_unavailable` answers every post with no word details,
  *   `words_busy` with 503 and `words_rate_limited` with 429; checks and results are as in `normal`.
- * - The account has agreed to the privacy notice in every scenario but `no_consent` (14b before a vote): there
- *   `GET /me` answers `privacy_notice_version: null` and a vote is 403 `consent_required` until `POST /me/consent`
- *   arrives; picking a scenario resets it.
+ * - The account and its votes (system design 4.1.6.8) are the reader's on 14 Oct (19, 19c, 26). `new_account` is the
+ *   reader on 13 Oct, before the first vote (19e, 19c3, 26c, and 16 after a vote); `votes_settled` is the reader on
+ *   20 Nov (19f, 19c2, 26d), with Samples B and D as they are then (13, 12c).
+ * - The account has agreed to the privacy notice in every scenario but `no_consent` (14b before a vote): there the
+ *   account is new, `GET /me` answers `privacy_notice_version: null` and a vote is 403 `consent_required` until
+ *   `POST /me/consent` arrives; picking a scenario resets it.
  * - The clients' own retries (system design 4.1.3, B.4): `platform_busy` answers the first two requests after it is
  *   picked as the hosting platform does when no instance is free, 429 with no body and no CORS headers, and
  *   `platform_full` every request; `busy_once` answers the first request with 503 and `retry_after` 1. The rest is as in
@@ -42,6 +45,8 @@ export const SCENARIOS = [
   'words_unavailable',
   'words_busy',
   'words_rate_limited',
+  'new_account',
+  'votes_settled',
   'no_consent',
   'platform_busy',
   'platform_full',
@@ -76,7 +81,7 @@ export function textPostId(text: string): string {
 }
 
 function sampleB(signedIn: boolean): Result {
-  if (scenario === 'after_fact_check') return f.b14();
+  if (scenario === 'after_fact_check' || scenario === 'votes_settled') return f.b14();
   if (scenario === 'after_correction') return f.b14Corrected(signedIn);
   if (scenario === 'not_searched') return f.b13NotSearched(signedIn);
   if (scenario === 'author_removed') return f.b12Removed(signedIn);
@@ -85,8 +90,15 @@ function sampleB(signedIn: boolean): Result {
 
 function sampleD(): Result {
   if (scenario === 'high_weight') return f.d14();
-  if (scenario === 'rechecks_ended') return f.d13Nov();
+  if (scenario === 'rechecks_ended' || scenario === 'votes_settled') return f.d13Nov();
   return f.d13();
+}
+
+/** The reader's account and votes on the scenario's day: the two tell the same story. */
+function reader(): { me: User; votes: VoteList } {
+  if (scenario === 'new_account' || scenario === 'no_consent') return { me: f.user(), votes: { votes: [] } };
+  if (scenario === 'votes_settled') return { me: f.user20Nov(), votes: f.myVotes20Nov() };
+  return { me: f.user14(), votes: f.myVotes() };
 }
 
 const byId = (signedIn: boolean): Record<string, () => Result> => ({
@@ -155,7 +167,7 @@ const stored = (postId: string, signedIn: boolean): Result | null => byId(signed
 
 function historyFor(postId: string): History | null {
   if (postId === f.ids.b) {
-    if (scenario === 'after_fact_check') return f.history.b14;
+    if (scenario === 'after_fact_check' || scenario === 'votes_settled') return f.history.b14;
     if (scenario === 'after_correction') return f.history.b14Corrected;
     return scenario === 'author_removed' ? f.history.b12Removed : f.history.b13;
   }
@@ -310,7 +322,7 @@ export const server = createServer(async (req, res) => {
       return known && valid ? send(res, 204) : error(res, 400, 'invalid_request');
     }
     case 'GET /me':
-      return signedIn ? send(res, 200, { ...f.user(), privacy_notice_version: agreed }) : error(res, 401, 'unauthorized');
+      return signedIn ? send(res, 200, { ...reader().me, privacy_notice_version: agreed }) : error(res, 401, 'unauthorized');
     case 'POST /me/consent': {
       if (!signedIn) return error(res, 401, 'unauthorized');
       const body = (await readJson(req)) as Record<string, unknown> | undefined;
@@ -322,7 +334,7 @@ export const server = createServer(async (req, res) => {
     case 'DELETE /me':
       return signedIn ? send(res, 204) : error(res, 401, 'unauthorized');
     case 'GET /me/votes':
-      return signedIn ? send(res, 200, f.myVotes()) : error(res, 401, 'unauthorized');
+      return signedIn ? send(res, 200, reader().votes) : error(res, 401, 'unauthorized');
     case 'GET /needs-votes':
       return signedIn ? send(res, 200, f.needsVotes()) : error(res, 401, 'unauthorized');
     default:

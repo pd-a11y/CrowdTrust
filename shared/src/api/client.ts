@@ -226,7 +226,8 @@ export function createApi({
     helpful: async (id: PostId, helpful: boolean) => void (await request('POST', `/posts/${enc(id)}/feedback`, 'optional', { body: { helpful } satisfies FeedbackRequest })),
     /** FR-CL-8: Report a problem, kept for the team. */
     report: async (id: PostId, report: ReportRequest) => void (await request('POST', `/posts/${enc(id)}/reports`, 'optional', { body: report })),
-    getMe: async () => json<User>(await request('GET', '/me', 'required')),
+    /** Read once, for a vote that goes on without it; `retry: true` is for the account page, which has a line to show. */
+    getMe: async ({ retry = false }: { retry?: boolean } = {}) => json<User>(await request('GET', '/me', 'required', { retry })),
     /** System design 4.1.7: the version of the privacy notice the user agreed to, recorded with the server's time. */
     recordConsent: async (version: string) => void (await request('POST', '/me/consent', 'required', { body: { version } satisfies ConsentRequest, retry: true })),
     deleteMe: async () => void (await request('DELETE', '/me', 'required')),

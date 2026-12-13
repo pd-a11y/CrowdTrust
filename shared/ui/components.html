@@ -43,8 +43,8 @@
     <div class="cat">
       <header class="cat-head">
         <h1>CrowdTrust components</h1>
-        <p>Pass 7.9.1. Every reusable part, once, with its states. Panel parts are shown at 360px. Screens: <a class="ct-link" href="index.html">index.html</a>.</p>
-        <nav class="cat-toc" aria-label="Components"><a class="ct-link" href="#tokens">Tokens</a><a class="ct-link" href="#buttons">Buttons</a><a class="ct-link" href="#post">Post header</a><a class="ct-link" href="#verdict">Verdict</a><a class="ct-link" href="#strip">Band strip</a><a class="ct-link" href="#reasons">What moved it</a><a class="ct-link" href="#factcheck">Fact-check card</a><a class="ct-link" href="#status">Status lines and vote</a><a class="ct-link" href="#progress">Progress</a><a class="ct-link" href="#forms">Paste box and fields</a><a class="ct-link" href="#sheet">Sheet</a><a class="ct-link" href="#history">History and details</a><a class="ct-link" href="#words">Which words mattered</a><a class="ct-link" href="#website">Website</a></nav>
+        <p>Pass 7.10. Every reusable part, once, with its states. Panel parts are shown at 360px. Screens: <a class="ct-link" href="index.html">index.html</a>.</p>
+        <nav class="cat-toc" aria-label="Components"><a class="ct-link" href="#tokens">Tokens</a><a class="ct-link" href="#buttons">Buttons</a><a class="ct-link" href="#post">Post header</a><a class="ct-link" href="#verdict">Verdict</a><a class="ct-link" href="#strip">Band strip</a><a class="ct-link" href="#reasons">What moved it</a><a class="ct-link" href="#factcheck">Fact-check card</a><a class="ct-link" href="#status">Status lines and vote</a><a class="ct-link" href="#progress">Progress</a><a class="ct-link" href="#forms">Paste box and fields</a><a class="ct-link" href="#sheet">Sheet</a><a class="ct-link" href="#history">History and details</a><a class="ct-link" href="#words">Which words mattered</a><a class="ct-link" href="#weight">Vote weight</a><a class="ct-link" href="#website">Website</a></nav>
       </header>
       <section class="cat-sec" id="tokens">
         <h2>Tokens</h2>
@@ -773,14 +773,18 @@ For now, the council’s message to residents is simple: from the first weekend 
             </div>
           </div>
           <div class="cat-item">
-            <p class="cat-note">Account, with the note for shared computers and Clear data on this device (Pass 7.6)</p>
+            <p class="cat-note">Account, with the note for shared computers and Clear data on this device (Pass 7.6), and Your vote weight (Pass 7.10)</p>
             <div class="cat-frame">
               <main class="ct-result ct-account">
                 <p class="ct-account__email">sample.reader@example.com</p>
                 <p class="ct-account__via">Signed in with email</p>
+                <section class="ct-weight" aria-labelledby="cat-acc-weight-title">
+                  <h2 class="ct-weight__title" id="cat-acc-weight-title">Your vote weight</h2>
+                  <p class="ct-weight__text">None of your votes matched a published <span class="ct-nowrap">fact-check; 1 didn’t.</span></p>
+                  <a class="ct-link ct-weight__link" href="screens/web/23-how-it-works.html#evidence" target="_blank" rel="noopener">How your vote is weighted<span class="ct-sr">, opens in a new tab</span></a>
+                </section>
                 <ul class="ct-account__links">
                   <li><a class="ct-link" href="19c-your-votes.html">Your votes</a></li>
-                  <li><a class="ct-link" href="../web/23-how-it-works.html#evidence" target="_blank" rel="noopener">How your vote is weighted<span class="ct-sr">, opens in a new tab</span></a><p class="ct-account__hint">New accounts start with a small weight.</p></li>
                   <li><a class="ct-link" href="screens/web/30-privacy.html" target="_blank" rel="noopener">Privacy<span class="ct-sr">, opens in a new tab</span></a></li>
                 </ul>
                 <button class="ct-button ct-button--block" type="button">Sign out</button>
@@ -872,6 +876,98 @@ For now, the council’s message to residents is simple: from the first weekend 
           </div>
         </div>
       </section>
+      <section class="cat-sec" id="weight">
+        <h2>Your vote weight and how each vote settled</h2>
+        <p>Pass 7.10, on Account (19, 26) and in Your votes (19c, 26). Classes <code>ct-weight</code> (the block, a <code>section</code> named by its title), <code>ct-weight__title</code>, <code>ct-weight__text</code> and <code>ct-weight__link</code>; <code>ct-needs--votes</code> on the list, and <code>ct-needs__settle</code>, the last line of each row, with one of <code>--waiting</code>, <code>--matched</code>, <code>--not-matched</code>, <code>--not-counted</code> and <code>--no-fact-check</code>. Ink for the two kinds that change the weight, grey for the three that don’t, an icon and words for each: no band colour, and no number for the reader’s weight. The sentence says how many matched, None when none did, and how many didn’t only when any did. The strings are placeholders.</p>
+        <div class="cat-row">
+          <div class="cat-item">
+            <p class="cat-note">Nothing settled yet (19e, 26c): how weight starts and grows</p>
+            <div class="cat-frame">
+              <div class="ct-result ct-account">
+                <section class="ct-weight" aria-labelledby="cat-wt1-weight-title">
+                  <h2 class="ct-weight__title" id="cat-wt1-weight-title">Your vote weight</h2>
+                  <p class="ct-weight__text">New accounts start with a small weight. It grows when a vote of yours matches a <span class="ct-nowrap">published fact-check.</span></p>
+                  <a class="ct-link ct-weight__link" href="screens/web/23-how-it-works.html#evidence" target="_blank" rel="noopener">How your vote is weighted<span class="ct-sr">, opens in a new tab</span></a>
+                </section>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item">
+            <p class="cat-note">After settlement (19f, 26d): 2 matched, 1 didn’t</p>
+            <div class="cat-frame">
+              <div class="ct-result ct-account">
+                <section class="ct-weight" aria-labelledby="cat-wt2-weight-title">
+                  <h2 class="ct-weight__title" id="cat-wt2-weight-title">Your vote weight</h2>
+                  <p class="ct-weight__text">2 of your votes matched published <span class="ct-nowrap">fact-checks; 1 didn’t.</span></p>
+                  <a class="ct-link ct-weight__link" href="screens/web/23-how-it-works.html#evidence" target="_blank" rel="noopener">How your vote is weighted<span class="ct-sr">, opens in a new tab</span></a>
+                </section>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item">
+            <p class="cat-note">None matched yet (19, 26): the sentence says None, then how many didn’t</p>
+            <div class="cat-frame">
+              <div class="ct-result ct-account">
+                <section class="ct-weight" aria-labelledby="cat-wt3-weight-title">
+                  <h2 class="ct-weight__title" id="cat-wt3-weight-title">Your vote weight</h2>
+                  <p class="ct-weight__text">None of your votes matched a published <span class="ct-nowrap">fact-check; 1 didn’t.</span></p>
+                  <a class="ct-link ct-weight__link" href="screens/web/23-how-it-works.html#evidence" target="_blank" rel="noopener">How your vote is weighted<span class="ct-sr">, opens in a new tab</span></a>
+                </section>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item">
+            <p class="cat-note">None didn’t: the second half is left out</p>
+            <div class="cat-frame">
+              <div class="ct-result ct-account">
+                <section class="ct-weight" aria-labelledby="cat-wt4-weight-title">
+                  <h2 class="ct-weight__title" id="cat-wt4-weight-title">Your vote weight</h2>
+                  <p class="ct-weight__text">3 of your votes matched <span class="ct-nowrap">published fact-checks.</span></p>
+                  <a class="ct-link ct-weight__link" href="screens/web/23-how-it-works.html#evidence" target="_blank" rel="noopener">How your vote is weighted<span class="ct-sr">, opens in a new tab</span></a>
+                </section>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item">
+            <p class="cat-note">A vote in Your votes (19c, 26), with its line under the vote and the score</p>
+            <div class="cat-frame">
+              <div class="ct-result ct-account">
+                <div class="ct-panel" style="min-height: 0">
+                <ul class="ct-needs ct-needs--links ct-needs--votes" style="margin-top: 0">
+                  <li class="ct-needs__row">
+                    <p class="ct-needs__text"><a class="ct-needs__link" href="#"><span class="ct-needs__handle">@sample_weather_desk</span> Heavy rain will close the river path for three days from Friday, the city says.</a></p>
+                    <p class="ct-needs__you">You voted Real on <time class="ct-nowrap" datetime="2026-10-14">14 Oct 2026</time>.</p>
+                    <p class="ct-needs__score"><span class="ct-needs__num">44</span><span class="ct-band"><svg class="ct-icon ct-tone-uncertain" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M325.5 -434.5H634.5Q653.7 -434.5 666.8 -447.7Q680 -460.8 680 -480Q680 -499.2 666.8 -512.3Q653.7 -525.5 634.5 -525.5H325.5Q306.3 -525.5 293.2 -512.3Q280 -499.2 280 -480Q280 -460.8 293.2 -447.7Q306.3 -434.5 325.5 -434.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg>Uncertain</span><span class="ct-sr">, Trust Index 44 out of 100</span></p>
+                    <p class="ct-needs__settle ct-needs__settle--waiting"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M523.6 -497.9V-635.2Q523.6 -653.7 511 -666.3Q498.4 -678.8 480 -678.8Q461.6 -678.8 449 -666.3Q436.4 -653.7 436.4 -635.2V-481.7Q436.4 -472.5 439.8 -464.2Q443.1 -455.8 449.8 -449.1L578 -321Q590.2 -308.8 608.4 -308.8Q626.6 -308.8 639 -321Q651.5 -333.2 651.5 -351.6Q651.5 -370 639 -382.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg><span>Waiting for a fact-check.</span></p>
+                  </li>
+                </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item">
+            <p class="cat-note">The five lines: ink for Matched and Didn’t match, grey for the rest (19c2, 26d)</p>
+            <div class="cat-frame">
+              <div class="ct-result ct-account">
+                <p style="margin-top: 0" class="ct-needs__settle ct-needs__settle--waiting"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M523.6 -497.9V-635.2Q523.6 -653.7 511 -666.3Q498.4 -678.8 480 -678.8Q461.6 -678.8 449 -666.3Q436.4 -653.7 436.4 -635.2V-481.7Q436.4 -472.5 439.8 -464.2Q443.1 -455.8 449.8 -449.1L578 -321Q590.2 -308.8 608.4 -308.8Q626.6 -308.8 639 -321Q651.5 -333.2 651.5 -351.6Q651.5 -370 639 -382.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg><span>Waiting for a fact-check.</span></p>
+                <p style="margin-top: 10px" class="ct-needs__settle ct-needs__settle--matched"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M382 -362.1 716.7 -696.8Q730.4 -710.5 748.8 -710.5Q767.2 -710.5 780.8 -696.8Q794.5 -683.2 794.5 -664.4Q794.5 -645.6 780.8 -631.9L414.1 -264.4Q400.4 -250.7 382 -250.7Q363.6 -250.7 349.9 -264.4L178.4 -435.9Q164.7 -449.6 165.1 -468.4Q165.5 -487.2 179.2 -500.8Q192.8 -514.5 211.6 -514.5Q230.4 -514.5 244.1 -500.8Z" /></svg><span>Matched the fact-check.</span></p>
+                <p style="margin-top: 10px" class="ct-needs__settle ct-needs__settle--not-matched"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M480 -416.3 287.8 -224.2Q275.2 -211.5 256 -211.5Q236.8 -211.5 224.2 -224.2Q211.5 -236.8 211.5 -256Q211.5 -275.2 224.2 -287.8L416.3 -480L224.2 -672.2Q211.5 -684.8 211.5 -704Q211.5 -723.2 224.2 -735.8Q236.8 -748.5 256 -748.5Q275.2 -748.5 287.8 -735.8L480 -543.7L672.2 -735.8Q684.8 -748.5 704 -748.5Q723.2 -748.5 735.8 -735.8Q748.5 -723.2 748.5 -704Q748.5 -684.8 735.8 -672.2L543.7 -480L735.8 -287.8Q748.5 -275.2 748.5 -256Q748.5 -236.8 735.8 -224.2Q723.2 -211.5 704 -211.5Q684.8 -211.5 672.2 -224.2Z" /></svg><span>Didn’t match the fact-check.</span></p>
+                <p style="margin-top: 10px" class="ct-needs__settle ct-needs__settle--not-counted"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M71.9 -480.5Q71.9 -565.1 104 -639.5Q136.1 -713.9 191.2 -768.9Q246.3 -823.9 320.8 -856Q395.3 -888.1 480 -888.1Q564.7 -888.1 639.2 -856Q713.6 -823.9 768.7 -768.9Q823.8 -713.9 856 -639.5Q888.1 -565.1 888.1 -480.5Q888.1 -395.7 856 -321.2Q823.9 -246.7 768.7 -191.5Q713.5 -136.3 639.1 -104.1Q564.6 -71.9 480 -71.9Q395.3 -71.9 320.9 -104.1Q246.5 -136.3 191.3 -191.5Q136.1 -246.7 104 -321.2Q71.9 -395.7 71.9 -480.5ZM480 -162.9Q532.1 -162.9 580.7 -179.2Q629.2 -195.5 669.8 -227.3L226.8 -670Q195.5 -629 179.2 -580.7Q162.9 -532.3 162.9 -480.5Q162.9 -347.7 255.2 -255.3Q347.4 -162.9 480 -162.9ZM733.4 -290.9Q764.5 -332 780.8 -380.3Q797.1 -428.6 797.1 -480.5Q797.1 -613.1 704.8 -705.1Q612.6 -797.1 480 -797.1Q428.2 -797.1 379.9 -781.1Q331.7 -765 290.7 -733.9ZM480 -480.5Q480 -480.5 480 -480.5Q480 -480.5 480 -480.5Q480 -480.5 480 -480.5Q480 -480.5 480 -480.5Q480 -480.5 480 -480.5Q480 -480.5 480 -480.5Q480 -480.5 480 -480.5Q480 -480.5 480 -480.5Z" /></svg><span>Not counted for your weight.</span></p>
+                <p style="margin-top: 10px" class="ct-needs__settle ct-needs__settle--no-fact-check"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M279.8 -246.7 333.1 -192.6Q340.3 -185.4 349.8 -185.4Q359.2 -185.4 366.4 -192.6Q373.6 -199.8 373.6 -209.6Q373.6 -219.4 366.4 -226.6L313.3 -279.8L367.6 -334.1Q374.8 -341.3 374.8 -350.8Q374.8 -360.2 367.6 -367.4Q360.4 -374.6 351 -374.6Q341.6 -374.6 334.4 -367.4L280.2 -313.3L225.9 -367.6Q218.7 -374.8 209.2 -374.8Q199.8 -374.8 192.6 -367.6Q185.4 -360.4 185.4 -351Q185.4 -341.6 192.6 -334.4L246.7 -280.2L192.4 -225.9Q185.2 -218.7 185.2 -209.2Q185.2 -199.8 192.4 -192.6Q199.6 -185.4 209 -185.4Q218.4 -185.4 225.6 -192.6ZM280 -80Q197 -80 138.5 -138.5Q80 -197 80 -280Q80 -363 138.5 -421.5Q197 -480 280 -480Q363 -480 421.5 -421.5Q480 -363 480 -280Q480 -197 421.5 -138.5Q363 -80 280 -80ZM568.5 -367.9Q567.8 -367.4 566.9 -366.9Q566.1 -366.4 565.1 -366.2Q554.1 -384.7 540.6 -401.4Q527.1 -418.2 513.1 -432.5Q550.2 -455.8 572.3 -494.6Q594.5 -533.4 594.5 -580Q594.5 -652.8 543.7 -703.7Q492.8 -754.5 420 -754.5Q347.2 -754.5 296.3 -703.7Q245.5 -652.8 245.5 -580Q245.5 -574 245.9 -568.6Q246.3 -563.2 247.3 -557.5Q226.6 -555.5 202.3 -548.9Q177.9 -542.3 159 -532.4Q156.7 -544.1 155.6 -556Q154.5 -568 154.5 -580Q154.5 -691.2 231.7 -768.3Q308.8 -845.5 420 -845.5Q531.2 -845.5 608.3 -768.3Q685.5 -691.2 685.5 -580Q685.5 -537 672.4 -498.5Q659.2 -460 636.2 -428.7L857.3 -206.4Q869.9 -193.7 870.3 -174.9Q870.7 -156.2 857.3 -142.7Q844.6 -130.1 825.4 -130.1Q806.3 -130.1 793.6 -142.7Z" /></svg><span>No fact-check found.</span></p>
+              </div>
+            </div>
+          </div>
+          <div class="cat-item">
+            <p class="cat-note">Before the first vote (19c3, 26c)</p>
+            <div class="cat-frame">
+              <div class="ct-result ct-account">
+                <p class="ct-intro">You haven’t voted on a post yet. Posts you vote on appear here, <span class="ct-nowrap">newest first.</span></p>
+                <p class="ct-quiet-line">Only you see this list.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
       <section class="cat-sec" id="website">
         <h2>Website parts</h2>
         <p>Classes <code>ct-site</code>, <code>ct-hero</code>, <code>ct-example</code>, <code>ct-actbox</code>, <code>ct-toc</code>, <code>ct-callout</code>, <code>ct-bands</code>, <code>ct-chart</code>, <code>ct-needs</code>, <code>ct-webaccount</code>, <code>ct-webform</code>, <code>ct-footer</code>. They switch to the wide layout at 720px; the page files show both widths. Pass 7.8 adds the home’s checking card (<code>ct-hero__card--checking</code>), the example’s replay (<code>ct-example__stack</code>, <code>ct-example__checking</code>) and Show all on a long post (<code>ct-post__more</code>).</p>
@@ -945,25 +1041,28 @@ For now, the council’s message to residents is simple: from the first weekend 
             </div>
           </div>
           <div class="cat-item cat-item--wide">
-            <p class="cat-note">Your votes (19c, 26): the rows of Needs votes, with the reader’s vote in place of the Vote button. Each row is a link to the post’s result</p>
+            <p class="cat-note">Your votes (19c, 26): the rows of Needs votes, with the reader’s vote in place of the Vote button. Each row is a link to the post’s result; from Pass 7.10 it ends with how the vote settled, under You voted from 720px</p>
             <div class="cat-frame">
               <div class="ct-web" style="padding: 24px">
                 <div style="max-width: 760px">
-                  <ul class="ct-needs ct-needs--links">
+                  <ul class="ct-needs ct-needs--links ct-needs--votes">
                     <li class="ct-needs__row">
                       <p class="ct-needs__text"><a class="ct-needs__link" href="#"><span class="ct-needs__handle">@sample_weather_desk</span> Heavy rain will close the river path for three days from Friday, the city says.</a></p>
                       <p class="ct-needs__you">You voted Real on <time class="ct-nowrap" datetime="2026-10-14">14 Oct 2026</time>.</p>
                       <p class="ct-needs__score"><span class="ct-needs__num">44</span><span class="ct-band"><svg class="ct-icon ct-tone-uncertain" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M325.5 -434.5H634.5Q653.7 -434.5 666.8 -447.7Q680 -460.8 680 -480Q680 -499.2 666.8 -512.3Q653.7 -525.5 634.5 -525.5H325.5Q306.3 -525.5 293.2 -512.3Q280 -499.2 280 -480Q280 -460.8 293.2 -447.7Q306.3 -434.5 325.5 -434.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg>Uncertain</span><span class="ct-sr">, Trust Index 44 out of 100</span></p>
+                      <p class="ct-needs__settle ct-needs__settle--waiting"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M523.6 -497.9V-635.2Q523.6 -653.7 511 -666.3Q498.4 -678.8 480 -678.8Q461.6 -678.8 449 -666.3Q436.4 -653.7 436.4 -635.2V-481.7Q436.4 -472.5 439.8 -464.2Q443.1 -455.8 449.8 -449.1L578 -321Q590.2 -308.8 608.4 -308.8Q626.6 -308.8 639 -321Q651.5 -333.2 651.5 -351.6Q651.5 -370 639 -382.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg><span>Waiting for a fact-check.</span></p>
                     </li>
                     <li class="ct-needs__row">
                       <p class="ct-needs__text"><a class="ct-needs__link" href="#"><span class="ct-needs__handle">@sample_transit_watch</span> The new tram line opens to passengers on 1 December, a month early.</a></p>
                       <p class="ct-needs__you">You voted Fake on <time class="ct-nowrap" datetime="2026-10-14">14 Oct 2026</time>.</p>
                       <p class="ct-needs__score"><span class="ct-needs__num">62</span><span class="ct-band"><svg class="ct-icon ct-tone-uncertain" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M325.5 -434.5H634.5Q653.7 -434.5 666.8 -447.7Q680 -460.8 680 -480Q680 -499.2 666.8 -512.3Q653.7 -525.5 634.5 -525.5H325.5Q306.3 -525.5 293.2 -512.3Q280 -499.2 280 -480Q280 -460.8 293.2 -447.7Q306.3 -434.5 325.5 -434.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg>Uncertain</span><span class="ct-sr">, Trust Index 62 out of 100</span></p>
+                      <p class="ct-needs__settle ct-needs__settle--waiting"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M523.6 -497.9V-635.2Q523.6 -653.7 511 -666.3Q498.4 -678.8 480 -678.8Q461.6 -678.8 449 -666.3Q436.4 -653.7 436.4 -635.2V-481.7Q436.4 -472.5 439.8 -464.2Q443.1 -455.8 449.8 -449.1L578 -321Q590.2 -308.8 608.4 -308.8Q626.6 -308.8 639 -321Q651.5 -333.2 651.5 -351.6Q651.5 -370 639 -382.5ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.2 -191.2Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.2 -768.8Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.8 -768.8Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.8 -191.2Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg><span>Waiting for a fact-check.</span></p>
                     </li>
                     <li class="ct-needs__row">
                       <p class="ct-needs__text"><a class="ct-needs__link" href="#"><span class="ct-needs__handle">@sample_city_news</span> From next month all city buses will be free on weekends, the council confirmed today.</a></p>
                       <p class="ct-needs__you">You voted Real on <time class="ct-nowrap" datetime="2026-10-13">13 Oct 2026</time>.</p>
                       <p class="ct-needs__score"><span class="ct-needs__num">10</span><span class="ct-band"><svg class="ct-icon ct-tone-fake" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M480 -421.4 592.2 -309.2Q603.9 -297.5 621.5 -297.6Q639.1 -297.7 650.8 -309.4Q662.5 -321.2 662.5 -338.8Q662.5 -356.3 650.8 -368.1L538.6 -480L650.8 -592.2Q662.5 -603.9 662.5 -621.5Q662.5 -639.1 650.8 -650.8Q639.1 -662.5 621.5 -662.5Q603.9 -662.5 592.2 -650.8L480 -538.6L367.8 -650.8Q356.1 -662.5 338.6 -662.5Q321.2 -662.5 309.4 -650.8Q297.7 -639.1 297.7 -621.5Q297.7 -603.9 309.4 -592.2L421.4 -480L309.2 -367.8Q297.5 -356.1 297.6 -338.6Q297.7 -321.2 309.4 -309.4Q321.2 -297.7 338.8 -297.7Q356.3 -297.7 368.1 -309.4ZM480 -71.9Q395.1 -71.9 320.7 -104Q246.2 -136.1 191.1 -191.1Q136.1 -246.2 104 -320.7Q71.9 -395.1 71.9 -480Q71.9 -564.9 104 -639.3Q136.1 -713.8 191.1 -768.9Q246.2 -823.9 320.7 -856Q395.1 -888.1 480 -888.1Q564.9 -888.1 639.3 -856Q713.8 -823.9 768.9 -768.9Q823.9 -713.8 856 -639.3Q888.1 -564.9 888.1 -480Q888.1 -395.1 856 -320.7Q823.9 -246.2 768.9 -191.1Q713.8 -136.1 639.3 -104Q564.9 -71.9 480 -71.9Z" /></svg>Fake</span><span class="ct-sr">, Trust Index 10 out of 100</span></p>
+                      <p class="ct-needs__settle ct-needs__settle--not-matched"><svg class="ct-icon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false"><path d="M480 -416.3 287.8 -224.2Q275.2 -211.5 256 -211.5Q236.8 -211.5 224.2 -224.2Q211.5 -236.8 211.5 -256Q211.5 -275.2 224.2 -287.8L416.3 -480L224.2 -672.2Q211.5 -684.8 211.5 -704Q211.5 -723.2 224.2 -735.8Q236.8 -748.5 256 -748.5Q275.2 -748.5 287.8 -735.8L480 -543.7L672.2 -735.8Q684.8 -748.5 704 -748.5Q723.2 -748.5 735.8 -735.8Q748.5 -723.2 748.5 -704Q748.5 -684.8 735.8 -672.2L543.7 -480L735.8 -287.8Q748.5 -275.2 748.5 -256Q748.5 -236.8 735.8 -224.2Q723.2 -211.5 704 -211.5Q684.8 -211.5 672.2 -224.2Z" /></svg><span>Didn’t match the fact-check.</span></p>
                     </li>
                   </ul>
                 </div>

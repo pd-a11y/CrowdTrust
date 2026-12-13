@@ -1,8 +1,9 @@
 """NFR-PR-1 (system design 4.3.3, table 4.12): what the API tells about an account, and what the
 store keeps of it. Two accounts vote on one post; then every route of the contract is called by
 nobody, by each of them, and the internal ones by the scheduler too. No answer tells one account
-anything of the other, an account's id and email appear only in its owner's GET /me, and the
-account's stored document holds no field outside the design's list (table 4.3, users)."""
+anything of the other, an account's id, email and counts appear only in its owner's GET /me, how
+its votes were settled only in its owner's GET /me/votes (4.1.6.8), and the account's stored
+document holds no field outside the design's list (table 4.3, users)."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -32,8 +33,10 @@ USER_FIELDS = {
     "disabled_at",
 }
 # The keys that would tell about an account. The contract gives them in one place only: the
-# User object of GET /me. Its `reputation` is the one number made from r and s that it shows.
-ACCOUNT_KEYS = {"uid", "email", "display_name", "photo_url", "r", "right", "wrong"}
+# User object of GET /me, with the account's r and s as the two counts of its private record
+# (4.1.6.8), under these names and no other.
+ACCOUNT_KEYS = {"uid", "email", "display_name", "photo_url", "record", "r", "right", "wrong"}
+RECORD_KEYS = {"new_account", "matched", "missed"}
 
 
 def routes(post_id, check_id, day):
@@ -92,8 +95,9 @@ def stored_user(store, uid):
 
 
 def audit(response, method, template, caller):
-    """One answer: the accounts' ids and emails appear only in their owner's GET /me, and no key
-    that tells about an account appears anywhere else."""
+    """One answer: the accounts' ids and emails appear only in their owner's GET /me, no key that
+    tells about an account appears anywhere else, and only GET /me/votes, which answers the
+    caller's own votes, says how a vote was settled."""
     where = f"{method} {template} as {caller}: {response.status_code}"
     assert response.status_code < 500, where
     if not response.content:
@@ -110,6 +114,10 @@ def audit(response, method, template, caller):
     for parent, key in keys_in(answer):
         if key in ACCOUNT_KEYS:
             assert owner_me and parent is None, f"{where}: {key}"
+        if key in RECORD_KEYS:
+            assert owner_me and parent == "record", f"{where}: {key}"
+        if key == "settlement":
+            assert template == "/me/votes" and parent == "votes", f"{where}: {key}"
         if key == "s":
             # The machine's source score; no account's count is called s anywhere.
             assert parent == "machine", f"{where}: s under {parent}"

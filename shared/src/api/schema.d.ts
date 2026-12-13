@@ -690,7 +690,8 @@ export interface components {
             review_date: string | null;
             /**
              * Format: date-time
-             * @description When no verdict was found, the next daily recheck (FR-FC-5).
+             * @description When no verdict was found, the next daily recheck (FR-FC-5). Null once a verdict applies, and once
+             *     the post's daily rechecks have ended: no search is planned any more.
              */
             next_recheck_at: string | null;
             /**
@@ -859,6 +860,7 @@ export interface components {
             reputation: number;
             /** @description True while no vote of the account has been settled by a fact-check, however long ago it registered; until then its vote weight is capped (FR-VT-3). */
             is_new_account: boolean;
+            record: components["schemas"]["PrivateRecord"];
             /**
              * Format: date-time
              * @description When the account's record was made, which is when it first agreed to the privacy notice. Null until then.
@@ -869,6 +871,22 @@ export interface components {
              *     not agreed. When it is not the version the client shows, the client asks again.
              */
             privacy_notice_version: string | null;
+        };
+        /**
+         * @description How published fact-checks have settled the account's own votes (system design 4.1.6.8), answered to
+         *     its owner only. The two counts are the ones the account's reputation is made of (FR-CR-6). A vote
+         *     that is waiting, not counted or without a fact-check is in neither, and the correction of a
+         *     fact-check takes its votes back out of them (system design 4.2.5). They can be higher than the
+         *     `matched` and `missed` rows of `GET /me/votes`: a removed post leaves that list, and the counts
+         *     stay. They are not the vote weight, and clients show no number for it.
+         */
+        PrivateRecord: {
+            /** @description True while `matched` and `missed` are both 0 (FR-VT-3). Always the same as `is_new_account`. */
+            new_account: boolean;
+            /** @description How many of the account's votes were settled by a fact-check on the same side. */
+            matched: number;
+            /** @description How many were settled by a fact-check on the other side. */
+            missed: number;
         };
         /** @description Only the notice's version. The time is the server's (system design 4.1.7). */
         ConsentRequest: {
@@ -892,6 +910,19 @@ export interface components {
             vote: "real" | "fake";
             /** Format: date-time */
             cast_at: string;
+            /**
+             * @description How the vote stands with a published fact-check (system design 4.1.6.8, 4.2.2).
+             *     - `waiting`: no verdict applies to the post yet, and its daily rechecks still run.
+             *     - `matched`, `missed`: a verdict on the same side as the vote, or on the other side, settled it.
+             *     - `not_counted`: a verdict applies and cannot settle the vote. It was cast on or after the day the
+             *       fact-check was published, the fact-check gives no date, or its rating takes neither side.
+             *     - `no_fact_check`: the daily rechecks ended without a verdict that applies.
+             *
+             *     A corrected fact-check takes its settlement back (system design 4.2.5), and the vote is again what
+             *     the post then makes it. The value says nothing of other people's votes (FR-VT-5).
+             * @enum {string}
+             */
+            settlement: "waiting" | "matched" | "missed" | "not_counted" | "no_fact_check";
         };
         NeedsVotesList: {
             posts: components["schemas"]["NeedsVotesItem"][];

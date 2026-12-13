@@ -1,4 +1,4 @@
-/* CrowdTrust components, Pass 7.9 (Pass 7.6, with the rules of Passes 7.8 and 7.9 at the end)
+/* CrowdTrust components, Pass 7.10 (Pass 7.6, with the rules of Passes 7.8 to 7.10 at the end)
    Load tokens.css first. Every class starts with ct-. Plain CSS, no build step.
    Panel parts are fluid from 320px; the approved designs are drawn at 360px.
    Website parts switch to the wide layout at 720px. */
@@ -269,7 +269,6 @@
 .ct-account__via { margin-top: var(--ct-space-2); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
 .ct-account__links { list-style: none; margin-top: var(--ct-space-20); padding: 0; }
 .ct-account__links li + li { margin-top: var(--ct-space-14); }
-.ct-account__hint { margin-top: var(--ct-space-2); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
 .ct-account > .ct-button--block { margin-top: var(--ct-space-28); }
 .ct-account > .ct-button--text { display: flex; width: 100%; margin-top: var(--ct-space-8); }
 
@@ -629,3 +628,28 @@ body.ct-web > main { flex: 1 0 auto; }
 .ct-word__bar::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: var(--ct-color-line-strong); }   /* the line the bars start from */
 .ct-word__fill { position: absolute; left: 0; top: 50%; min-width: 2px; height: var(--ct-reason-bar); margin-top: calc(var(--ct-reason-bar) / -2); background: var(--ct-color-ink-muted); border-radius: var(--ct-radius-bar); }
 .ct-words__note { margin-top: var(--ct-space-10); font: var(--ct-text-meta); color: var(--ct-color-ink-muted); text-wrap: pretty; }
+
+/* ================================================================== Pass 7.10: your vote weight, and how each vote settled
+   Account (19, 26): a short block above the links and buttons. While none of the account's votes has been settled, it says
+   how weight starts and grows; after that, how many of its votes matched published fact-checks and how many didn't. No
+   number for the reader's own weight, no points, no ranks. Your votes (19c, 26): under each row, one line on how the vote
+   settled. Ink for the two kinds that change the weight, grey for the other three; each kind has its own icon and words, so
+   nothing depends on colour, and no band colour is used. */
+.ct-weight { margin-top: var(--ct-space-20); padding: var(--ct-space-14) var(--ct-space-16) var(--ct-space-16); background: var(--ct-color-canvas); border-radius: var(--ct-radius); }
+.ct-weight__title { font: var(--ct-text-meta); font-weight: var(--ct-weight-medium); }
+.ct-weight__text { margin-top: var(--ct-space-4); font-variant-numeric: tabular-nums; text-wrap: pretty; }
+/* the link on its own line: a 24px target, the padding taken back by the margin so the line doesn't move */
+.ct-weight__link { display: block; width: max-content; max-width: 100%; padding: 1px 0; margin: 7px 0 -1px; }
+
+.ct-needs__settle { grid-column: 1 / -1; display: grid; grid-template-columns: var(--ct-icon) minmax(0, 1fr); column-gap: var(--ct-space-10); align-items: center; font: var(--ct-text-meta); color: var(--ct-color-ink-muted); }
+.ct-needs__settle > span { text-wrap: pretty; }
+.ct-needs__settle--matched, .ct-needs__settle--not-matched { color: var(--ct-color-ink); }
+/* on the website from 720px the row is one line: the line stands under You voted, in the middle column, which is as wide in
+   every row so the lines start in one place down the list */
+@media (min-width: 720px) {
+  .ct-web .ct-needs--votes .ct-needs__row { grid-template-columns: minmax(0, 1fr) 216px auto; row-gap: var(--ct-space-4); }
+  .ct-web .ct-needs--votes .ct-needs__text { grid-row: 1 / 3; }
+  .ct-web .ct-needs--votes .ct-needs__you { grid-row: 1; align-self: end; }
+  .ct-web .ct-needs--votes .ct-needs__score { grid-column: 3; grid-row: 1 / 3; }
+  .ct-web .ct-needs--votes .ct-needs__settle { grid-column: 2; grid-row: 2; align-self: start; }
+}

@@ -9,6 +9,7 @@ from .errors import ServiceError
 from .identity import Identity
 from .posts import Posts, voting_held
 from .scoring import thousandths
+from .settlement import how_settled
 
 
 class Votes(UseCase):
@@ -98,7 +99,10 @@ class Votes(UseCase):
         }
 
     def my_votes(self, identity: Identity) -> dict:
-        """GET /me/votes: the account's votes, newest first, as the store orders them."""
+        """GET /me/votes: the account's votes, newest first, as the store orders them, each with
+        its post's score now and how it stands with a published fact-check (4.1.6.8). One read
+        of the votes, then one of each vote's post, and no transaction around them: a verdict
+        settled between the two reads shows its vote as not counted until the next request."""
         votes = []
         for own in self.store.votes_of(identity.uid):
             record = self.store.get_post(own.post_id)
@@ -113,6 +117,7 @@ class Votes(UseCase):
                     "text": record.post["text"],
                     "trust_index": record.score["trust_index"],
                     "band": record.score["band"],
+                    "settlement": how_settled(own, record),
                 }
             )
         return {"votes": votes}

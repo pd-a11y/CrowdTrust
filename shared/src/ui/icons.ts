@@ -9,9 +9,9 @@ for (const [file, svg] of Object.entries(files)) {
 }
 
 export type IconName =
-  | 'account_circle' | 'add' | 'arrow_back' | 'arrow_forward' | 'cancel' | 'cancel-fill' | 'check_circle' | 'check_circle-fill'
+  | 'account_circle' | 'add' | 'arrow_back' | 'arrow_forward' | 'block' | 'cancel' | 'cancel-fill' | 'check' | 'check_circle' | 'check_circle-fill'
   | 'close' | 'do_not_disturb_on-fill' | 'flag' | 'how_to_vote-fill' | 'info-fill' | 'link' | 'lock-fill' | 'menu' | 'pause_circle-fill'
-  | 'schedule-fill' | 'thumb_down' | 'thumb_up' | 'thumb_up-fill';
+  | 'schedule-fill' | 'search_off' | 'thumb_down' | 'thumb_up' | 'thumb_up-fill';
 
 /**
  * Material Symbols from the package, drawn as the screens draw them. `flip` turns the drawing by a half-turn: the

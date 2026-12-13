@@ -14,7 +14,11 @@ export type FactCheck = S['FactCheck'];
 export type Crowd = S['Crowd'];
 export type Vote = S['VoteRequest']['vote'];
 export type User = S['User'];
+/** 4.1.6.8: how many of the account's own votes a published fact-check settled each way. */
+export type PrivateRecord = S['PrivateRecord'];
 export type VoteList = S['VoteList'];
+/** 4.1.6.8: how one vote of Your votes stands with a published fact-check. */
+export type Settlement = S['VoteRecord']['settlement'];
 export type NeedsVotesList = S['NeedsVotesList'];
 export type FeedbackRequest = S['FeedbackRequest'];
 export type ConsentRequest = S['ConsentRequest'];

@@ -234,6 +234,9 @@ describe('scenarios', () => {
     const me = await signedIn().getMe();
     expect(validate('User', me)).toEqual([]);
     expect(me.privacy_notice_version).toBeNull();
+    // An account that never agreed has never voted.
+    expect(me.record).toEqual({ new_account: true, matched: 0, missed: 0 });
+    expect(await signedIn().listMyVotes()).toEqual({ votes: [] });
     await expect(signedIn().vote(f.ids.b, 'real')).rejects.toMatchObject({ status: 403, code: 'consent_required' });
     await signedIn().recordConsent('1');
     expect((await signedIn().getMe()).privacy_notice_version).toBe('1');
@@ -277,6 +280,29 @@ describe('scenarios', () => {
     expect(result).toEqual(f.b12Removed());
     expect(await anon().getHistory(f.ids.b)).toEqual(f.history.b12Removed);
     expect(validate('Result', result)).toEqual([]);
+  });
+
+  // The private record (system design 4.1.6.8): the account and its votes on three days of the reader's story.
+  test.each([
+    ['normal', f.user14(), f.myVotes()],
+    ['after_fact_check', f.user14(), f.myVotes()],
+    ['new_account', f.user(), { votes: [] }],
+    ['votes_settled', f.user20Nov(), f.myVotes20Nov()],
+  ])('%s: the account and its votes are the same day’s (19 to 19f, 26 to 26d)', async (name, me, list) => {
+    await play(name);
+    expect(await signedIn().getMe()).toEqual(me);
+    expect(await signedIn().listMyVotes()).toEqual(list);
+    for (const path of ['/me', '/me/votes']) expect((await fetch(`${base}${path}`)).status).toBe(401);
+  });
+
+  test('votes_settled: the rows of Samples B and D open what they say, 13’s result and 12c’s', async () => {
+    await play('votes_settled');
+    const row = async (id: string) => (await signedIn().listMyVotes()).votes.find((v) => v.post_id === id);
+    for (const [id, result] of [[f.ids.b, f.b14()], [f.ids.d, f.d13Nov()]] as const) {
+      expect(await anon().getPost(id)).toEqual(result);
+      expect(await row(id)).toMatchObject({ text: result.post.text, trust_index: result.score!.trust_index, band: result.score!.band });
+    }
+    expect(await anon().getHistory(f.ids.b)).toEqual(f.history.b14);
   });
 
   test.each([

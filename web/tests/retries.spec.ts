@@ -118,6 +118,20 @@ test('while it checks, Enter sends no second check: the box is out of reach', as
   expect(sent).toHaveLength(1);
 });
 
+test('the account page asks a busy service for the account again, and the sentence of Your vote weight comes (26)', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate((reader) => sessionStorage.setItem('ct:fake-user', JSON.stringify(reader)), { uid: 'sample-email', email: 'sample.reader@example.com', emailVerified: true, provider: 'password' });
+  await page.clock.install();
+  let asked = 0;
+  await page.route('**/me', (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return asked++ ? route.fulfill({ headers: CORS, json: user() }) : busy(1)(route);
+  });
+  await page.goto('/account.html');
+  await clockUntil(page, () => expect(page.locator('.ct-weight__text')).toBeVisible({ timeout: 100 }));
+  expect(asked).toBe(2);
+});
+
 test('repeated taps on Real while the vote is out send one vote (4.3.2)', async ({ page }) => {
   await page.goto('/');
   await page.evaluate((reader) => sessionStorage.setItem('ct:fake-user', JSON.stringify(reader)), { uid: 'sample-google', email: 'sample.reader@example.com', emailVerified: true, provider: 'google' });

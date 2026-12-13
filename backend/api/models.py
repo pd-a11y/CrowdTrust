@@ -1,4 +1,4 @@
-"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.11)."""
+"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.12)."""
 
 from typing import Annotated, Literal, Self
 
@@ -8,6 +8,9 @@ from pydantic.json_schema import SkipJsonSchema
 Score100 = Field(ge=0, le=100)
 Band = Literal["fake", "uncertain", "real"]
 Vote = Literal["real", "fake"]
+# How an account's own vote stands with a published fact-check (4.1.6.8); the rule is
+# service/settlement.py's.
+Settlement = Literal["waiting", "matched", "missed", "not_counted", "no_fact_check"]
 
 # The contract's named strings: a post ID (service/post_id.py makes only these) and a SHA-256 in
 # hex, as the audit trail writes every hash and pseudonym (4.1.8). The post ID's pattern is also
@@ -316,6 +319,12 @@ class VoteResult(Model):
     crowd: Crowd
 
 
+class PrivateRecord(Model):
+    new_account: bool
+    matched: int = Field(ge=0)
+    missed: int = Field(ge=0)
+
+
 class User(Model):
     uid: str
     email: Email
@@ -324,6 +333,7 @@ class User(Model):
     photo_url: Uri | None
     reputation: float = Field(ge=0, le=1)
     is_new_account: bool
+    record: PrivateRecord
     created_at: DateTime | None
     privacy_notice_version: str | None
 
@@ -340,6 +350,7 @@ class VoteRecord(Model):
     text: str
     trust_index: int = Score100
     band: Band
+    settlement: Settlement
 
 
 class VoteList(Model):

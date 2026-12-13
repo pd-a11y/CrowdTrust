@@ -1,6 +1,9 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
+import { myVotes20Nov, user, user20Nov } from '../../shared/mock/fixtures';
+import type { User, VoteList } from '../../shared/src/api/types';
 import { axe, home, matchesReference, overflowX, screenUrl, settled, tabOrder } from './helpers';
 
+const CORS = { 'Access-Control-Allow-Origin': '*' };
 const USER = JSON.stringify({ uid: 'sample-email', email: 'sample.reader@example.com', emailVerified: true, provider: 'password' });
 const EMAIL = 'sample.reader@example.com';
 const SIZES = [
@@ -14,6 +17,28 @@ async function signIn(page: Page) {
 }
 
 const loaded = (page: Page) => page.waitForFunction(() => document.documentElement.dataset.loaded === 'true');
+
+/** The page's reads of `path` are answered by the test; what the browser asks before them goes to the mock. */
+const reads = (page: Page, path: '/me' | '/me/votes', answer: (route: Route) => Promise<void>) =>
+  page.route(`**${path}`, (route) => (route.request().method() === 'GET' ? answer(route) : route.fallback()));
+
+/**
+ * Account, signed in with email: the reader on 14 Oct, as the mock has it (26). Another day's account and votes are the
+ * test's to answer: the mock is shared with the tests beside this one, so its scenario stays as it is.
+ */
+async function account(page: Page, day?: { me: User; votes: VoteList }) {
+  if (day) {
+    await reads(page, '/me', (route) => route.fulfill({ headers: CORS, json: day.me }));
+    await reads(page, '/me/votes', (route) => route.fulfill({ headers: CORS, json: day.votes }));
+  }
+  await signIn(page);
+  await page.goto('/account.html');
+  await loaded(page);
+}
+
+/** 13 Oct, before the first vote (26c), and 20 Nov, when every kind of line is in the list (26d). */
+const newAccount = (page: Page) => account(page, { me: user(), votes: { votes: [] } });
+const votesSettled = (page: Page) => account(page, { me: user20Nov(), votes: myVotes20Nov() });
 
 /** The home, then Sign in in its header (27). */
 async function signInDialog(page: Page) {
@@ -73,23 +98,25 @@ const flows: Record<string, { reference: string; dialog?: boolean; fix?: (ref: P
   },
   '26': {
     reference: 'web/26-account.html',
-    run: async (page) => {
-      await signIn(page);
-      await page.goto('/account.html');
-      await loaded(page);
-    },
+    run: account,
   },
   '26b': {
     reference: 'web/26b-delete-account.html',
     dialog: true,
     run: async (page) => {
-      await signIn(page);
-      await page.goto('/account.html');
-      await loaded(page);
+      await account(page);
       await page.getByRole('button', { name: 'Delete account' }).click();
       await expect(page.getByRole('dialog', { name: 'Delete your account?' })).toBeVisible();
       await page.evaluate(() => window.scrollTo(0, 0));
     },
+  },
+  '26c': {
+    reference: 'web/26c-new-account.html',
+    run: newAccount,
+  },
+  '26d': {
+    reference: 'web/26d-votes-settled.html',
+    run: votesSettled,
   },
   '27': {
     reference: 'web/27-sign-in.html',
@@ -204,15 +231,19 @@ for (const [name, { reference, dialog, fix, run }] of Object.entries(flows)) {
   });
 }
 
-test('26 keeps the screen’s focus order', async ({ page }) => {
-  await page.goto(screenUrl('web/26-account.html'));
-  const expected = await tabOrder(page);
-  await signIn(page);
-  await page.goto('/account.html');
-  await loaded(page);
-  await settled(page);
-  expect(await tabOrder(page)).toEqual(expected);
-});
+for (const [name, run] of [
+  ['26-account', account],
+  ['26c-new-account', newAccount],
+  ['26d-votes-settled', votesSettled],
+] as const) {
+  test(`${name} keeps the screen’s focus order`, async ({ page }) => {
+    await page.goto(screenUrl(`web/${name}.html`));
+    const expected = await tabOrder(page);
+    await run(page);
+    await settled(page);
+    expect(await tabOrder(page)).toEqual(expected);
+  });
+}
 
 test('Forgot password on the website sends the link (27b → 27f → 27g)', async ({ page }) => {
   await home(page);
@@ -264,7 +295,7 @@ test('26 is there while Your votes are still read, with Sign out and Delete acco
   await signIn(page);
   let release!: () => void;
   const released = new Promise<void>((r) => (release = r));
-  await page.route('**/me/votes', async (route) => {
+  await reads(page, '/me/votes', async (route) => {
     await released;
     await route.fallback();
   });
@@ -279,23 +310,55 @@ test('26 is there while Your votes are still read, with Sign out and Delete acco
   await expect(page.locator('.ct-webaccount__votes .ct-needs__row')).not.toHaveCount(0);
 });
 
+/** The service is busy for longer than the client waits by itself, so it answers at once. */
+const busy = (route: Route) => route.fulfill({ status: 503, headers: CORS, json: { code: 'service_unavailable', message: 'Test.', reason: null, retry_after: 30 } });
+
 test('votes that can’t be read: 26 says so, and not that there are none', async ({ page }) => {
-  await signIn(page);
-  await page.route('**/me/votes', (route) =>
-    route.request().method() === 'GET'
-      ? route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': '*' }, json: { code: 'service_unavailable', message: 'Test.', reason: null, retry_after: 30 } })
-      : route.fallback(),
-  );
-  await page.goto('/account.html');
-  await loaded(page);
+  await reads(page, '/me/votes', busy);
+  await account(page);
   await expect(page.locator('.ct-webaccount__votes')).toHaveText('Your votesCrowdTrust is busy right now. Try again in a moment.');
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
 });
 
-test('Your votes rows open the post', async ({ page }) => {
+// Your vote weight (system design 4.1.6.8): the page waits for neither of its two reads, nor one for the other.
+test('26 is there while the account is still read: the sentence comes into its block, under a dialog opened meanwhile', async ({ page }) => {
+  let release!: () => void;
+  const released = new Promise<void>((r) => (release = r));
+  await reads(page, '/me', async (route) => {
+    await released;
+    await route.fallback();
+  });
   await signIn(page);
   await page.goto('/account.html');
+  await expect(page.locator('.ct-webaccount__votes .ct-needs__row')).toHaveCount(3);
+  const weight = page.getByRole('region', { name: 'Your vote weight' });
+  await expect(weight).toHaveText('Your vote weightHow your vote is weighted');
+  await page.getByRole('button', { name: 'Delete account' }).click();
+  release();
   await loaded(page);
+  await expect(page.getByRole('dialog', { name: 'Delete your account?' })).toBeVisible();
+  await expect(page.locator('.ct-weight__text')).toHaveText('None of your votes matched a published fact-check; 1 didn’t.');
+});
+
+for (const [what, answer] of [
+  ['an account that can’t be read', busy],
+  ['an answer without the record', (route: Route) => route.fulfill({ headers: CORS, json: { ...user(), record: undefined } })],
+] as const) {
+  test(`${what}: Your vote weight keeps its title and its link, and the votes are there`, async ({ page }, info) => {
+    await reads(page, '/me', answer);
+    await account(page);
+    const weight = page.getByRole('region', { name: 'Your vote weight' });
+    await expect(weight).toHaveText('Your vote weightHow your vote is weighted');
+    await expect(page.locator('.ct-webaccount__votes .ct-needs__row')).toHaveCount(3);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(await axe(page, info)).toEqual([]);
+    await weight.getByRole('link', { name: 'How your vote is weighted' }).click();
+    await expect(page).toHaveURL(/\/how-it-works\.html#evidence$/);
+  });
+}
+
+test('Your votes rows open the post', async ({ page }) => {
+  await account(page);
   await page.locator('.ct-needs__link').last().click();
   await expect(page).toHaveURL(/result\.html\?post=x%3A1845000000000000000/);
   await expect(page.locator('#verdict-title')).toBeVisible();

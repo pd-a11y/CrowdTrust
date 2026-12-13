@@ -1,6 +1,6 @@
 // 26 Account on the website; Delete account opens 26b.
 import { h } from '@shared/ui/h';
-import { voteRows } from '@shared/ui/parts';
+import { fillWeight, weightBlock, yourVotes } from '@shared/ui/parts';
 import { api, auth, links, pageView, resultUrl, startSite } from '../site';
 import { busyLine } from '../view';
 
@@ -12,7 +12,9 @@ if (!user?.emailVerified) location.replace('./');
 
 const flow = startSite('account', pageView());
 
-// The page is there at once, with Sign out and Delete account; the votes come into their section when they are read.
+// The page is there at once, with Sign out and Delete account. The sentence of Your vote weight and the votes come into
+// their sections when they are read; without an answer to GET /me, the block keeps its title and its link.
+const weight = weightBlock(null, links.weighting);
 const votesSection = h('section', { class: 'ct-webaccount__votes', 'aria-labelledby': 'votes-title' }, h('h2', { class: 'ct-webaccount__title', id: 'votes-title' }, 'Your votes'));
 
 document.getElementById('app')!.replaceWith(
@@ -25,13 +27,9 @@ document.getElementById('app')!.replaceWith(
       h('div', { class: 'ct-article' }, h('h1', null, 'Account')),
       h('p', { class: 'ct-account__email' }, user?.email ?? ''),
       h('p', { class: 'ct-account__via' }, user?.provider === 'google' ? 'Signed in with Google' : 'Signed in with email'),
+      weight,
       votesSection,
-      h(
-        'ul',
-        { class: 'ct-account__links' },
-        h('li', null, h('a', { class: 'ct-link', href: links.weighting }, 'How your vote is weighted'), h('p', { class: 'ct-account__hint' }, 'New accounts start with a small weight.')),
-        h('li', null, h('a', { class: 'ct-link', href: links.privacy }, 'Privacy')),
-      ),
+      h('ul', { class: 'ct-account__links' }, h('li', null, h('a', { class: 'ct-link', href: links.privacy }, 'Privacy'))),
       h(
         'div',
         { class: 'ct-webaccount__actions' },
@@ -43,10 +41,13 @@ document.getElementById('app')!.replaceWith(
   ),
 );
 
+const record = api.getMe({ retry: true }).then(
+  (me) => me.record && fillWeight(weight, me.record),
+  () => undefined,
+);
 const list = await api.listMyVotes().catch(() => null);
-const votes = list?.votes ?? [];
-if (list) votesSection.append(h('p', { class: 'ct-webaccount__lead' }, votes.length ? 'Posts you voted on, newest first.' : 'You haven’t voted yet.'));
+if (list) votesSection.append(...yourVotes(list.votes, 'ct-webaccount__lead', null, resultUrl));
 // A reader on the way home asked for nothing.
 else if (user?.emailVerified) votesSection.append(busyLine());
-if (votes.length) votesSection.append(voteRows(votes, null, resultUrl), h('p', { class: 'ct-quiet-line' }, 'Only you see this list.'));
+await record;
 document.documentElement.dataset.loaded = 'true';

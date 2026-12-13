@@ -1,5 +1,5 @@
 // Panel parts. Each returns the markup its screen file draws.
-import type { Crowd, FactCheck, History, HistoryEntry, Post, Result, Score, VoteList } from '../api/types';
+import type { Crowd, FactCheck, History, HistoryEntry, Post, PrivateRecord, Result, Score, Settlement, VoteList } from '../api/types';
 import { bandLine, bandWord, barWidth, calibrationNote, causeLabel, changeCause, day, percent, signed, votersSentence, weightLevel, withoutFactCheck } from '../model/format';
 import { isBand } from '../model/known';
 import { h, type Child } from './h';
@@ -453,7 +453,8 @@ export function act(result: Result, { notice, isNewAccount, onVote }: ActOptions
     lines.push(pausedLine(crowd.voting_reopens_on));
   } else {
     if (notice === 'sign_in_cancelled') lines.push(status('info-fill', 'Sign-in cancelled.', 'Your vote wasn’t sent.'));
-    else if (fc && !fc.applies && fc.searched === false) lines.push(status('schedule-fill', 'Fact-checks not searched yet.', 'Trying again tomorrow.'));
+    // A day to search again is named only while one is planned (API v1.12): after the thirty days it is 12c for every post.
+    else if (fc && !fc.applies && fc.searched === false && fc.next_recheck_at) lines.push(status('schedule-fill', 'Fact-checks not searched yet.', 'Trying again tomorrow.'));
     else if (fc && !fc.applies && fc.next_recheck_at) lines.push(status('schedule-fill', 'No fact-check yet.', 'Rechecked daily.'));
     // 12c: thirty days without a fact-check, so the daily rechecks have ended; voting stays open (FR-CR-3).
     else if (fc && !fc.applies && fc.recheck_until) lines.push(status('schedule-fill', 'No fact-check found.', ['Daily rechecks ended on ', h('span', { class: 'ct-nowrap' }, `${day(fc.recheck_until).text}.`)]));
@@ -520,8 +521,8 @@ export function ledger(result: Result, history: History | null, words: WordsStat
   if (score.basis === 'fact_check' && fc.applies) {
     rows.push(ledgerRow('Without the fact-check', score.blended_index, null, 'sub'));
     rows.push(ledgerRow('Fact-check', score.trust_index, ['Rated ', quote(fc.rating_text ?? ''), ` by ${fc.publisher}${fc.review_date ? ` on ${day(fc.review_date).text}` : ''}.`]));
-  } else if (fc.searched === false) {
-    rows.push(ledgerRow('Fact-check', 'not searched yet', fc.next_recheck_at ? `Searched again on ${day(fc.next_recheck_at).text}.` : null, '', true));
+  } else if (fc.searched === false && fc.next_recheck_at) {
+    rows.push(ledgerRow('Fact-check', 'not searched yet', `Searched again on ${day(fc.next_recheck_at).text}.`, '', true));
   } else {
     rows.push(ledgerRow('Fact-check', 'none yet', fc.recheck_until ? `Rechecked daily until ${day(fc.recheck_until).text}.` : null, '', true));
   }
@@ -558,6 +559,47 @@ export function historyList(history: History, howItWorksUrl: string) {
   );
 }
 
+/* ------------------------------------------------------------- your vote weight: Account (19, 26) */
+
+/**
+ * The sentence of Your vote weight (system design 4.1.6.8). While none of the account's votes has been settled: how
+ * weight starts and grows. After that: how many matched a published fact-check, None included, and how many didn't when
+ * any did. These are counts; the weight itself has no number anywhere.
+ */
+function weightText({ new_account, matched, missed }: PrivateRecord) {
+  const sentence = (start: string, end: string) => h('p', { class: 'ct-weight__text' }, `${start} `, h('span', { class: 'ct-nowrap' }, end));
+  if (new_account) return sentence('New accounts start with a small weight. It grows when a vote of yours matches a', 'published fact-check.');
+  const several = matched > 1;
+  const start = `${matched === 0 ? 'None' : matched} of your votes matched${several ? '' : ' a'}`;
+  const what = several ? 'fact-checks' : 'fact-check';
+  return missed > 0 ? sentence(`${start} published`, `${what}; ${missed} didn’t.`) : sentence(start, `published ${what}.`);
+}
+
+/**
+ * Your vote weight, under the email address: a region named by its title, with the link to How it works. Without a record
+ * it has its title and its link only: the page is there before GET /me has answered, and stays so when it doesn't.
+ */
+export function weightBlock(record: PrivateRecord | null, href: string, newTab = false) {
+  return h(
+    'section',
+    { class: 'ct-weight', 'aria-labelledby': 'weight-title' },
+    h('h2', { class: 'ct-weight__title', id: 'weight-title' }, 'Your vote weight'),
+    record && weightText(record),
+    h(
+      'a',
+      { class: 'ct-link ct-weight__link', href, target: newTab && '_blank', rel: newTab && 'noopener' },
+      'How your vote is weighted',
+      newTab && h('span', { class: 'ct-sr' }, ', opens in a new tab'),
+    ),
+  );
+}
+
+/** Puts the sentence in a block that is drawn already: the page, its focus and a sheet open over it stay as they are. */
+export function fillWeight(block: Element | null, record: PrivateRecord): void {
+  block?.querySelector('.ct-weight__text')?.remove();
+  block?.querySelector('.ct-weight__title')?.after(weightText(record));
+}
+
 /* ------------------------------------------------------------- post rows: Needs votes (24), Your votes (19c, 26) */
 
 export interface RowPost {
@@ -580,11 +622,27 @@ export const rowScore = (post: RowPost) =>
     h('span', { class: 'ct-sr' }, `, Trust Index ${post.trust_index} out of 100`),
   );
 
+/** How a vote stands with a published fact-check (system design 4.1.6.8): an icon and words for each kind, and its class. */
+const SETTLEMENT: Record<Settlement, { mark: string; glyph: IconName; words: string }> = {
+  waiting: { mark: 'waiting', glyph: 'schedule-fill', words: 'Waiting for a fact-check.' },
+  matched: { mark: 'matched', glyph: 'check', words: 'Matched the fact-check.' },
+  missed: { mark: 'not-matched', glyph: 'close', words: 'Didn’t match the fact-check.' },
+  not_counted: { mark: 'not-counted', glyph: 'block', words: 'Not counted for your weight.' },
+  no_fact_check: { mark: 'no-fact-check', glyph: 'search_off', words: 'No fact-check found.' },
+};
+
+/** The last line of a row. A kind this version doesn't know, or none, is left out, and the row reads without it. */
+function settlementLine(kind: Settlement | undefined) {
+  if (kind === undefined || !Object.hasOwn(SETTLEMENT, kind)) return null;
+  const { mark, glyph, words } = SETTLEMENT[kind];
+  return h('p', { class: `ct-needs__settle ct-needs__settle--${mark}` }, icon(glyph), h('span', null, words));
+}
+
 /** `open` handles the panel's rows; on the website each row is a link to `hrefFor(postId)`. */
-export function voteRows(votes: VoteList['votes'], open: ((postId: string) => void) | null, hrefFor?: (postId: string) => string) {
+function voteRows(votes: VoteList['votes'], open: ((postId: string) => void) | null, hrefFor?: (postId: string) => string) {
   return h(
     'ul',
-    { class: 'ct-needs ct-needs--links' },
+    { class: 'ct-needs ct-needs--links ct-needs--votes' },
     ...votes.map((v) => {
       const d = day(v.cast_at);
       return h(
@@ -593,7 +651,15 @@ export function voteRows(votes: VoteList['votes'], open: ((postId: string) => vo
         h('p', { class: 'ct-needs__text' }, h('a', { class: 'ct-needs__link', href: hrefFor?.(v.post_id) ?? '#', onclick: open ? (e: Event) => (e.preventDefault(), open(v.post_id)) : null }, ...rowText(v))),
         h('p', { class: 'ct-needs__you' }, `You voted ${v.vote === 'real' ? 'Real' : 'Fake'} on `, h('time', { class: 'ct-nowrap', datetime: d.iso }, d.text), '.'),
         rowScore(v),
+        settlementLine(v.settlement),
       );
     }),
   );
+}
+
+/** Your votes (19c, 26), or one sentence before the first vote (19c3, 26c). `lead` is the class of the line at the top. */
+export function yourVotes(votes: VoteList['votes'], lead: string, open: ((postId: string) => void) | null, hrefFor?: (postId: string) => string): HTMLElement[] {
+  const quiet = h('p', { class: 'ct-quiet-line' }, 'Only you see this list.');
+  if (!votes.length) return [h('p', { class: lead }, 'You haven’t voted on a post yet. Posts you vote on appear here, ', h('span', { class: 'ct-nowrap' }, 'newest first.')), quiet];
+  return [h('p', { class: lead }, 'Posts you voted on, newest first.'), voteRows(votes, open, hrefFor), quiet];
 }

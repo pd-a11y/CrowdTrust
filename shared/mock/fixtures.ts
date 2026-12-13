@@ -410,33 +410,72 @@ export const history = {
   b12Removed: { post_id: ids.b, post_key: 'e'.repeat(64), entries: [entry(1, '2026-10-12', null, 54, 54, 'first_check', true)] },
 } satisfies Record<string, History>;
 
-export const user = (provider: 'password' | 'google' = 'password'): User => ({
+/**
+ * The reader's account, by how many of its votes a published fact-check has matched and missed: new while neither
+ * (FR-VT-3), with the reputation (r + 1) / (r + s + 2) (FR-CR-6).
+ */
+const account = (matched: number, missed: number): User => ({
   uid: 'sample-uid-0001',
   email: 'sample.reader@example.com',
   email_verified: true,
-  display_name: provider === 'google' ? 'Sample Reader' : null,
+  display_name: null,
   photo_url: null,
-  reputation: 0.5,
-  is_new_account: true,
+  reputation: (matched + 1) / (matched + missed + 2),
+  is_new_account: matched + missed === 0,
+  record: { new_account: matched + missed === 0, matched, missed },
   created_at: '2026-10-13T12:00:00Z',
   privacy_notice_version: '1',
 });
 
-/** Your votes on 14 Oct (19c, 26): newest first, with each post's Trust Index now. */
+/** The reader on 13 Oct, just after signing up (19e, 19c3, 26c; "New accounts carry less weight." in 16). */
+export const user = (): User => account(0, 0);
+
+/** The reader on 14 Oct: the vote on Sample B didn't match its fact-check, the other two wait (19, 26). */
+export const user14 = (): User => account(0, 1);
+
+/** The reader on 20 Nov: two more votes have been settled, and both matched (19f, 26d). */
+export const user20Nov = (): User => account(2, 1);
+
+/** The posts of Needs votes and Your votes. */
+const listed = {
+  b: { post_id: ids.b, author_handle: 'sample_city_news', text: BUSES },
+  d: { post_id: ids.d, author_handle: 'sample_ferry_news', text: posts.d.text },
+  weather: { post_id: 'x:1845000000000000004', author_handle: 'sample_weather_desk', text: 'Heavy rain will close the river path for three days from Friday, the city says.' },
+  transit: { post_id: 'x:1845000000000000005', author_handle: 'sample_transit_watch', text: 'The new tram line opens to passengers on 1 December, a month early.' },
+  campus: { post_id: 'x:1845000000000000006', author_handle: 'sample_campus_news', text: 'The university library will stay open all night during the exam weeks.' },
+  parks: { post_id: 'x:1845000000000000007', author_handle: 'sample_parks_news', text: 'The botanic garden will charge an entry fee from January, the city council says.' },
+};
+
+/** Your votes on 14 Oct (19c, 26): newest first, with each post's Trust Index now and how the vote settled. */
 export const myVotes = (): VoteList => ({
   votes: [
-    { post_id: 'x:1845000000000000004', vote: 'real', cast_at: '2026-10-14T12:10:00Z', author_handle: 'sample_weather_desk', text: 'Heavy rain will close the river path for three days from Friday, the city says.', trust_index: 44, band: 'uncertain' },
-    { post_id: 'x:1845000000000000005', vote: 'fake', cast_at: '2026-10-14T12:05:00Z', author_handle: 'sample_transit_watch', text: 'The new tram line opens to passengers on 1 December, a month early.', trust_index: 62, band: 'uncertain' },
-    { post_id: ids.b, vote: 'real', cast_at: '2026-10-13T12:05:00Z', author_handle: 'sample_city_news', text: BUSES, trust_index: 10, band: 'fake' },
+    { ...listed.weather, vote: 'real', cast_at: '2026-10-14T12:10:00Z', trust_index: 44, band: 'uncertain', settlement: 'waiting' },
+    { ...listed.transit, vote: 'fake', cast_at: '2026-10-14T12:05:00Z', trust_index: 62, band: 'uncertain', settlement: 'waiting' },
+    { ...listed.b, vote: 'real', cast_at: '2026-10-13T12:05:00Z', trust_index: 10, band: 'fake', settlement: 'missed' },
+  ],
+});
+
+/**
+ * Your votes on 20 Nov (19c2, 26d): the weather and the tram posts have been rated, Sample D's rechecks ended without a
+ * fact-check, and the library post was voted on the day its fact-check was published, so that vote isn't counted.
+ */
+export const myVotes20Nov = (): VoteList => ({
+  votes: [
+    { ...listed.parks, vote: 'real', cast_at: '2026-11-18T12:00:00Z', trust_index: 58, band: 'uncertain', settlement: 'waiting' },
+    { ...listed.campus, vote: 'fake', cast_at: '2026-11-05T12:00:00Z', trust_index: 10, band: 'fake', settlement: 'not_counted' },
+    { ...listed.d, vote: 'real', cast_at: '2026-10-15T12:00:00Z', trust_index: 72, band: 'real', settlement: 'no_fact_check' },
+    { ...listed.weather, vote: 'real', cast_at: '2026-10-14T12:10:00Z', trust_index: 90, band: 'real', settlement: 'matched' },
+    { ...listed.transit, vote: 'fake', cast_at: '2026-10-14T12:05:00Z', trust_index: 10, band: 'fake', settlement: 'matched' },
+    { ...listed.b, vote: 'real', cast_at: '2026-10-13T12:05:00Z', trust_index: 10, band: 'fake', settlement: 'missed' },
   ],
 });
 
 /** Needs votes (24), fewest votes first. */
 export const needsVotes = (): NeedsVotesList => ({
   posts: [
-    { post_id: ids.b, author_handle: 'sample_city_news', text: BUSES, trust_index: 51, band: 'uncertain' },
-    { post_id: 'x:1845000000000000004', author_handle: 'sample_weather_desk', text: 'Heavy rain will close the river path for three days from Friday, the city says.', trust_index: 44, band: 'uncertain' },
-    { post_id: 'x:1845000000000000005', author_handle: 'sample_transit_watch', text: 'The new tram line opens to passengers on 1 December, a month early.', trust_index: 62, band: 'uncertain' },
-    { post_id: 'x:1845000000000000006', author_handle: 'sample_campus_news', text: 'The university library will stay open all night during the exam weeks.', trust_index: 38, band: 'uncertain' },
+    { ...listed.b, trust_index: 51, band: 'uncertain' },
+    { ...listed.weather, trust_index: 44, band: 'uncertain' },
+    { ...listed.transit, trust_index: 62, band: 'uncertain' },
+    { ...listed.campus, trust_index: 38, band: 'uncertain' },
   ],
 });

@@ -332,6 +332,7 @@ describe('which requests are sent again', () => {
     ['a post', (api) => api.getPost('x:1')],
     ['Needs votes', (api) => api.listNeedsVotes()],
     ['Your votes', (api) => api.listMyVotes()],
+    ['the account, for its page', (api) => api.getMe({ retry: true })],
   ])('%s: after a busy answer, the platform’s, and none', async (name, call) => {
     const { api, times } = setup([busy(1), platform(), lost(), name === 'a check' ? doneCheck() : answered()]);
     const ended = outcome(call(api));
@@ -353,7 +354,7 @@ describe('which requests are sent again', () => {
   test.each<[string, (api: Api) => Promise<unknown>]>([
     ['Which words mattered', (api) => api.explanation('x:1')],
     ['the history', (api) => api.getHistory('x:1')],
-    ['the account', (api) => api.getMe()],
+    ['the account, for a vote', (api) => api.getMe()],
     ['Delete account', (api) => api.deleteMe()],
     ['Was this explanation helpful?', (api) => api.helpful('x:1', true)],
     ['Report a problem', (api) => api.report('x:1', { option: 'other' })],

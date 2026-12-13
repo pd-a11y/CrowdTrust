@@ -5,7 +5,7 @@ import type { CheckRequest, History, Result, Vote, VoteList } from '../api/types
 import type { Feedback } from '../feedback';
 import { MAX_TEXT, sameSubmission, toRequest } from '../model/input';
 import { drawable } from '../model/known';
-import { draftOf, type Change, type Draft, type Notice } from '../ui/parts';
+import { draftOf, fillWeight, type Change, type Draft, type Notice } from '../ui/parts';
 import { answerWords } from '../ui/words';
 import { readAlert, renderView, type Alert, type Links, type View } from './view';
 
@@ -340,9 +340,28 @@ export class Panel {
     this.root.querySelector<HTMLElement>('.ct-appbar a')?.focus();
   }
 
+  /** Account (19), there at once; its private record is read each time it opens. */
   showAccount(email: string, provider: 'password' | 'google'): void {
     if (this.view.kind === 'account') return;
-    this.push({ kind: 'account', email, provider, cleared: false }, '.ct-post__tools button:last-child');
+    this.push({ kind: 'account', email, provider, cleared: false, record: null }, '.ct-post__tools button:last-child');
+    void this.readRecord(email);
+  }
+
+  /**
+   * The sentence of Your vote weight, when GET /me has answered: for the account page of `email`, drawn or under Your
+   * votes. It goes into the block in place, so the focus and a sheet open over the page stay. Without an answer, or
+   * from a service that doesn't give the record, the block keeps its title and its link.
+   */
+  private async readRecord(email: string): Promise<void> {
+    const me = await this.host.api.getMe({ retry: true }).catch(() => null);
+    if (!me?.record) return;
+    const { record } = me;
+    const filled = (view: View): View => (view.kind === 'account' && view.email === email ? { ...view, record } : view);
+    for (const entry of this.stack) entry.view = filled(entry.view);
+    const view = filled(this.view);
+    if (view === this.view) return;
+    this.view = view;
+    fillWeight(this.root.querySelector('.ct-weight'), record);
   }
 
   /** Your votes, when they have come: only on the account page they were asked from. */

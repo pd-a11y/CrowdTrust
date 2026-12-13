@@ -1,6 +1,8 @@
 import { expect, scenario, tabIdOf, test } from './fixtures';
 
 test('voting signs in first, then sends the vote with the ID token (FR-VT-1, 16)', async ({ worker, xTab, openPanel }) => {
+  // 13 Oct: none of this account's votes has been settled, so its line says that new accounts carry less weight.
+  await scenario('new_account');
   const tabId = await tabIdOf(worker, xTab.url());
   const panel = await openPanel(`?tab=${tabId}`);
   const votes: { auth: string | null; body: unknown }[] = [];

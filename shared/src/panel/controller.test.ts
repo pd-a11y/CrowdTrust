@@ -20,6 +20,7 @@ function setup(check: (req: CheckRequest, signal?: AbortSignal) => Promise<Resul
     },
     getHistory: async () => f.history.b14,
     getPost: getPost ?? (async () => f.b13()),
+    getMe: async () => f.user14(),
   } as unknown as Api;
   const results: (Result | null)[] = [];
   const root = document.createElement('div');
@@ -309,6 +310,18 @@ test('daily rechecks ended: only the status line changes, and voting stays open 
   expect(root.querySelector('.ct-vote')).not.toBeNull();
 });
 
+test('daily rechecks ended without one search that worked: no search is promised any more (12c, not 12b)', async () => {
+  const ended = f.d13Nov();
+  const { panel, root } = setup(async () => ({ ...ended, fact_check: { ...ended.fact_check!, searched: false, last_searched_at: null } }));
+  panel.checkText(f.urls.d);
+  await settle();
+  expect(text(root, '.ct-act .ct-status')).toBe('No fact-check found. Daily rechecks ended on 12 Nov 2026.');
+  root.querySelector<HTMLAnchorElement>('.ct-links a:first-child')!.click();
+  await settle();
+  const row = Array.from(root.querySelectorAll('.ct-ledger__row'), (r) => r.textContent).find((r) => r?.startsWith('Fact-check'));
+  expect(row).toBe('Fact-checknone yetRechecked daily until 12 Nov 2026.');
+});
+
 const statusLines = (root: Element) => Array.from(root.querySelectorAll('.ct-act .ct-status'), (line) => line.textContent);
 
 test('the day of a correction: no vote buttons, and the line says when voting reopens (system design 4.2.5)', async () => {
@@ -436,11 +449,14 @@ test('an answer given before shows as pressed when the result opens again', asyn
   expect(root.querySelector('.ct-helpful [aria-label="Not helpful"]')?.getAttribute('aria-pressed')).toBe('true');
 });
 
-test('the account page opens the privacy policy in a new tab (19)', () => {
+test.each([
+  ['the privacy policy', '.ct-account__links li:last-child a', '/privacy', 'Privacy, opens in a new tab'],
+  ['How your vote is weighted', '.ct-weight a', '/how#evidence', 'How your vote is weighted, opens in a new tab'],
+])('the account page opens %s in a new tab (19)', (_, sel, href, name) => {
   const { panel, root } = setup(async () => f.b13());
   panel.showAccount('sample.reader@example.com', 'password');
-  const privacy = Array.from(root.querySelectorAll<HTMLAnchorElement>('.ct-account__links a')).find((a) => a.textContent?.startsWith('Privacy'))!;
-  expect([privacy.getAttribute('href'), privacy.target, privacy.rel, privacy.textContent]).toEqual(['/privacy', '_blank', 'noopener', 'Privacy, opens in a new tab']);
+  const a = root.querySelector<HTMLAnchorElement>(sel)!;
+  expect([a.getAttribute('href'), a.target, a.rel, a.textContent]).toEqual([href, '_blank', 'noopener', name]);
 });
 
 test('Clear data on this device says it is done where its button was (19d)', async () => {
@@ -1026,6 +1042,7 @@ describe('How this score was built and Score history, when the history comes lat
         new Promise((resolve, reject) =>
           asked.push({ id, answer: () => resolve(id === f.ids.b ? f.history.b14 : f.history.b13), refuse: () => reject(new ApiError(503, 'service_unavailable')) }),
         ),
+      getMe: async () => f.user14(),
     } as unknown as Api;
     const s = setup(async () => f.b14(), { host: { api } });
     s.panel.checkText(f.urls.b);

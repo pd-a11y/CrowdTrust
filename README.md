@@ -13,14 +13,14 @@ The prototype runs at **<https://crowdtrust-1226.web.app>**, on a computer or a 
 1. Paste the text of an English post and press **Check**, or press **Try this example**. The first check after a quiet time takes about 10 seconds, the next ones are faster.
 2. The result shows the Trust Index (0 to 100), its band and the main reasons. **How this score was built** shows how the reasons add up; **Score history** shows every change.
 3. Vote **Real** or **Fake**, one vote a post. Voting needs a sign-in: an email address and a password (open the link in the mail, then come back), or Google for the accounts the team has listed as test users. After your vote you see how the others voted.
-4. **Account**, the icon at the top right, has your votes, **Sign out** and **Delete account**.
+4. **Account**, the icon at the top right, has your votes, **Sign out** and **Delete account**. Only you see there how each vote stands with a published fact-check, and how many of your votes matched one, which is what makes the weight of a vote grow.
 5. **Report a problem** is on the result page, under **Check another post**. The report is kept 30 days for the team, which lists them with `tools/reports.py`; no mail is sent, and nobody answers it.
 
 ### In Chrome, on X
 
 1. Open <https://crowdtrust-1226.web.app/extension.html> (**Get the Chrome extension**, at the foot of every page), download the zip and unzip it into a folder that stays where it is.
 2. Open `chrome://extensions`, turn on **Developer mode**, press **Load unpacked** and choose that folder. Chrome 116 or newer.
-3. Open a post on `x.com` and press the CrowdTrust icon, or right-click the post and choose **Check with CrowdTrust**. The side panel shows the same result as the website; its **Menu** has your account, How it works, Privacy and **Report a problem**.
+3. Open a post on `x.com` and press the CrowdTrust icon, or right-click the post and choose **Check with CrowdTrust**. The side panel shows the same result as the website; its **Menu** has your account with your votes, How it works, Privacy and **Report a problem**.
 
 ### Check the record yourself
 
@@ -44,7 +44,7 @@ It reads the public API and a public Sepolia node, and checks the home page's ex
 | Reading a link to X (`factcheck/`) | not connected: on the website, paste the post's text; the extension sends the text it sees on the page |
 | Votes and the score they move, reputation, accounts, history, the record on Ethereum | work |
 
-So today a post starts at 50 and moves with its votes.
+So today a post starts at 50 and moves with its votes, and no vote can be settled by a fact-check yet.
 
 ### On your computer, without any account
 

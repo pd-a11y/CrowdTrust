@@ -1,6 +1,6 @@
 // Every panel state, rendered from the sample-data fixtures.
 import * as f from '../../mock/fixtures.ts';
-import type { Result } from '../api/types';
+import type { Result, User } from '../api/types';
 import type { Handlers, View } from '../panel/view';
 import type { Sheet, SheetHandlers } from '../ui/sheets';
 import type { WordsState } from '../ui/words';
@@ -16,7 +16,7 @@ const EMAIL = 'sample.reader@example.com';
 const voted = (): Result => ({ ...f.b13(true), ...f.b13Voted(), post: f.b13().post });
 const draftB = { handle: 'sample_city_news', date: '2026-10-12T08:30:00Z', text: f.texts.buses, pasted: false };
 const result = (r: Result, extra: Partial<Extract<View, { kind: 'result' }>> = {}): View => ({ kind: 'result', result: r, change: null, notice: null, isNewAccount: false, helpful: null, ...extra });
-const account = (cleared: boolean): View => ({ kind: 'account', email: EMAIL, provider: 'password', cleared });
+const account = (me: User = f.user14(), cleared = false): View => ({ kind: 'account', email: EMAIL, provider: 'password', cleared, record: me.record });
 /** 16d, with Which words mattered closed, or open in one of its states (16e to 16h). */
 const details16d = (words: WordsState | null = null): View => ({ kind: 'details', result: voted(), history: f.history.b13, words });
 
@@ -60,9 +60,13 @@ export const states: Record<string, View> = {
   '16h-words-service-busy': details16d({ kind: 'busy' }),
   '17-cant-vote': result(f.b13(true), { notice: 'too_many_votes' }),
   '18-score-history': { kind: 'history', result: f.b14(), history: f.history.b14 },
-  '19-account': account(false),
+  '19-account': account(),
   '19c-your-votes': { kind: 'votes', votes: f.myVotes() },
-  '19d-data-cleared': account(true),
+  '19c2-your-votes-settled': { kind: 'votes', votes: f.myVotes20Nov() },
+  '19c3-no-votes-yet': { kind: 'votes', votes: { votes: [] } },
+  '19d-data-cleared': account(f.user14(), true),
+  '19e-new-account': account(f.user()),
+  '19f-votes-settled': account(f.user20Nov()),
   '20-service-busy': { kind: 'start', text: f.texts.buses, alert: 'busy' },
   '20b-rate-limited': { kind: 'start', text: f.texts.buses, alert: 'rate_limited' },
   '20c-check-failed': { kind: 'start', text: f.texts.buses, alert: 'check_failed' },
@@ -86,7 +90,7 @@ export const sheets: Record<string, { view: View; sheet: Sheet; menu?: boolean }
   '14f-sign-in-email': { view: result(f.b13()), sheet: { kind: 'sign_in', email: EMAIL, error: null } },
   '14g-reset-password': { view: result(f.b13()), sheet: { kind: 'reset', email: EMAIL, error: null } },
   '14h-check-email': { view: result(f.b13()), sheet: { kind: 'reset_sent', email: EMAIL } },
-  '19b-delete-account': { view: account(false), sheet: { kind: 'delete' } },
+  '19b-delete-account': { view: account(), sheet: { kind: 'delete' } },
   '25-menu-signed-out': { view: result(f.b13()), sheet: { kind: 'menu', email: null, overResult: true }, menu: true },
   '25b-menu-signed-in': { view: result(f.b13(true)), sheet: { kind: 'menu', email: EMAIL, overResult: true }, menu: true },
   '25c-sign-in-from-menu': { view: result(f.b13()), sheet: { kind: 'choose', from: 'menu' } },

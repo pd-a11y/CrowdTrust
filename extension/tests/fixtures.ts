@@ -46,7 +46,9 @@ export const test = base.extend<Fixtures>({
       headless: !process.env.CT_HEADED,
       reducedMotion: 'reduce',
       timezoneId: 'Asia/Kuala_Lumpur',
-      args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`],
+      // No scrollbars, as in a headless browser: in a window, a page taller than the panel is drawn 15 px narrower until a
+      // screenshot of all of it is taken, so the screen and the panel would not be the same width.
+      args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`, '--hide-scrollbars'],
     });
     await context.route('https://x.com/**', (route) => route.fulfill({ contentType: 'text/html', body: xPage }));
     // The website, which the panel's links open in a new tab: a stand-in page, since these tests run without web/'s server.

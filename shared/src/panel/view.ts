@@ -1,10 +1,10 @@
 // Panel states (screens 01–25e) as one view model and one render function.
 import { ApiError } from '../api/errors';
-import type { History, Result, UnreadableReason, VoteList } from '../api/types';
+import type { History, PrivateRecord, Result, UnreadableReason, VoteList } from '../api/types';
 import { toRequest } from '../model/input';
 import { h } from '../ui/h';
 import { icon } from '../ui/icons';
-import { act, appbar, draftOf, gateMessage, historyList, ledger, newCheckHeader, pasteForm, postHeader, progressBlock, reasons, verdict, voteRows, why, type Change, type Draft, type Notice } from '../ui/parts';
+import { act, appbar, draftOf, gateMessage, historyList, ledger, newCheckHeader, pasteForm, postHeader, progressBlock, reasons, verdict, weightBlock, why, yourVotes, type Change, type Draft, type Notice } from '../ui/parts';
 import type { WordsState } from '../ui/words';
 
 /**
@@ -25,7 +25,8 @@ export type View =
    */
   | { kind: 'details'; result: Result; history: History | null; words?: WordsState | null }
   | { kind: 'history'; result: Result; history: History }
-  | { kind: 'account'; email: string; provider: 'password' | 'google'; cleared: boolean }
+  /** `record` is null until GET /me has answered, and stays null when it doesn't. */
+  | { kind: 'account'; email: string; provider: 'password' | 'google'; cleared: boolean; record: PrivateRecord | null }
   | { kind: 'votes'; votes: VoteList };
 
 export interface Handlers {
@@ -204,16 +205,11 @@ export function renderView(view: View, on: Handlers, links: Links): HTMLElement 
           { class: 'ct-result ct-account' },
           h('p', { class: 'ct-account__email' }, view.email),
           h('p', { class: 'ct-account__via' }, view.provider === 'google' ? 'Signed in with Google' : 'Signed in with email'),
+          weightBlock(view.record, links.weighting, true),
           h(
             'ul',
             { class: 'ct-account__links' },
             h('li', null, h('a', { class: 'ct-link', href: '#', onclick: prevent(on.myVotes) }, 'Your votes')),
-            h(
-              'li',
-              null,
-              h('a', { class: 'ct-link', href: links.weighting, target: '_blank', rel: 'noopener' }, 'How your vote is weighted', h('span', { class: 'ct-sr' }, ', opens in a new tab')),
-              h('p', { class: 'ct-account__hint' }, 'New accounts start with a small weight.'),
-            ),
             h('li', null, h('a', { class: 'ct-link', href: links.privacy, target: '_blank', rel: 'noopener' }, 'Privacy', h('span', { class: 'ct-sr' }, ', opens in a new tab'))),
           ),
           h('button', { class: 'ct-button ct-button--block', type: 'button', onclick: prevent(on.signOut) }, 'Sign out'),
@@ -225,15 +221,6 @@ export function renderView(view: View, on: Handlers, links: Links): HTMLElement 
         ),
       );
     case 'votes':
-      return panel(
-        appbar('Your votes', prevent(on.back)),
-        h(
-          'main',
-          { class: 'ct-result' },
-          h('p', { class: 'ct-intro' }, view.votes.votes.length ? 'Posts you voted on, newest first.' : 'You haven’t voted yet.'),
-          view.votes.votes.length > 0 && voteRows(view.votes.votes, on.openPost),
-          view.votes.votes.length > 0 && h('p', { class: 'ct-quiet-line' }, 'Only you see this list.'),
-        ),
-      );
+      return panel(appbar('Your votes', prevent(on.back)), h('main', { class: 'ct-result' }, ...yourVotes(view.votes.votes, 'ct-intro', on.openPost)));
   }
 }

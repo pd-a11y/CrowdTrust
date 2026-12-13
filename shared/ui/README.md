@@ -1,4 +1,38 @@
-# CrowdTrust UI, Pass 7.9.1
+# CrowdTrust UI, Pass 7.10
+
+Pass 7.10 adds two things to Account and Your votes, so that a voter sees, privately and plainly, where they stand and
+how the weight of their vote grows. A new account’s vote counts for little at first. Its weight grows only when one of
+its votes matches a fact-check that is published later (FR-CR-4 to FR-CR-6; an account is new until one of its votes
+has been settled, FR-VT-3), and that can take days or weeks. Everything else is as in Pass 7.9.1. This is a candidate:
+the SVG package and the design system follow once it is confirmed.
+
+1. **Your vote weight, on Account** (19, and 26 on the website). A short block under the email address, above the
+   links and buttons. How your vote is weighted moves into it; the hint that stood under that link was the block’s
+   first sentence.
+   - Nothing settled yet (19e, 26c): “New accounts start with a small weight. It grows when a vote of yours matches a
+     published fact-check.”
+   - After settlement (19f, 26d): “2 of your votes matched published fact-checks; 1 didn’t.” The sentence always says
+     how many matched, and None when none did: “None of your votes matched a published fact-check; 1 didn’t.” (19 and
+     26). It says how many didn’t only when any did: “3 of your votes matched published fact-checks.” With one match it
+     reads “1 of your votes matched a published fact-check.” `components.html` shows each.
+   - No number for the reader’s own weight, and no points, badges, streaks, ranks or comparison with anyone else.
+2. **How each vote settled, in Your votes** (19c, and the same list on the website’s 26). Each row keeps what it had and
+   ends with one line more: Waiting for a fact-check, Matched the fact-check, Didn’t match the fact-check, Not counted
+   for your weight, or No fact-check found. Each has an icon and words of its own. The two that change the weight are
+   in ink, the other three in grey; no band colour is used, so red, grey and green still mean the bands alone. 19c2 and
+   26d list six votes that show all five lines; 19c3 is the list before the first vote, as 26c is on the website.
+3. **Three icons**, drawn as the others were: `check` (Matched), `block` (Not counted) and `search_off` (No fact-check
+   found). Waiting takes the clock that already means no fact-check yet, and Didn’t match takes the cross of Close.
+
+Frames: 19, 19b, 19d, 19c, 26 and 26b are redrawn with the block, the lines or both; 19e, 19f, 19c2, 19c3, 26c and 26d
+are new. 19c already ends in a letter, so its two new states are 19c2 and 19c3, as 14e2 follows 14e. The existing
+frames are the reader on 14 Oct: Sample B’s vote didn’t match its fact-check and the other two are waiting, so 19 and 26
+read “None of your votes matched a published fact-check; 1 didn’t.” 19e, 19c3 and 26c are a new account before its
+first vote; 19f, 19c2 and 26d are the reader on 20 Nov. The side panel now has 64 states, the website 34 pages.
+
+Still open, and drawn with placeholders: every string above, and the service’s names for the five kinds and the two
+counts (see Notes on particular files). `tokens.css`, `tokens.json` and `js/ct.js` are as they were; `components.css`
+has new rules at the end and has lost the hint’s rule.
 
 Pass 7.9.1 changes one thing in the word details that Pass 7.9 added (FR-OP-3): the button’s label follows the section,
 not what the section holds. Whenever the section is open (16e to 16h, 22i to 22l) the button reads Hide words; closed, it
@@ -221,6 +255,11 @@ Everything opens straight from disk in Chrome; no server is needed.
   in the section, announces the line, runs the bar and sends the event `ct-words-ask` from the section. On that event ask
   `GET /posts/{post_id}/explanation`, then put the answer in the section, as 16f, 16g or 16h show it. Keep nothing: the
   next opening asks again. The bar stops by itself when the answer takes its place.
+- Your vote weight and how each vote settled (Pass 7.10) need no script. Account’s block, `ct-weight`, takes the new
+  account’s sentence while `GET /me` says `is_new_account`, and otherwise the counts of the account’s settled votes, as
+  the rule under Notes on particular files gives them. Each row of Your votes ends with `ct-needs__settle` and the
+  modifier of its kind, from `GET /me/votes`: `--waiting`, `--matched`, `--not-matched`, `--not-counted` or
+  `--no-fact-check`, with the icon and the words that `components.html` shows. The field names are placeholders.
 - Every class starts with `ct-`. The markup in a screen file is what the side panel renders for that state.
 - The panel is fluid from 320 px. The designs are drawn at 360 px.
 - After rendering a new result, call `CT.glide(stripElement)`. When a check starts, call `CT.progress(progressElement)`,
@@ -310,10 +349,14 @@ where the sheet sits at the bottom of the panel, as it will in the extension.
 | `screens/panel/16h-words-service-busy.html` | 16h Words, service busy | The service is busy (service_unavailable; rate_limited has its own line): the line and Try again stay inside the section on 16d. | 713 + 40 = 753 |
 | `screens/panel/17-cant-vote.html` | 17 Can’t vote | Sample B on 13 Oct, too many votes. | 583 + 40 = 623 |
 | `screens/panel/18-score-history.html` | 18 Score history | Sample B, opened from 13 a few minutes after the 14 Oct fact-check. | 490 + 40 = 530 |
-| `screens/panel/19-account.html` | 19 Account | Signed in, opened from the menu. | 464 + 40 = 504 |
+| `screens/panel/19-account.html` | 19 Account | Signed in, opened from the menu. | 554 + 40 = 594 |
 | `screens/panel/19b-delete-account.html` | 19b Delete account | Delete account tapped on the account page. | Sheet 260 px, shown in a 700 px window |
-| `screens/panel/19c-your-votes.html` | 19c Your votes | Opened from Your votes on 19, on 14 Oct: two posts from Needs votes, then Sample B, now 10 after its fact-check. | 516 + 40 = 556 |
-| `screens/panel/19d-data-cleared.html` | 19d Data on this device cleared | Clear data on this device chosen on 19: the scores the panel kept on this computer are gone; still signed in. | 464 + 40 = 504 |
+| `screens/panel/19c-your-votes.html` | 19c Your votes | Opened from Your votes on 19, on 14 Oct: two posts from Needs votes, then Sample B, now 10 after its fact-check. | 600 + 40 = 640 |
+| `screens/panel/19c2-your-votes-settled.html` | 19c2 Your votes, settled | Your votes on 20 Nov: six votes, newest first, with each of the five lines on how a vote settled. | 1027 + 40 = 1067 |
+| `screens/panel/19c3-no-votes-yet.html` | 19c3 No votes yet | Your votes of the account in 19e, before its first vote: one sentence in place of the list. | 166 + 40 = 206 |
+| `screens/panel/19d-data-cleared.html` | 19d Data on this device cleared | Clear data on this device chosen on 19: the scores the panel kept on this computer are gone; still signed in. | 554 + 40 = 594 |
+| `screens/panel/19e-new-account.html` | 19e New account | Account just after signing up, on 13 Oct, before the first vote: nothing settled, so Your vote weight says how weight starts and grows. | 576 + 40 = 616 |
+| `screens/panel/19f-votes-settled.html` | 19f Votes settled | Account on 20 Nov: 2 of the reader’s votes matched published fact-checks and 1 didn’t, as 19c2 lists them. | 554 + 40 = 594 |
 | `screens/panel/20-service-busy.html` | 20 Service busy | Pasted text kept after Check; the service is busy. | 382 + 40 = 422 |
 | `screens/panel/20b-rate-limited.html` | 20b Rate-limited | Variant of 20: too many checks in a minute. | 382 + 40 = 422 |
 | `screens/panel/20c-check-failed.html` | 20c Check failed | A post that can’t be checked (check_failed): no Try again, and the text stays in the box. | 426 + 40 = 466 |
@@ -348,8 +391,10 @@ content’s; the gallery and the SVG frames draw a page that is shorter than a w
 | `screens/web/22l-words-service-busy.html` | 22l Words, service busy | The service is busy (service_unavailable; rate_limited has its own line): the line and Try again stay inside the section on 22e. | 800 / 844 |
 | `screens/web/23-how-it-works.html` | 23 How it works | How the score works, its limits, the record on Ethereum and your data. | 2727 / 3416 |
 | `screens/web/24-needs-votes.html` | 24 Needs votes | Posts with few votes so far; signed in. | 643 / 897 |
-| `screens/web/26-account.html` | 26 Account | Signed in, opened from the Account button in the header: your votes, sign out and delete account. | 900 / 1074 |
+| `screens/web/26-account.html` | 26 Account | Signed in, opened from the Account button in the header: your votes, sign out and delete account. | 968 / 1248 |
 | `screens/web/26b-delete-account.html` | 26b Delete account | Delete account clicked on 26: the same question as 19b. | Dialog, shown in a 1280 × 800 and a 390 × 844 window |
+| `screens/web/26c-new-account.html` | 26c New account | 19e and 19c3 on the website: the account before its first vote, with Your votes empty. | 732 / 864 |
+| `screens/web/26d-votes-settled.html` | 26d Votes settled | 19f and 19c2 on the website: the reader on 20 Nov, with the block and the six votes. | 1187 / 1659 |
 | `screens/web/27-sign-in.html` | 27 Sign in | Sign in clicked in the header, signed out: 25c’s choice, as a dialog over the page. | Dialog, shown in a 1280 × 800 and a 390 × 844 window |
 | `screens/web/27b-sign-in-email.html` | 27b Sign in with email | Use email chosen on 27: 14f’s sheet, as a dialog. | Dialog, shown in a 1280 × 800 and a 390 × 844 window |
 | `screens/web/27c-privacy-notice.html` | 27c Privacy notice | First sign-up on the website, after choosing Google or email on 27: 14b as a dialog. | 800 / 844 |
@@ -364,15 +409,17 @@ content’s; the gallery and the SVG frames draw a page that is shorter than a w
 | `screens/web/29b-verification-link-expired.html` | 29b Verification link no longer works | The link from 14d opened after it expired or was used. | 436 / 390 |
 | `screens/web/30-privacy.html` | 30 Privacy | The privacy policy: what is kept, for how long, how to delete it, authors, the record on Ethereum. | 1952 / 2692 |
 
-At 360 px every default panel state fits 700 px, apart from the bottom padding of two: 05b (711 px), which
-also carries the Checked anyway line, and 08 (720 px), which also carries a related fact-check. In both
-the last line, the vote, ends inside the window, at 691 and 700 px; only the 20 px of padding under it is
-below the fold. At 320 px, the narrowest side panel, these default states go over: 05b (729 px), 08 (778 px), 13 (705 px).
-08 was accepted over 700 at 320 px in Pass 6; in 13 the last line ends inside the window. The details pages (07d, 09f, 11d,
-16d) are opened on demand, are not default states, and scroll. Since Pass 7.9, with the line for Which words mattered,
-they are 716, 695, 713 and 695 px at 360 px, where the last line of each still ends inside the window, and 770, 713, 713
-and 713 px at 320 px; with the section open they are longer (16e to 16h). In 14b at 320 px
-the sheet covers the number but leaves the post visible.
+At 360 px every default panel state fits 700 px, apart from the bottom padding of two: 05b (711 px), which also carries
+the Checked anyway line, and 08 (720 px), which also carries a related fact-check. In both the last line, the vote, ends
+inside the window, at 691 and 700 px; only the 20 px of padding under it is below the fold. At 320 px, the narrowest
+side panel, these default states go over: 05b (729 px), 08 (778 px), 13 (705 px). 08 was accepted over 700 at 320 px in
+Pass 6; in 13 the last line ends inside the window. The details pages (07d, 09f, 11d, 16d) are opened on demand, are not
+default states, and scroll. Since Pass 7.9, with the line for Which words mattered, they are 716, 695, 713 and 695 px at
+360 px, where the last line of each still ends inside the window, and 770, 713, 713 and 713 px at 320 px; with the
+section open they are longer (16e to 16h). Your votes grows with the reader’s votes (Pass 7.10): with three (19c) it is
+640 px at both widths; with six (19c2), 1,067 px at 360 px, so it scrolls, as any long list does. Account is 594 px with
+its block (19, 19f) and 616 px with the new account’s longer sentence (19e). In 14b at 320 px the sheet covers the
+number but leaves the post visible.
 
 Notes on particular files:
 
@@ -495,6 +542,34 @@ Notes on particular files:
     page (see above); 16e to 16h are 735, 931, 721 and 753 px at 360 px with Chrome’s header, and 753, 949, 739 and
     789 px at 320 px. On the website the dialog grows with the section; in 22j at 1280 × 800 it reaches the window’s
     limit and scrolls 43 px inside itself, as any sheet taller than its window does.
+- Your vote weight and how each vote settled (Pass 7.10): the block on 19, 19b, 19d, 19e and 19f, and on the website’s
+  26, 26b, 26c and 26d; the line under each vote in 19c, 19c2, 26, 26b and 26d; the list before the first vote in 19c3
+  and 26c.
+  - The block, `ct-weight`, is a `section` named by its title, Your vote weight (an `h2` in the label style), on the
+    canvas grey with the usual radius, between Signed in with email and the links. Its sentence is body text in tabular
+    figures. How your vote is weighted is its link, on a line of its own and 24 px high, and still opens How it works
+    at Three kinds of evidence (from the panel in a new tab).
+  - Which sentence. While none of the account’s votes has been settled (FR-VT-3: r = s = 0, however old the account),
+    the new account’s. After that, the counts of its settled votes: how many matched, None when none did, then how many
+    didn’t when any did, singular for one. Votes that are waiting, not counted or without a fact-check are in neither
+    count. The counts are never the weight itself, which has no number anywhere.
+  - The line, `ct-needs__settle`, is the row’s last, with the modifier of its kind: `--waiting`, `--matched`,
+    `--not-matched`, `--not-counted` or `--no-fact-check`. Icon and words, 13 px, with a full stop like You voted above
+    it. Matched and Didn’t match are in ink, the other three in grey (6.3:1 on paper). In the panel, and on the website
+    below 720 px, it is a line of its own across the row; on the website from 720 px it stands under You voted, in a
+    middle column of 216 px, so that the lines start in one place down the list.
+  - What the kinds mean, as the system design has it (`votes.settled` and `before_verdict`, section 4.2.2, and the
+    post’s daily rechecks). Waiting: no fact-check yet, and the rechecks still run. Matched, Didn’t match: the vote was
+    cast before the fact-check was published (`published_at`, the ClaimReview’s reviewDate) and has been settled by it.
+    Not counted: a fact-check applies, but the vote wasn’t cast before it was published, so it doesn’t settle (FR-CR-5;
+    with a reviewDate that has a date only, no vote of that day counts, and without a date no voter is settled). No
+    fact-check found: thirty days of rechecks ended without one. A corrected fact-check takes its settlement back
+    (4.2.5), and the line becomes what the vote then is.
+  - The service’s names are placeholders: `GET /me/votes` gives each vote its kind, and `GET /me` the two counts beside
+    `is_new_account`. Still to settle with the Crowd and Reputation Lead: whether a rating in the middle of the table
+    (50, Mixture) settles votes at all; until then such a vote would show Not counted.
+  - 19c3 and 26c: before the first vote the list gives way to one sentence, “You haven’t voted on a post yet. Posts you
+    vote on appear here, newest first.”, and Only you see this list. stays under it.
 - 27c to 27g: the panel’s sheets 14b, 14c, 14d, 14g and 14h as dialogs over the home, reached from 27b (Create an account,
   Forgot password). 27e’s meta line differs from 14d’s: no vote is waiting on the website’s Sign in.
 - 29 and 29b: the page the verification link opens, if Firebase’s action link is pointed at the website; otherwise
@@ -555,10 +630,13 @@ an account gives 27c (the privacy notice), 27d and 27e; Forgot password gives 27
 (keyboard focus on Real); 16, voted, with the vote's weight; 16d, the details. 17: too many votes, try again later. On the
 website, Needs votes (24) lists posts with few votes, fewest first; Vote opens that post's result page, laid out as 22.
 
-**UC-08 Manage the account.** The Menu, signed in (25b), opens Account (19): Your votes (19c), where a row opens that
-post's result (Sample B's opens 13); How your vote is weighted, which opens How it works at Three kinds of evidence, in a
-new tab; Sign out, with a note for shared computers; Clear data on this device (19d when done); Delete account (19b). On
-the website, signed in, the Account button opens 26, where Delete account opens 26b.
+**UC-08 Manage the account.** The Menu, signed in (25b), opens Account (19). Its first block, Your vote weight, says how
+many of the reader’s votes matched published fact-checks (19, 19f), or, for a new account, how weight starts and grows
+(19e); its link, How your vote is weighted, opens How it works at Three kinds of evidence, in a new tab. Then Your votes
+(19c, 19c2), where each vote says how it settled and a row opens that post's result (Sample B's opens 13); before the
+first vote, one sentence (19c3); Sign out, with a note for shared computers; Clear data on this device (19d when done);
+Delete account (19b). On the website, signed in, the Account button opens 26 (26c for a new account, 26d later), where
+Delete account opens 26b.
 
 **UC-09 Recheck fact-checks daily.** No screen of its own: its results show as Rechecked daily (12), Trying again tomorrow
 (12b) and the change in 13.
@@ -598,11 +676,11 @@ by `@sample_city_news`, posted on 12 Oct 2026.
 |---|---|---|---|
 | 12 Oct 2026 | First checked, no votes yet | 48 | 02, 03, 06 (and 06b), 09 (and 09e with its details 09f, the same check had the author’s record been removed); history entry “First checked”, on chain |
 | 13 Oct 2026 | Votes arrive: Voters +3 at 7% weight. The reader signs up and votes Real. | 51 | 08, 12 (and 12b, when the search for fact-checks timed out), 14 to 17 with 14b to 14h, 16d (recorded on Ethereum on 13 Oct 2026) with its word details 16e to 16h, the menu (25 to 25c), the home’s example (21 to 21c, 27 to 27g), Needs votes (24); history entry “Voters”, on chain |
-| 14 Oct 2026 | Sample Fact Desk rates it “False” | 10 | 13, 18 (the history entry is Pending, because fact-check changes are recorded within about 15 minutes); Your votes (19c, 26, 26b) |
+| 14 Oct 2026 | Sample Fact Desk rates it “False” | 10 | 13, 18 (the history entry is Pending, because fact-check changes are recorded within about 15 minutes); Account and Your votes (19 to 19d, 26, 26b) |
 
 Fact-checks are looked up daily for 30 days after the first check, so 16d reads “Rechecked daily until 11 Nov 2026.”
-Only 13, 18 and Your votes come after the fact-check on 14 Oct. Sample D's 10c is also dated 14 Oct; every other state is
-dated 12 or 13 Oct.
+Only 13, 18, Account and Your votes (19 to 19d, 26, 26b) come after the fact-check on 14 Oct. Sample D's 10c is also
+dated 14 Oct and its 12c 13 Nov; 19f, 19c2 and 26d are dated 20 Nov (Pass 7.10). Every other state is dated 12 or 13 Oct.
 
 ### The other samples
 
@@ -622,6 +700,17 @@ Your votes (19c, 26, 26b) is seen after the fact-check. The reader signed up on 
 14 Oct voted on two posts that Needs votes listed on 13 Oct: Real on `@sample_weather_desk` (44) and Fake on
 `@sample_transit_watch` (62). Newest first, so Sample B, now 10 and Fake, comes last.
 
+How each vote settled (Pass 7.10). On 14 Oct Sample B’s vote, cast the day before its fact-check, didn’t match it, and
+the two votes of 14 Oct are waiting: so Account reads “None of your votes matched a published fact-check; 1 didn’t.”
+(19, 19b, 19d, 26, 26b). 19e, 19c3 and 26c are the account on 13 Oct, just after signing up and before the vote on
+Sample B. By 20 Nov (19f, 19c2, 26d) Sample Fact Desk has rated the weather post “True” (90) and the tram post “False”
+(10), both after the reader’s votes, so both matched. The reader voted Real on Sample D on 15 Oct, and its rechecks ended
+on 12 Nov without a fact-check (12c): No fact-check found. On 5 Nov the reader voted Fake on `@sample_campus_news` (38
+in Needs votes) on the day a “False” rating of it was published; that rating has a date only, so no vote of its day
+counts: Not counted, though the vote agreed with it. On 18 Nov the reader voted Real on a new post,
+`@sample_parks_news`, “The botanic garden will charge an entry fee from January, the city council says.”, first checked
+on 17 Nov at 58: Waiting. So 2 matched and 1 didn’t.
+
 ### Rules the samples follow
 
 - Bands: Fake 0 to 29, Uncertain 30 to 69, Real 70 to 100.
@@ -633,8 +722,8 @@ Your votes (19c, 26, 26b) is seen after the fact-check. The reader signed up on 
   longest bar is 40 px. Before you vote, Voters shows only its weight level, by the share of the score that comes from
   votes: low weight under 20%, medium weight from 20 to 49%, high weight from 50% (the initial thresholds in 3.6); or
   divided when its votes disagree.
-- A fact-check sets the score, and a “False” rating gives 10 (decision D4); the score without it stays in the details.
-  Once a fact-check applies, voting is closed.
+- A fact-check sets the score, and a “False” rating gives 10 (decision D4), a “True” one 90 (the rating table, FR-FC-3);
+  the score without it stays in the details. Once a fact-check applies, voting is closed.
 - The rows are the factors’ exact contributions (Shapley values over the factors), computed with the score, so a result
   never arrives without them (Pass 7.8). A factor that is absent takes its reference value: no author’s record, as for
   pasted text and for a removed record; a neutral text. If those reference values don’t give exactly 50, the difference
@@ -797,13 +886,17 @@ would be the one addition to the rule; the home itself needs nothing.
   over the section. Nothing in the section depends on colour. Both text buttons are 40 px high, and their focus
   outline is drawn inside those 40 px (`outline-offset: -4px`), round the label, so it crosses neither the sentence
   above nor the rule below.
+- Your vote weight (Pass 7.10) is a `section` named by its heading, a region a screen reader can go to; its link is 24 px
+  high and takes the usual outline. The line under a vote is text after the score, so a row reads: the post, You voted
+  Real on 13 Oct 2026., the score, then how the vote settled. Its icon is `aria-hidden`: the words carry the meaning,
+  and nothing depends on colour, because the five kinds differ in words and in icons as well as in ink.
 - Each page has one `main` element. The website’s footer links are 44 px targets (Pass 7.8).
 - The home example’s replay is hidden from assistive technology: the checking block is `aria-hidden`, and the result is
   in the page all along (see Motion).
 - Website: the chart is an image with a text alternative and a visually hidden data table. Each Vote button on Needs votes
   says which post it is for.
 
-## Decisions, Passes 5 to 7.9
+## Decisions, Passes 5 to 7.10
 
 **Pass 5: one focal point**
 
@@ -957,6 +1050,20 @@ would be the one addition to the rule; the home itself needs nothing.
 - Ordered lists (Pass 7.9.1). The order is the content: a screen reader gives each word its place in the list, and
   that is the rank the hidden bars show.
 
+**Pass 7.10: your vote weight, privately and plainly**
+
+- Where it stands. The block comes under the email address, above the links and buttons: where the account stands,
+  then what can be done with it. How your vote is weighted moves into it; its hint was the block’s first sentence.
+- Counts of settled votes, and no figure for the weight. The weight is a quantity of the model, capped while an account
+  is new; a figure would read as a grade of the reader. The counts are facts that Your votes lets the reader check.
+- Matches first. The sentence always says how many matched, None included, because a match is what makes the weight
+  grow; it says how many didn’t only when any did, so a zero that says nothing is left out.
+- Five kinds, five icons, two inks, no colour. The check and the cross are bare and in ink; the band glyphs beside them
+  are discs in a band’s colour. Ink marks the two kinds that change the weight, grey the three that don’t.
+- The website’s Account page lists the same votes, so its rows take the same line; from 720 px it stands under You
+  voted.
+- A long list scrolls. Six votes (19c2) are taller than the panel; three (19c) fit.
+
 ## Differences from the Pass 7 renders
 
 Up to Pass 7.5 the panel screens matched the approved Pass 7 renders pixel for pixel at 360 px, apart from the fixes. Pass
@@ -1041,3 +1148,15 @@ Up to Pass 7.5 the panel screens matched the approved Pass 7 renders pixel for p
   pixel, at 360 and 320 px and at 1280 and 390 px: of its 56 panel states only 07d, 09f, 11d and 16d differ, and of its
   28 pages only 22e; in each the one difference is the new line and what it pushes down. Compared with the preview of
   Pass 7.9 the same way: only 16e, 16g and 16h, and 22i, 22k and 22l differ, in the button’s label alone.
+- Pass 7.10: 317 tests, 155 of them new, all on Your vote weight and the lines in Your votes: the block on
+  the nine Account frames at 360 and 320 px and at 1280 and 390 px (a section named by its heading, under the email
+  address and above the links; its sentence word for word, in tabular figures, with no word alone on its last line;
+  its link once on the page, 24 px high; canvas grey, at least 4.5:1, no band colour, no yellow, nothing that moves;
+  the panel’s pages inside 700 px with Chrome’s header); the lines in 19c, 19c2, 26, 26b and 26d at the same widths
+  (one a row, the row’s last; the words of each kind and an icon of its own, hidden from screen readers and no band
+  glyph; ink or grey as the kind has it, never a band colour; under You voted from 720 px, in one column down the
+  list, and across the row below it); that the counts on Account are the lines in Your votes at the same moment; the
+  list before the first vote; and the order of Tab on 19e. Every other check above was run again on all 98
+  screens: 471 strings against the copy rules, the 34 website pages at eight widths (272 layouts),
+  ids, names and landmarks. Nothing found. Compared with Pass 7.9.1 pixel by pixel, at 360 and 320 px and at 1280 and
+  390 px: of its 60 panel states only 19, 19b, 19c and 19d differ, and of its 32 pages only 26 and 26b.

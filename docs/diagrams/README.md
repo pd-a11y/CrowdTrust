@@ -1,16 +1,18 @@
-# CrowdTrust — common diagrams, version 2.3 (27 Nov 2026)
+# CrowdTrust — common diagrams, version 2.4 (14 Dec 2026)
 
 The system-level diagrams every member's report can cite. Each report adds its own figure numbers and captions,
 and its own role-specific diagrams (module internals, model structure, crowd algorithm, test strategy, UI).
 Version 2 brought every file in line with the analysis and design chapters as of 20 November 2026. Version 2.1
 added the optional word-level explanation to 10 and 13. Version 2.2 changed 13 (one label) and 14 (rebuilt from
-the final interface design). Version 2.3 changes two files, 10 and 11, which add the collections for explanation
-feedback and problem reports; the other twelve are unchanged. The change log at the end lists what changed since
-v1.1.
+the final interface design). Version 2.3 added the collections for explanation feedback
+and problem reports to 10 and 11. Version 2.4 changes nine files for the simpler on-chain record (a random post_key,
+three keys, one Merkle tree per day) and the review of the analysis and design chapters (the recheck every 2 h
+throughout, and a vote's refusals before its transaction); 03, 04, 07, 13 and 14 are unchanged. The change log at
+the end lists what changed since v1.1.
 
 Rules for the set:
 
-- One version for all five reports. Cite as "common diagram v2.3, <file name>". Do not edit a private copy:
+- One version for all five reports. Cite as "common diagram v2.4, <file name>". Do not edit a private copy:
   propose a change by pull request to `docs/diagrams/` in the repository, then everyone picks up the new version.
 - Labels are English, draw.io default style (Helvetica 12, white boxes, black lines). `.drawio` files open in
   app.diagrams.net (File → Open) and export to PNG, SVG or PDF; the `.png` files here are 2x renders.
@@ -95,4 +97,24 @@ Change log
     no IP. Both link to posts by post_id. rate_limits keys also read reports__<ip> or feedback__<uid>, counted apart
     from the per-IP check limit.
   - 11: the Firestore store lists feedback and reports.
+  - No other file changed.
+- v2.4 (14 Dec 2026): the simpler on-chain record, and the review of the analysis and design chapters.
+  - 01 and 02: Cloud Scheduler starts the recheck, and the clean-up with it, every 2 h, as 07 and 12 have said
+    since v2. Each post is still rechecked once a day.
+  - 05: 7b: a post whose search failed is tried again by the next day's recheck.
+  - 06: an invalid ID token, an unverified email and too many votes (3a–3b) are refused in a break of their own
+    before the transaction, so such a request reads no post. A repeated vote and closed voting (3c–3d) are still
+    decided inside it, from the post and the existing vote.
+  - 08: each entry carries the post's pseudonym, not HMAC-SHA256(key, post ID). The daily batch reads that day's
+    vote changes and history entries, and its Merkle root covers that day's entries only.
+  - 09: an entry is covered by the root of its own day, so the DayAnchor end of "covered by" reads 0..1 (was 0..*).
+  - 10: posts: k_post becomes post_key, 32 random bytes that are the post's pseudonym on chain; no key derives it.
+    day_anchors loses subtree_hashes (added in v1.1), and entry_count counts that day's entries. Secret Manager
+    loses the HMAC key.
+  - 11: the chain recorder reads "batches, daily Merkle root, web3"; Secret Manager loses the HMAC key.
+  - 12: crowdtrust-api reads only the fact-check key; Secret Manager holds three keys, all of them read by
+    crowdtrust-jobs.
+  - The API contract and the chain code still describe the keyed hash and the cumulative Merkle log. They change to
+    match in a separate pull request; until it is merged, these diagrams describe the agreed design and the
+    contract the running code.
   - No other file changed.

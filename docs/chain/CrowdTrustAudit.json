@@ -1,7 +1,7 @@
 {
   "contract": "CrowdTrustAudit",
   "source": "chain/CrowdTrustAudit.sol",
-  "source_sha256": "6353b925bd824ba5ff5938aa36e88d2f4f39cadb80b899c160e7a81ddf6db11a",
+  "source_sha256": "cffa0ea167bb4ade6e5fd389a8dc199e5bff45a591954fbd35b23ecb2f3f322f",
   "compiler": "solc 0.8.26",
   "settings": {
     "optimizer": {

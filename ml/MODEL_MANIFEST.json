@@ -1,19 +1,51 @@
 {
-    "version":  "qtrust-2026.12.1",
-    "bucket":  "gs://crowdtrust-1226-models",
-    "reference_content_score":  52.36907129057461,
-    "files":  [
-                  {
-                      "path":  "qtrust-2026.12.1/config.json",
-                      "sha256":  "7bdc5bff241a4cc2cf134f9b9dc78c18e7ad2557563eee203a7196e3772782e2"
-                  },
-                  {
-                      "path":  "qtrust-2026.12.1/quantum_4i4o.weights.h5",
-                      "sha256":  "79550aea69a89a2488cfcd14bc8ffc59fc6b021b1136492b6dcc5c4981211481"
-                  },
-                  {
-                      "path":  "qtrust-2026.12.1/tokenizer.json",
-                      "sha256":  "9c1e8089703cdca331fae423eb2d6847ddefba1714419c4942c1ac1d38ecb84e"
-                  }
-              ]
+  "version": "qtrust-2026.12.1",
+  "bucket": "gs://crowdtrust-1226-models",
+  "reference_content_score": 52.36907129057461,
+  "files": [
+    {
+      "path": "qtrust-2026.12.1/config.json",
+      "sha256": "7bdc5bff241a4cc2cf134f9b9dc78c18e7ad2557563eee203a7196e3772782e2"
+    },
+    {
+      "path": "qtrust-2026.12.1/quantum_4i4o.weights.h5",
+      "sha256": "79550aea69a89a2488cfcd14bc8ffc59fc6b021b1136492b6dcc5c4981211481"
+    },
+    {
+      "path": "qtrust-2026.12.1/tokenizer.json",
+      "sha256": "9c1e8089703cdca331fae423eb2d6847ddefba1714419c4942c1ac1d38ecb84e"
+    }
+  ],
+  "calibration_bands": [
+    {
+      "center": 30,
+      "count": 6976,
+      "mean_m": 30.131324701133074,
+      "accuracy": 0.08557912844036697
+    },
+    {
+      "center": 40,
+      "count": 5178,
+      "mean_m": 39.3937704046701,
+      "accuracy": 0.31015836230204713
+    },
+    {
+      "center": 50,
+      "count": 4756,
+      "mean_m": 49.652656341403805,
+      "accuracy": 0.6192178301093356
+    },
+    {
+      "center": 60,
+      "count": 5017,
+      "mean_m": 59.35419623899416,
+      "accuracy": 0.8349611321506877
+    },
+    {
+      "center": 70,
+      "count": 4912,
+      "mean_m": 68.65557063409938,
+      "accuracy": 0.9065553745928339
+    }
+  ]
 }

@@ -21,7 +21,7 @@ from backend.pipeline.interfaces import (
 from backend.pipeline.pipeline import Pipeline
 from backend.pipeline.stubs import StubMachine
 from backend.service.posts import holds_result
-from backend.service.scoring import half_up, machine_points
+from backend.service.scoring import Scoring, half_up, machine_points
 from backend.settings import Settings
 
 from .conftest import (
@@ -50,9 +50,18 @@ class Scorer:
     """A machine score with set numbers that offers no word details; it keeps the author each
     call was given and hands it back, or `echo` instead."""
 
-    def __init__(self, m=50.0, items=(("content", 0.0),), c=None, s=None, sha256=None, echo=None):
+    def __init__(
+        self,
+        m=50.0,
+        items=(("content", 0.0),),
+        c=None,
+        s=None,
+        sha256=None,
+        echo=None,
+        website_rating=None,
+    ):
         self.m, self.items, self.c, self.s, self.sha256 = m, items, c, s, sha256
-        self.echo = echo
+        self.echo, self.website_rating = echo, website_rating
         self.authors = []
 
     def score(self, post, author):
@@ -61,7 +70,7 @@ class Scorer:
             m=self.m,
             c=self.m if self.c is None else self.c,
             s=self.s,
-            website_rating=None,
+            website_rating=self.website_rating,
             author=author if self.echo is None else self.echo,
             items=[ReasonItem(factor, effect, f"The {factor}.") for factor, effect in self.items],
             text_sha256=self.sha256 or text_hash(post.text),
@@ -207,6 +216,50 @@ def test_equal_fractional_parts_give_the_point_in_a_fixed_order():
     assert points(52, ("content", -0.5), ("source", 2.5)) == [-1, 3]
 
 
+def test_the_worked_example_of_b9_with_the_website_rating():
+    # B.9's example with the website rating counted: M 48.3, from the author's record -6.3, the
+    # website +1.2 and the post text +3.4, and the blended index 51.2. Rounded once each, 48 and
+    # 51; the voters get 51 - 48 = +3, and the three machine items share 48 - 50 = -2: rounded
+    # down, -7, +1 and +3, one short, and the missing point goes to the largest fractional part,
+    # the author's record's 0.7 (the website's is 0.2, the post text's 0.4).
+    m, blended = half_up(48.3), half_up(51.2)
+    machine = [
+        ReasonItem("source", -6.3, ""),
+        ReasonItem("website", 1.2, ""),
+        ReasonItem("content", 3.4, ""),
+    ]
+    crowd = {"effect": blended - m, "label": "Most weighted votes say Real."}
+    shown = Scoring.reasons(machine_points(m, machine), crowd, shown=True)
+    assert [(i["factor"], i["effect"]) for i in shown["items"]] == [
+        ("source", -6),
+        ("website", 1),
+        ("content", 3),
+        ("crowd", 3),
+    ]
+    assert shown["baseline"] + sum(i["effect"] for i in shown["items"]) == blended == 51
+
+
+@pytest.mark.parametrize(
+    "m, items, expected",
+    [
+        # The source's and the website's 0.5 are equal: the point goes to the source.
+        (52, (("source", 0.5), ("website", 0.5), ("content", 1.0)), [1, 0, 1]),
+        (52, (("content", 1.0), ("website", 0.5), ("source", 0.5)), [1, 0, 1]),
+        # The website's and the post text's 0.5 are equal: the point goes to the website.
+        (52, (("source", 1.0), ("website", 0.5), ("content", 0.5)), [1, 1, 0]),
+        (52, (("content", 0.5), ("source", 1.0), ("website", 0.5)), [0, 1, 1]),
+        # All three are equal and two points are missing: the source and the website get them.
+        (52, (("content", 0.5), ("website", 0.5), ("source", 0.5)), [0, 1, 1]),
+        (49, (("content", -0.5), ("website", -0.5), ("source", -0.5)), [-1, 0, 0]),
+    ],
+)
+def test_equal_fractional_parts_of_three_items_are_served_source_website_content(
+    m, items, expected
+):
+    # Wherever the items are in the list.
+    assert points(m, *items) == expected
+
+
 def test_negative_effects_are_rounded_down_too():
     # -5.6 and -3.7 share 41 - 50: rounded down, -6 and -4, and the missing point goes to the
     # larger fractional part (0.4); rounded one by one they would add up to -10.
@@ -286,11 +339,11 @@ def test_reasons_that_cannot_add_up_fail_the_check():
 @pytest.mark.parametrize(
     "items",
     [
-        (("source", 2.0), ("website", 2.0)),  # a factor the contract (v1.4) does not name yet
+        (("source", 2.0), ("difference", 2.0)),  # B.10's item of its own, which has no factor
         (("content", 2.0), ("content", 2.0)),  # one factor twice
         (("content", 4.0), ("crowd", 0.0)),  # the crowd's item is the service's
     ],
-    ids=["website", "repeated", "crowd"],
+    ids=["unnamed", "repeated", "crowd"],
 )
 def test_reasons_the_contract_cannot_carry_fail_the_check_and_store_no_result(items):
     # Each set adds up to 54 - 50, so only its factors fail it.
@@ -299,6 +352,46 @@ def test_reasons_the_contract_cannot_carry_fail_the_check_and_store_no_result(it
     assert response.status_code == 503 and response.json()["code"] == "service_unavailable"
     assert not holds_result(client.app.state.service.store.get_post(BUSES_ID))
     assert client.app.state.service.store.entries_of(BUSES_ID) == []
+
+
+WITH_THE_WEBSITE = (("source", 1.0), ("website", 2.0), ("content", 1.0))
+
+
+@pytest.mark.parametrize(
+    "rating, items",
+    [
+        (None, WITH_THE_WEBSITE),
+        (70.0, (("source", 2.0), ("content", 2.0))),
+        (120.0, WITH_THE_WEBSITE),
+        (float("nan"), WITH_THE_WEBSITE),
+        (True, WITH_THE_WEBSITE),
+    ],
+    ids=["item_without_rating", "rating_without_item", "above_100", "nan", "bool"],
+)
+def test_a_website_item_and_its_rating_come_together_or_the_check_fails(rating, items):
+    # B.1: a result has a website item exactly when it has a website rating, from 0 to 100. Each
+    # set adds up to 54 - 50, so only the website fails it, and nothing is stored (step 5b).
+    client = make(Scorer(m=54, items=items, website_rating=rating))
+    response = client.post("/checks", json={"url": BUSES})
+    assert response.status_code == 503 and response.json()["code"] == "service_unavailable"
+    assert not holds_result(client.app.state.service.store.get_post(BUSES_ID))
+    assert client.app.state.service.store.entries_of(BUSES_ID) == []
+
+
+def test_a_check_with_a_website_rating_keeps_it_and_shows_the_website_item():
+    # M 55.5 is 56 half up. The source, the website and the post text share 56 - 50 = 6: rounded
+    # down 1, 1 and 3, and the missing point goes to the source, whose fractional part, 0.25,
+    # the website's equals (B.9).
+    items = (("source", 1.25), ("website", 1.25), ("content", 3.0))
+    client = make(Scorer(m=55.5, c=60.0, s=58.0, items=items, website_rating=80.0))
+    result = client.post("/checks", json={"url": BUSES}).json()["result"]
+    assert schema_errors("Result", result) == []
+    assert effects(result) == [("source", 2), ("website", 1), ("content", 3)]
+    assert result["score"]["trust_index"] == result["score"]["blended_index"] == 56
+    shown = client.get(f"/posts/{BUSES_ID}").json()
+    assert schema_errors("Result", shown) == []
+    assert shown["machine"]["website_rating"] == result["machine"]["website_rating"] == 80.0
+    assert effects(shown) == effects(result)
 
 
 def test_a_scored_post_always_has_its_reasons():

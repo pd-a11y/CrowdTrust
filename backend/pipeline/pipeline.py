@@ -119,6 +119,12 @@ def _is_day(value: object) -> bool:
     return True
 
 
+def _is_rating(value: object) -> bool:
+    """Whether `value` is a number from 0 to 100, as the contract's `website_rating` is: not a
+    bool, and not NaN, which no comparison holds for."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value <= 100
+
+
 class StepUnavailable(Exception):
     """A step a check cannot do without did not answer. `kind` is how: `timeout`, `error` or
     `busy`. The service counts the failed attempt under the post's id (table 4.10), which the
@@ -407,9 +413,10 @@ class Pipeline:
 
         A result that breaks the interface counts as a failed score, so that nothing is stored
         that the API could not return: the hash of a text other than the post's (objective O3,
-        4.1.5); a factor the contract cannot carry, a factor twice, or more items than factors.
-        Reasons that cannot share M − 50 fail the check too, when the service turns them into
-        whole points (B.9).
+        4.1.5); a factor the contract cannot carry, a factor twice, or more items than factors; a
+        website item without a website rating, or a rating without its item, or one that is not
+        a number from 0 to 100 (B.1). Reasons that cannot share M − 50 fail the check too, when
+        the service turns them into whole points (B.9).
         """
         # Inside the worker thread, held until the module returns, also after the wait for it
         # gave up (4.2.4: a timeout limits the wait, not the work).
@@ -424,4 +431,12 @@ class Pipeline:
             or not set(factors) <= set(FACTORS)
         ):
             raise ValueError(f"reasons with the factors {factors}: at most one each of {FACTORS}")
+        rating = machine.website_rating
+        if (rating is not None) != ("website" in factors):
+            raise ValueError(
+                f"a website rating of {rating!r} with the factors {factors}: a result has a "
+                "website item exactly when it has a website rating"
+            )
+        if rating is not None and not _is_rating(rating):
+            raise ValueError(f"the website rating {rating!r} is not a number from 0 to 100")
         return machine

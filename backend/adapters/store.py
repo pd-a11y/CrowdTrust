@@ -61,8 +61,8 @@ class PostRecord:
     # M as the model returned it: the blend starts from it, so that M and the blended index are
     # each rounded once (B.9). None on a record written before it was kept; machine.m stands in.
     m_unrounded: float | None = None
-    # The machine's reasons (source and content) in whole points that add up to machine.m minus
-    # 50 (B.9); the crowd's item is added when the result is shown.
+    # The machine's reasons (source, website when rated, and content) in whole points that add up
+    # to machine.m minus 50 (B.9); the crowd's item is added when the result is shown.
     items: list[dict] = field(default_factory=list)
     # The SHA-256 of the text the model scored, which is post.text (objective O3, 4.1.5): never in
     # the API; the word-level explanation (B.6) is matched to it.

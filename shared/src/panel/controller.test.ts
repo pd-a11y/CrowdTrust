@@ -302,6 +302,85 @@ test('the author’s record removed at the author’s request keeps its row, wit
   expect(text(root, '.ct-ledger__row:nth-child(2) .ct-ledger__text')).toBe('Removed at the author’s request, so it isn’t scored.');
 });
 
+const WEBSITE_LABEL = 'The account belongs to the organisation behind samplecity.example, a website rated 80 out of 100.';
+
+/**
+ * Sample B on 12 Oct, had the table of organisation accounts listed its author (system design B.1): the website adds
+ * `effect` points to the model score, and so to the Trust Index; `voted`, after the reader's vote, whose voters add 3.
+ */
+function withWebsite(effect: number, voted = false): Result {
+  const b = f.b12();
+  const [source, content] = b.reasons!.items;
+  const m = b.machine!.m + effect;
+  const trust = voted ? m + 3 : m;
+  const crowd = voted ? [{ factor: 'crowd', effect: 3, label: 'Most weighted votes say Real.' } as const] : [];
+  return {
+    ...b,
+    score: { ...b.score!, trust_index: trust, blended_index: trust },
+    reasons: { baseline: 50, items: [source!, { factor: 'website', effect, label: WEBSITE_LABEL }, content!, ...crowd] },
+    machine: { ...b.machine!, m, website_rating: 80 },
+    crowd: voted ? f.b13Voted().crowd : b.crowd,
+  };
+}
+
+/** A value as the panel shows it, with U+2212 for minus, as a number. */
+const pointsOf = (value: string | null | undefined) => Number(value?.replace('−', '-'));
+
+const reasonRows = (root: Element) => Array.from(root.querySelectorAll('.ct-reasons .ct-reason'));
+const ledgerHeads = (root: Element) => Array.from(root.querySelectorAll('.ct-ledger__head'), (head) => [head.firstChild?.textContent, head.querySelector('.ct-ledger__value')?.textContent ?? null]);
+
+test.each([
+  ['before anyone votes', false, ['−6', '+3', '+4', '0']],
+  ['after the reader’s vote', true, ['−6', '+3', '+4', '+3']],
+] as const)('a website item has its line between the author’s record and the post text, and the lines add up to the Trust Index minus 50, %s (4.1.6.2)', async (_, voted, values) => {
+  const { panel, root } = setup(async () => f.b13());
+  await panel.showResult(withWebsite(3, voted));
+  const rows = reasonRows(root);
+  expect(rows.map((row) => row.querySelector('.ct-reason__name')?.firstChild?.textContent)).toEqual(['Author’s record', 'Website', 'Post text', 'Voters']);
+  expect(rows.map((row) => row.querySelector('.ct-reason__value')?.textContent)).toEqual(values);
+  expect(values.reduce((sum, value) => sum + pointsOf(value), 0)).toBe(Number(text(root, '.ct-verdict__num')) - 50);
+});
+
+test('the bars share one scale, the largest effect, the website’s included', async () => {
+  const { panel, root } = setup(async () => f.b13());
+  await panel.showResult(withWebsite(12));
+  // 12 points is the longest bar, 40 px; 6 points is 20 px and 4 points 13 px. The voters' 0 has no bar.
+  const widths = reasonRows(root).map((row) => row.querySelector<HTMLElement>('.ct-reason__fill')?.style.width ?? null);
+  expect(widths).toEqual(['20px', '40px', '13px', null]);
+});
+
+test('How this score was built has the website’s row between the author’s record and the post text, its sentence the item’s label', async () => {
+  const { panel, root } = setup(async () => f.b13());
+  await panel.showResult(withWebsite(3));
+  root.querySelector<HTMLAnchorElement>('.ct-links a:first-child')!.click();
+  await settle();
+  const heads = ledgerHeads(root);
+  expect(heads.slice(0, 5)).toEqual([
+    ['Starting point', '50'],
+    ['Author’s record', '−6'],
+    ['Website', '+3'],
+    ['Post text', '+4'],
+    ['Model score', '51'],
+  ]);
+  expect(text(root, '.ct-ledger__row:nth-child(3) .ct-ledger__text')).toBe(WEBSITE_LABEL);
+  // From the starting point the three rows reach the model score, and with the voters' 0 the Trust Index.
+  expect(heads.slice(1, 4).reduce((sum, [, value]) => sum + pointsOf(value), 50)).toBe(51);
+  expect(heads.at(-1)).toEqual(['Trust Index', '51']);
+});
+
+test.each([
+  ['an author the table doesn’t list', () => f.b13(), ['Author’s record', 'Post text', 'Voters']],
+  ['a removed author', () => f.b12Removed(), ['Author’s record', 'Post text', 'Voters']],
+  ['pasted text', () => f.pasted13(), ['Post text', 'Voters']],
+] as const)('without a website item there is no Website line: %s', async (_, result, names) => {
+  const { panel, root } = setup(async () => f.b13());
+  await panel.showResult(result());
+  expect(reasonRows(root).map((row) => row.querySelector('.ct-reason__name')?.firstChild?.textContent)).toEqual(names);
+  root.querySelector<HTMLAnchorElement>('.ct-links a:first-child')!.click();
+  await settle();
+  expect(ledgerHeads(root).map(([name]) => name).slice(0, 4)).toEqual(['Starting point', 'Author’s record', 'Post text', 'Model score']);
+});
+
 test('daily rechecks ended: only the status line changes, and voting stays open (12c)', async () => {
   const { panel, root } = setup(async () => f.d13Nov());
   panel.checkText(f.urls.d);

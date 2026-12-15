@@ -14,16 +14,37 @@ from backend.pipeline.interfaces import (
 )
 from backend.pipeline.stubs import StubMachine
 
-from .machine_contract import CASES, KNOWN, NEW, PUNCTUATION, STOP_WORDS, check_machine_scorer
+from .machine_contract import (
+    CASES,
+    DOUBTED,
+    KNOWN,
+    NEW,
+    PUNCTUATION,
+    STOP_WORDS,
+    check_machine_scorer,
+)
 
 VERSION = "test-0"
 C0 = 50.0
+# A table of organisation accounts (B.1): an account's handle, the domain of the organisation
+# behind it and that website's rating. It lists the known and the doubted author, not the new
+# one, and at one rating, so that the better record is still compared with the worse (FR-MS-2).
+LISTED = {
+    KNOWN.handle: ("samplecity.example", 80.0),
+    DOUBTED.handle: ("samplerumours.example", 80.0),
+}
 
 
 class Reference:
     """A scorer that keeps every rule: S is 100 times the reputation, C comes from the text's
-    characters, and M blends them linearly around the reference (S 50, C0), so each factor's
-    exact Shapley value is its own term."""
+    characters, an account its table lists has its organisation's website rating, and M blends
+    them linearly around the reference (S 50, a rating of 50, C0), so each factor's exact
+    Shapley value is its own term. Without a table, no post has a website rating."""
+
+    website_weight = 0.2
+
+    def __init__(self, websites=None):
+        self.websites = websites or {}
 
     def content(self, text: str) -> float:
         return 20.0 + 60.0 * (sum(map(ord, text)) % 101) / 100
@@ -32,9 +53,18 @@ class Reference:
         c = self.content(post.text)
         removed = author is not None and author.reputation is None
         s = None if author is None or removed else 100.0 * author.reputation
+        listed = None if s is None else self.websites.get(author.handle)
         source = 0.0 if s is None else 0.4 * (s - 50)
+        website = 0.0 if listed is None else self.website_weight * (listed[1] - 50)
         content = 0.6 * (c - C0)
         items = [ReasonItem("content", content, "The words of the post moved the score.")]
+        if listed is not None:
+            domain, rating = listed
+            label = (
+                f"The account belongs to the organisation behind {domain}, a website rated "
+                f"{rating:g} out of 100."
+            )
+            items.insert(0, ReasonItem("website", website, label))
         if author is not None:
             label = (
                 "The author's record was removed at their request."
@@ -43,10 +73,10 @@ class Reference:
             )
             items.insert(0, ReasonItem("source", source, label))
         return MachineResult(
-            m=50 + source + content,
+            m=50 + source + website + content,
             c=c,
             s=s,
-            website_rating=None,
+            website_rating=None if listed is None else listed[1],
             author=author,
             items=items,
             text_sha256=text_hash(post.text),
@@ -65,7 +95,8 @@ class Reference:
 class Broken(Reference):
     """The reference with one twist to every result, or to every explanation."""
 
-    def __init__(self, result=None, words=None):
+    def __init__(self, result=None, words=None, websites=None):
+        super().__init__(websites)
         self.twist_result, self.twist_words = result, words
 
     def score(self, post, author):
@@ -132,7 +163,7 @@ SCORE_BREAKS = {
     ),
     "a factor the contract cannot carry": (
         lambda post, author, found: replace(
-            found, items=[*found.items, ReasonItem("website", 0.0, "The site.")]
+            found, items=[*found.items, ReasonItem("difference", 0.0, "The rest.")]
         ),
         "cannot carry",
     ),
@@ -160,10 +191,6 @@ SCORE_BREAKS = {
             found, items=[{"factor": "content", "effect": found.m - 50, "label": "x"}]
         ),
         "not a list of ReasonItem",
-    ),
-    "a website rating": (
-        lambda post, author, found: replace(found, website_rating=70.0),
-        "website_rating",
     ),
     "another author record back": (
         lambda post, author, found: replace(found, author=None),
@@ -260,6 +287,122 @@ def too_long(found):
 def test_each_rule_of_score_catches_a_scorer_that_breaks_it(twist, expected):
     problems = problems_of(Broken(result=twist))
     assert any(expected in problem for problem in problems), problems
+
+
+def scored(scorer, who) -> MachineResult:
+    """The scorer's result for the post of TEXT by `who`, the first case with that author."""
+    case = next(case for case in CASES if case.author == who)
+    return scorer.score(case.post, case.author)
+
+
+def test_a_scorer_whose_table_lists_two_authors_has_no_problem_with_their_website_items():
+    """The known and the doubted author's accounts are in the table: their posts have the
+    website's rating and a website item, and the scorer keeps every rule."""
+    scorer = Reference(websites=LISTED)
+    for who in (KNOWN, DOUBTED):
+        result = scored(scorer, who)
+        assert result.website_rating == 80.0
+        assert [item.factor for item in result.items] == ["source", "website", "content"]
+    assert problems_of(scorer) == []
+
+
+class IgnoringTheRecord(Reference):
+    """Scores every author with a record as one without a record yet, at the prior 0.5: S and
+    the source item do not move with the record."""
+
+    def score(self, post, author):
+        if author is None or author.reputation is None:
+            return super().score(post, author)
+        found = super().score(post, replace(author, reputation=0.5))
+        return replace(found, author=author)
+
+
+def test_the_records_are_still_compared_when_the_table_lists_both_authors_at_one_rating():
+    """The better and the worse record have the same website rating in LISTED, so a lower S for
+    the better record, or a scorer that ignores the record, is still caught (FR-MS-2)."""
+    lower = problems_of(
+        Broken(result=SCORE_BREAKS["a better record with a lower S"][0], websites=LISTED)
+    )
+    assert any("a better record scores higher" in problem for problem in lower), lower
+    ignoring = problems_of(IgnoringTheRecord(websites=LISTED))
+    assert ignoring and all("(FR-MS-2)" in problem for problem in ignoring), ignoring
+    for expected in ("a better record scores higher", "a better record raises it"):
+        assert any(expected in problem for problem in ignoring), ignoring
+
+
+def test_an_author_without_a_record_listed_in_the_table_has_no_problem():
+    """The new author's account is in the table: its website's points move its M away from that
+    of the posts at the reference, which are compared without it."""
+    scorer = Reference(websites={NEW.handle: ("newsite.example", 90.0)})
+    assert scored(scorer, NEW).website_rating == 90.0
+    assert problems_of(scorer) == []
+
+
+class HeavierWebsite(Reference):
+    """The website weighs twice as much as in the reference: its effect doubled, and M with it."""
+
+    website_weight = 0.4
+
+
+def test_two_authors_with_different_website_ratings_are_not_compared_by_record():
+    """The better record's website is rated 0 and the worse record's 100, which outweighs the
+    records: the better record has the lower M, and a scorer may score them so."""
+    table = {KNOWN.handle: ("lowrated.example", 0.0), DOUBTED.handle: ("highrated.example", 100.0)}
+    scorer = HeavierWebsite(websites=table)
+    assert scored(scorer, KNOWN).m < scored(scorer, DOUBTED).m
+    assert problems_of(scorer) == []
+
+
+def with_a_website(rating):
+    """A website rating with a website item of 0, so that the reasons still add up to M - 50."""
+
+    def change(found):
+        item = ReasonItem("website", 0.0, "The organisation's website moved the score.")
+        return replace(found, website_rating=rating, items=[*found.items, item])
+
+    return change
+
+
+# Each result breaks one rule of the website factor (B.1, interfaces.py: MachineScorer.score) and
+# keeps the others; the scorer's table lists the known and the doubted author, not the new one
+# (LISTED).
+WEBSITE_BREAKS = {
+    "a website rating above 100": (
+        with_an_author(lambda found: replace(found, website_rating=120.0), who=KNOWN),
+        "website_rating is 120.0, outside 0 to 100",
+    ),
+    "a website rating that is not a number": (
+        with_an_author(lambda found: replace(found, website_rating=float("nan")), who=KNOWN),
+        "website_rating is nan, not a number",
+    ),
+    "a website item without a website rating": (
+        with_an_author(lambda found: replace(found, website_rating=None), who=KNOWN),
+        "the reasons have a website item, but website_rating is None",
+    ),
+    "a website rating without a website item": (
+        with_an_author(lambda found: replace(found, website_rating=70.0), who=NEW),
+        "website_rating is 70.0, but the reasons have no website item",
+    ),
+    "a website rating and item for a post without an author": (
+        without_an_author(with_a_website(70.0)),
+        "a post without an author has no website rating and no website item (B.1)",
+    ),
+    "a website rating and item for a removed author": (
+        lambda post, author, found: (
+            with_a_website(70.0)(found)
+            if author is not None and author.reputation is None
+            else found
+        ),
+        "a removed author is not scored (NFR-PR-4), so the post has no website rating",
+    ),
+}
+
+
+@pytest.mark.parametrize("twist,expected", WEBSITE_BREAKS.values(), ids=WEBSITE_BREAKS.keys())
+def test_each_rule_of_the_website_factor_catches_a_result_that_breaks_it_alone(twist, expected):
+    """Every problem found is that rule's: the results break no other."""
+    problems = problems_of(Broken(result=twist, websites=LISTED))
+    assert problems and all(expected in problem for problem in problems), problems
 
 
 def words(*found, version=VERSION, batches=1, text=None):

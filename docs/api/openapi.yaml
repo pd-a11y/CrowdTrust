@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.12.0
+  version: 1.13.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: thirteen public paths for the Chrome extension and the web version, which both use this one
@@ -24,6 +24,13 @@ info:
     `record` on the account, how many of its votes a fact-check settled each way, and `settlement` on
     each of its votes, how that vote stands. From this version `fact_check.next_recheck_at` is null
     once a post's daily rechecks have ended; before, it still gave the day after the last one.
+    Version 1.13 added the website to the reasons (system design 4.1.5.4, appendix B.1): the value
+    `website` of `ReasonItem.factor`, the points from the rating of the website of the organisation
+    behind the author's account, in a result exactly when `machine.website_rating` is not null. That
+    rating comes from a table of organisation accounts; its description had said it rated the
+    website the post links to, and the links in a post are not used. The description of
+    `machine.s` now says that the source score includes that rating (system design 3.6.1) and is
+    null for a removed author's post as well.
 
     Conventions
     - The backend computes bands, thresholds and reasons. Clients only display them.
@@ -1169,7 +1176,8 @@ components:
           maxItems: 5
           description: |
             Up to five main reasons (FR-MS-5). The crowd item appears only after the user has voted or
-            once a verdict is published (FR-VT-5). With every item present, the effects add up to
+            once a verdict is published (FR-VT-5). The website item appears exactly when the result has
+            a website rating (`machine.website_rating`). With every item present, the effects add up to
             `blended_index` minus `baseline`; the backend rounds them so they do.
           items:
             $ref: '#/components/schemas/ReasonItem'
@@ -1180,7 +1188,10 @@ components:
       properties:
         factor:
           type: string
-          enum: [source, content, crowd]
+          enum: [source, website, content, crowd]
+          description: |
+            The author's record (`source`), the website of the organisation behind the author's
+            account (`website`), the post text (`content`) or the voters (`crowd`).
         effect:
           type: integer
           description: Signed points this factor adds.
@@ -1205,7 +1216,11 @@ components:
           type: [integer, 'null']
           minimum: 0
           maximum: 100
-          description: Source score S. Null for pasted text (FR-RG-2).
+          description: |
+            Source score S, from the author's reputation and, when the table of organisation accounts
+            lists the author, the website rating (system design 3.6.1, appendix B.1). Null when the
+            post has no author (pasted text, FR-RG-2, or a post read from its page text) and when the
+            author's record was removed (NFR-PR-4).
         author:
           description: Null for pasted text. Shown only inside a post's explanation, never as a ranking (FR-MS-6).
           oneOf:
@@ -1215,7 +1230,11 @@ components:
           type: [number, 'null']
           minimum: 0
           maximum: 100
-          description: Rating of the website the post links to. Null when the post has no link.
+          description: |
+            Rating of the website of the organisation behind the author's account, from a table of
+            organisation accounts (system design appendix B.1); the links in the post are not used.
+            Null when the post has no author (pasted text, or a post read from its page text), when the
+            table does not list the author, and when the author's record was removed (NFR-PR-4).
 
     AuthorRecord:
       type: object

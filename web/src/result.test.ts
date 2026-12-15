@@ -253,4 +253,29 @@ describe('22e and 22f: the dialogs over the result', () => {
     ask();
     expect(explanation).toHaveBeenCalledWith(f.pasted13().post.post_id, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
+
+  test('a website item has its line on the page and its row in How this score was built, after the author’s record (4.1.6.2)', async () => {
+    const label = 'The account belongs to the organisation behind samplecity.example, a website rated 80 out of 100.';
+    // Sample B on 12 Oct, had the table of organisation accounts listed its author (system design B.1).
+    const b = f.b12();
+    const [source, content] = b.reasons!.items;
+    const result: Result = {
+      ...b,
+      score: { ...b.score!, trust_index: 51, blended_index: 51 },
+      reasons: { baseline: 50, items: [source!, { factor: 'website', effect: 3, label }, content!] },
+      machine: { ...b.machine!, m: 51, website_rating: 80 },
+    };
+    page(result);
+    const rows = Array.from(document.querySelectorAll('.ct-reasons .ct-reason'), (row) => [row.querySelector('.ct-reason__name')?.firstChild?.textContent, row.querySelector('.ct-reason__value')?.textContent]);
+    expect(rows).toEqual([
+      ['Author’s record', '−6'],
+      ['Website', '+3'],
+      ['Post text', '+4'],
+      ['Voters', '0'],
+    ]);
+    await new ResultDialogs({ api: api(), howItWorks: links.howItWorks, currentResult: () => result }).details();
+    const heads = Array.from(open()!.querySelectorAll('.ct-ledger__head'), (head) => head.firstChild?.textContent);
+    expect(heads.slice(0, 5)).toEqual(['Starting point', 'Author’s record', 'Website', 'Post text', 'Model score']);
+    expect(open()!.querySelector('.ct-ledger__row:nth-child(3) .ct-ledger__text')?.textContent).toBe(label);
+  });
 });

@@ -41,22 +41,24 @@ QTrustScorer(Path("ml/artifacts") / version, model_version=version, reference_co
 - **Nothing from the network, nothing written**: no `nltk.download`, no cache folder, no file outside `folder`.
 - **Import TensorFlow in `ml/scorer.py` or below it, never in `ml/__init__.py`**: the service imports `ml.scorer` only when it loads a model, so the tests and a laptop without TensorFlow keep working.
 - Only the public service builds it. The internal service loads no content model, only the fact-check side's stance model (4.1.9); an image built without a manifest runs the stand-in.
+- **The table of organisation accounts** (B.1), from which the website rating comes, is not an argument of `score`: like the weights, it is handed to the class when the service is assembled (4.1.5.7), through the constructor, once `default_machine` has a table to give.
 
 ### `score`
 
-| `author` | When | `s` | Reasons |
-|---|---|---|---|
-| `None` | pasted text, and an X post read from its page text (FR-CL-5) | `None` | `content` alone, its effect M − 50 |
-| reputation 0.5, counts 0 | an author without a record | a number | `source` (its effect 0) and `content` |
-| a reputation | an author with a record | a number | `source` and `content` |
-| reputation `None`, counts 0 | a removed author (UC-12, NFR-PR-4) | `None` | `source` of 0, its label saying the record was removed at the author's request (state 09e); `content` |
+| `author` | When | `s` | `website_rating` | Reasons |
+|---|---|---|---|---|
+| `None` | pasted text, and an X post read from its page text (FR-CL-5) | `None` | `None` | `content` alone, its effect M − 50 |
+| reputation 0.5, counts 0 | an author without a record | a number | the table's rating, or `None` | `source` (its effect 0), `website` when there is a rating, and `content` |
+| a reputation | an author with a record | a number | the table's rating, or `None` | `source`, `website` when there is a rating, and `content` |
+| reputation `None`, counts 0 | a removed author (UC-12, NFR-PR-4) | `None` | `None` | `source` of 0, its label saying the record was removed at the author's request (state 09e); `content` |
 
 - `post.text` is the text the service stores, 1 to 5,000 characters. Clean it and cut it to the model's sequence length inside the class; `text_sha256` is `text_hash(post.text)` of the text as it was passed in, before any of that (objective O3).
-- `m`, `c` and `s` are 0 to 100, unrounded, as Python floats (`float(x)` for a NumPy value): the service rounds and splits M's rounding among the reasons (B.9). `website_rating` is `None`: the contract has no factor for the website yet. `author` comes back as it was given.
+- `m`, `c` and `s` are 0 to 100, unrounded, as Python floats (`float(x)` for a NumPy value): the service rounds and splits M's rounding among the reasons (B.9). `author` comes back as it was given.
+- `website_rating` (B.1) is the rating, 0 to 100 as a Python float, of the website of the organisation behind the author's account: look the author's handle up in the table of organisation accounts, which gives the organisation's domain and that website's rating. The links in the post are not used, since a t.co short link would need expanding (4.2.3). Which inputs make up a rating is yours to decide (table B-1). It is `None` for an author the table does not list, and always in the first and last rows. With a rating, the result has a `website` item, whose label, one English sentence, names the domain; without one, it has none. S, the source score, comes from the author's record and this rating together (3.6.1), so a rating moves S as well as M. The service keeps the rating as you give it, and the clients show a Website line only for a `website` item.
 - **Source score design:** let `rho` be the author's Beta reputation and `n = true_count + false_count`. Set `confidence = n / (n + k)` with release parameter `k = 2`, then `S = 50 + confidence × (100 × rho − 50)`. This uses reputation and the amount of fact-checked history: a new author stays at 50, sparse evidence moves S cautiously, and stronger history lets reputation carry more weight. The ERD currently has no independent X account credibility or publisher-rating data, so the scorer does not fabricate it.
-- The reasons are the exact Shapley values of the function that combines the factors, with an absent factor at its reference: the author at the prior with no record, 0.5; the content at C0. They add up to M − 50 (within 0.0001 of a point), at most one per factor (4.1.5). For one text, C does not depend on the author, and the first, second and fourth rows give the same M. A better verified record gives a higher S, and with it a higher M (FR-MS-2).
+- The reasons are the exact Shapley values of the function that combines the factors, two, or three with the website rating, so the function is evaluated 4 or 8 times (4.1.5.4). An absent factor is at its reference: the author at the prior with no record, 0.5; the content at C0; the website as for an author the table does not list, without a rating (B.1). The reference input, every factor at its reference, therefore still gives exactly 50. They add up to M − 50 (within 0.0001 of a point), at most one per factor (4.1.5). For one text, C does not depend on the author, and the first, second and fourth rows give the same M when none of them has a website rating. Between two authors with the same website rating, a better verified record gives a higher S, and with it a higher M (FR-MS-2).
 - Time: within N = 2 s (`EXTERNAL_TIMEOUT_S`), the wait for the place of inference included; past it the check ends with 503. The design's figure is 0.4 s a prediction (C.4), on a Cloud Run instance of 1 vCPU and 2 GiB, one inference at a time on an instance (4.2.4), called from a worker thread.
-- An exception fails the check (503, and the client tries again). So does a result with another text's hash, a factor other than `source` and `content`, or a factor twice (step 5b in `backend/pipeline/pipeline.py`).
+- An exception fails the check (503, and the client tries again). So does a result with another text's hash, a factor other than `source`, `website` and `content`, a factor twice, a `website` item without a website rating or a rating without its item, or a rating that is not a number from 0 to 100 (step 5b in `backend/pipeline/pipeline.py`).
 
 ### `explain_words` (optional)
 
@@ -107,7 +109,7 @@ The ablation script (`ml/scripts/retrain_claim_grouped.py`) saves the test predi
 
 ## 6. Tests
 
-`backend/tests/machine_contract.py` checks a scorer against the interface: the four kinds of author above, a text of 5,000 characters, texts the cleaning leaves empty, the word-level explanation of each, and a check through the service. It needs a scorer that runs, not good weights, so build one from a small folder made in the test: random weights, a tokenizer fitted on a few invented texts, and that folder's own C0, computed as for a release (with another C0 the reasons do not add up to M − 50). CI runs it without the bucket:
+`backend/tests/machine_contract.py` checks a scorer against the interface: the four kinds of author above, a text of 5,000 characters, texts the cleaning leaves empty, the word-level explanation of each, and a check through the service. It needs a scorer that runs, not good weights, so build one from a small folder made in the test: random weights, a tokenizer fitted on a few invented texts, and that folder's own C0, computed as for a release (with another C0 the reasons do not add up to M − 50). The website rules hold whichever accounts the scorer's table lists. A better record must give a higher S and M (FR-MS-2), which the checks compare only between two authors with the same website rating, so a table lists both of the invented authors compared, `KNOWN` (`sample_city_news`) and `DOUBTED` (`sample_rumours`), at one rating, and then their website items are checked too, or neither of them; with one alone, or the two at different ratings, that comparison is skipped. CI runs it without the bucket:
 
 ```python
 from backend.tests.machine_contract import check_machine_scorer

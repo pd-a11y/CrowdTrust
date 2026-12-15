@@ -16,7 +16,8 @@ def band(score: int) -> str:
     return "fake" if score < 30 else "uncertain" if score < 70 else "real"
 
 
-# B.9: when two reasons' fractional parts are equal, the missing point goes to the earlier factor.
+# B.9: when reasons' fractional parts are equal, the missing points are served in a fixed order,
+# the order of FACTORS: the source, then the website, then the content.
 TIE_ORDER = {factor: rank for rank, factor in enumerate(FACTORS)}
 
 

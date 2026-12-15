@@ -1,4 +1,4 @@
-"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.12)."""
+"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.13)."""
 
 from typing import Annotated, Literal, Self
 
@@ -161,7 +161,7 @@ class Score(Model):
 
 
 class ReasonItem(Model):
-    factor: Literal["source", "content", "crowd"]
+    factor: Literal["source", "website", "content", "crowd"]
     effect: int
     label: str
 

@@ -14,11 +14,14 @@ from typing import Literal, Protocol, get_args
 
 from ..adapters.store import CacheEntry
 
-# The factors of the machine's reasons that the contract's ReasonItem (API v1.5) can carry: the
-# source and the content (4.1.5); the crowd's item is the service's. The website, once its rating is
-# included (B.9), and the separate item that B.10 adds when the reference input cannot give exactly
-# 50 come with the contract change that names their factors.
-Factor = Literal["source", "content"]
+# The factors of the machine's reasons that the contract's ReasonItem (API v1.13) can carry: the
+# source, the website when its rating is included, and the content (4.1.5.4); the crowd's item is
+# the service's. Their order is the order of the reasons' lines (4.1.6.2) and the fixed order in
+# which equal fractional parts are served (B.9). B.10's item of its own, for the difference when
+# exactly 50 cannot be reached, has no factor here: the reference content score C0 makes the
+# reference input give exactly 50, and a model that could not reach it would change the contract
+# first.
+Factor = Literal["source", "website", "content"]
 FACTORS: tuple[Factor, ...] = get_args(Factor)
 
 
@@ -138,14 +141,22 @@ class MachineResult:
 
     `m`, `c` and `s` are 0 to 100 and may be unrounded: the service rounds them half up for the
     record and the API, and splits M's rounding among the items (B.9), so a module never rounds.
-    `s` is None for pasted text and for a removed author (see `MachineScorer.score`). `author` is
+    `s` is the source score, from the author's reputation and, when the post has a website rating,
+    that rating too (3.6.1, B.1), so a rating moves S as well as M (FR-MS-2). It is None when the
+    post has no author and for a removed author (see `MachineScorer.score`). `author` is
     the record the module was given, returned as given: the post shows the service's own copy, so
     a module never computes a reputation.
 
+    `website_rating` is the rating, 0 to 100, of the website of the organisation behind the
+    author's account, from the module's table of organisation accounts (B.1); the service keeps it
+    as given. It is None when the post has no author, when the table does not list the author, and
+    when the author's record was removed (see `MachineScorer.score`).
+
     `items` are the reasons behind M, at most one for each factor in FACTORS (content alone for
-    pasted text), and add up to `m` minus 50 before rounding, the reference input giving exactly
-    50 (4.1.5). A result with any other factor, or one factor twice, fails the check: the API
-    could not return it.
+    pasted text), with a website item exactly when `website_rating` is not None, and add up to `m`
+    minus 50 before rounding, the reference input giving exactly 50 (4.1.5). A result with any
+    other factor, one factor twice, a website item without a website rating or a rating without
+    its item, or a rating outside 0 to 100 fails the check: the API could not return it.
 
     `text_sha256` is the hex SHA-256 of `post.text` exactly as it was passed in, in UTF-8
     (`text_hash`), before any cleaning or truncation in the module. The service checks it against
@@ -234,8 +245,20 @@ class MachineScorer(Protocol):
 
         A removed author (UC-12) comes with `reputation` None and zero counts, and is not scored
         (NFR-PR-4): the module scores the post with the author at the reference value, as it
-        scores pasted text, and returns `s` None and a source item of 0 whose label says the
-        record was removed at the author's request (state 09e).
+        scores pasted text, and returns `s` None, no website rating, and a source item of 0 whose
+        label says the record was removed at the author's request (state 09e).
+
+        The website rating (B.1) is looked up by the author's handle in a table of organisation
+        accounts: the rating of the website, by its domain, of the organisation behind the
+        account. The table is the module's own, handed to it when the service is assembled, as
+        the model weights are, and never passed to `score` (4.1.5.7); which inputs make up a
+        rating is the Machine Score Lead's to decide (table B-1). The links in the post are not
+        used, since a t.co short link would need expanding (4.2.3). With a rating, the website is
+        a third factor of the combining function: the result has `website_rating` and a website
+        item, whose label names the website's domain, and the effects are the exact Shapley
+        values of the three factors (4.1.5.4). A post without an author, by an author the table
+        does not list, or by a removed author has no website factor: `website_rating` is None and
+        there is no website item.
         """
         ...
 

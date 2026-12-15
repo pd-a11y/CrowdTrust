@@ -64,7 +64,7 @@ def test_a_verdict_at_five_past_midnight_closes_the_day_befores_votes_entry():
     audit = client.get(f"/audit/{DAY_D}").json()
     day_d = sorted((first, closed), key=lambda e: (e.post_key, e.seq))
     assert [leaf["entry_hash"] for leaf in audit["leaves"]] == [e.entry_hash for e in day_d]
-    assert audit["leaves_before"] == 0
+    assert audit["entry_count"] == len(day_d)
     rebuilt = merkle_root([leaf_hash(e.entry_hash) for e in day_d])
     assert audit["merkle_root"] == rebuilt.hex()
     assert check_invariants(store, SETTLED_BY_HAND) == []

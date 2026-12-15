@@ -77,10 +77,10 @@ RECOVERY_DAYS = 7
 # The documents of one call: they are written in one transaction, which is kept small.
 AT_ONCE = 100
 # What the chain jobs write on a document that exists already (table 4.3, C.1): closing an entry
-# and recording it, and sending and recording a day's root (FR-HS-7).
+# and recording it, and sending and recording a day's root (FR-HS-7). An entry's pseudonym is not
+# among them: it is written with the entry and never changes (4.1.8.5).
 CHAIN_FIELDS = {
     "history": (
-        "post_key",
         "entry_hash",
         "chain_status",
         "closed_at",

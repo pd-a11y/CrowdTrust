@@ -1,4 +1,4 @@
-# The backend's image (system design 4.1.9, figure 4.15): built by CD on every merge to main,
+# The backend's image (system design 4.1.9, figure 4.10): built by CD on every merge to main,
 # tagged with the commit, pushed to Artifact Registry and deployed as a Cloud Run revision.
 # The model weights, when ml/MODEL_MANIFEST.json names some, are downloaded into ml/artifacts/
 # before the build and baked in, so a revision always runs a known set (MODEL_VERSION).
@@ -7,7 +7,7 @@
 #   docker run --rm -p 8080:8080 -e CROWDTRUST_STORE=memory crowdtrust-api
 #
 # The container holds no key: Firestore and Secret Manager are reached with the service
-# account Cloud Run runs it as, and the four secrets arrive as environment variables (NFR-SC-2).
+# account Cloud Run runs it as, and the secrets of 4.1.7 arrive as environment variables (NFR-SC-2).
 
 FROM python:3.12-slim
 

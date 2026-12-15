@@ -13,12 +13,10 @@ import yaml
 
 from backend import main
 from backend.adapters.chain import FakeChain
-from backend.adapters.keys import Keys
 from backend.adapters.store import UserRecord
 from backend.pipeline.audit import CAUSES
-from backend.pipeline.chain_recorder import ChainRecorder
 from backend.pipeline.interfaces import text_hash
-from backend.pipeline.verify import check_days, check_history, passed
+from backend.pipeline.verify import check_history, passed
 from backend.service.errors import ServiceError
 from backend.service.settlement import fact_check_snapshot
 from backend.settings import Settings
@@ -26,7 +24,7 @@ from backend.times import iso
 from tools import admin, correct_fact_check
 
 from . import test_chain
-from .conftest import SPEC, agree, auth, make_store, schema_errors
+from .conftest import SPEC, agree, auth, schema_errors
 from .invariants import check_invariants
 from .test_check_life import CountingStore
 from .test_robustness import (
@@ -134,7 +132,7 @@ def test_after_a_correction_the_score_is_the_blended_index_and_the_settlement_is
     assert correction.prev_hash == verdict.entry_hash
     assert correction.entry_hash is not None and correction.chain_status == "pending"
     assert (correction.before, correction.after) == (10, record.score["trust_index"])
-    assert correction.post_key == verdict.post_key
+    assert correction.post_key == verdict.post_key == record.post_key
     assert record.settled_fact_check is None
     assert record.excluded_claims == [FOUND_FALSE.claim_hash]
     fc = record.fact_check
@@ -474,31 +472,25 @@ def test_the_batch_job_sends_the_correction_with_cause_4_and_the_four_steps_pass
     assert passed(findings), findings
     days = [client.get(f"/audit/{day}").json() for day in (test_chain.DAY_1, test_chain.DAY_2)]
     day_events = test_chain.by_day(e for e in chain.events if e["event"] == "DayRecorded")
-    assert passed(check_days(days, day_events))
+    assert passed(test_chain.step_four(days, day_events))
 
 
 # ------------------------------------------------------------------ the administrator's script
 
 
-def test_the_correction_runs_without_the_hmac_key(monkeypatch):
-    """C.2, 4.2.5: the administrator's service has no HMAC key; the correction takes the
-    pseudonym from the tail entry, and the recorder refuses to compute one."""
+def test_the_administrators_correction_reads_the_pseudonym_from_the_post_document(monkeypatch):
+    """C.8: the administrator's service holds no key; the correction's entry takes the pseudonym
+    stored in the post document, the one every earlier entry of the post carries."""
     client, post_id, _, _, _ = settled_post()
     store = client.app.state.service.store
     monkeypatch.setattr(main, "default_store", lambda settings: store)
     admin = main.admin_service(Settings(firebase_project_id="test"))
-    assert admin.recorder.hmac_key == ""
-    with pytest.raises(ValueError, match="HMAC"):
-        admin.recorder.post_key(post_id, store.get_post(post_id).k_post)
-    verdict = store.entries_of(post_id)[-1]
+    key = store.get_post(post_id).post_key
     admin.correct_fact_check(post_id)
-    assert store.entries_of(post_id)[-1].post_key == verdict.post_key
-
-
-def test_a_recorder_without_the_key_computes_no_pseudonym():
-    recorder = ChainRecorder(None, make_store(), Keys(), Settings())
-    with pytest.raises(ValueError):
-        recorder.post_key("x:1", "00")
+    *earlier, correction = store.entries_of(post_id)
+    assert correction.cause == "correction" and correction.post_key == key
+    assert [e.post_key for e in earlier] == [key] * len(earlier)
+    assert store.get_post(post_id).post_key == key
 
 
 def test_the_script_previews_without_yes_corrects_with_it_and_exits_1_on_a_refusal(capsys):

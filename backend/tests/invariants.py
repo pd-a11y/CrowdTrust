@@ -128,7 +128,7 @@ def check_post(store, record, votes) -> list[str]:
             f"{post_id}: history_seq is {record.history_seq} but the last entry is seq "
             f"{last.seq} (I1)"
         )
-    return found + check_history(post_id, entries)
+    return found + check_history(post_id, entries, record.post_key)
 
 
 def check_votes(record, votes) -> list[str]:
@@ -149,8 +149,10 @@ def check_votes(record, votes) -> list[str]:
     return found
 
 
-def check_history(post_id: str, entries) -> list[str]:
-    """I4 to I6 over a post's entries, which the store returns by seq."""
+def check_history(post_id: str, entries, post_key: str) -> list[str]:
+    """I4 to I6 over a post's entries, which the store returns by seq. Each entry is written with
+    the pseudonym stored in the post document (4.1.8.5), so one under another is no link of the
+    post's chain."""
     found = []
     seqs = [entry.seq for entry in entries]
     if seqs != list(range(1, len(entries) + 1)):
@@ -163,9 +165,9 @@ def check_history(post_id: str, entries) -> list[str]:
     for entry in open_entries:
         if entry.cause != "votes" or entry.chain_status != "open":
             found.append(f"{post_id}: seq {entry.seq} is open but is a {entry.cause} entry (I6)")
-    keys = {entry.post_key for entry in entries}
-    if len(keys) > 1:
-        found.append(f"{post_id}: its entries carry {len(keys)} pseudonyms (I6)")
+    for entry in entries:
+        if entry.post_key != post_key:
+            found.append(f"{post_id}: seq {entry.seq} carries another pseudonym than its post (I6)")
     previous = ZERO
     for entry in entries:
         if entry.prev_hash != previous:

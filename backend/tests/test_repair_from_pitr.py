@@ -237,7 +237,6 @@ def test_each_refusal_stops_the_whole_call_before_any_write(capsys, documents, a
 
 
 CHAIN_JOBS_WRITE = [
-    ("history", "post_key"),
     ("history", "entry_hash"),
     ("history", "chain_status"),
     ("history", "closed_at"),
@@ -251,10 +250,9 @@ CHAIN_JOBS_WRITE = [
 
 @pytest.mark.parametrize("collection, name", CHAIN_JOBS_WRITE)
 def test_a_change_of_any_field_the_chain_jobs_write_refuses_the_document(capsys, collection, name):
-    """C.1 and FR-HS-7: closing an entry writes its pseudonym, its hash, its status and the time;
-    recording it writes the batch, the transaction and the block's time; a day's root gets its
-    transaction and the block's time. One of them changed since the minute, and no entry is
-    later than it."""
+    """C.1 and FR-HS-7: closing an entry writes its hash, its status and the time; recording it
+    writes the batch, the transaction and the block's time; a day's root gets its transaction and
+    the block's time. One of them changed since the minute, and no entry is later than it."""
     key = "x:1__1" if collection == "history" else "2026-11-30"
     then = {(collection, key): {"after": 40}}
     now = {(collection, key): {"after": 41, name: "written since"}}

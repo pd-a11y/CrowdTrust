@@ -4,7 +4,6 @@ uvicorn backend.main:app --reload"""
 
 import json
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -46,29 +45,10 @@ def default_store(settings: Settings) -> Store:
     return MemoryStore()
 
 
-# The HMAC key of a laptop and the tests, so their pseudonyms are stable. It is in the repository,
-# so it never computes a pseudonym in a deployment (4.1.8): see keys_for.
-DEVELOPMENT_HMAC_KEY = "crowdtrust-development-key"
-
-
-def keys_for(settings: Settings, keys: Keys) -> Keys:
-    """The one place an empty HMAC key is decided. With Firestore, the deployment's store, the app
-    does not start: a revision whose secret binding was dropped would otherwise write pseudonyms
-    from a key anyone can read here. With the memory store it is the development key."""
-    if keys.hmac_key:
-        return keys
-    if settings.store == "firestore":
-        raise ValueError(
-            "AUDIT_HMAC_KEY is empty: with CROWDTRUST_STORE=firestore the service needs the HMAC "
-            "key (the secret audit-hmac-key) and does not start without it"
-        )
-    return replace(keys, hmac_key=DEVELOPMENT_HMAC_KEY)
-
-
 def default_chain(settings: Settings, keys: Keys) -> Chain:
-    """The public service is given no RPC URL and no signing key (4.1.7: those two are the
-    internal service's alone), so its chain is NoChain: it still computes post_key for the
-    history, under the HMAC key, and sends nothing."""
+    """The public service is given no RPC URL and no signing key (4.1.7.4: those two are the
+    internal service's alone), so its chain is NoChain, which sends nothing. The history it
+    serves needs no key: each post's pseudonym is stored with the post (4.1.8.5)."""
     if keys.rpc_url:
         from .adapters.ethereum import EthereumChain
 
@@ -153,14 +133,13 @@ def admin_service(settings: Settings) -> Service:
     with a personal account): the store from the environment, which with CROWDTRUST_STORE=firestore
     is Firestore in GOOGLE_CLOUD_PROJECT under the administrator's own Application Default
     Credentials, so the Data Access audit logs record the writes under that account; the stub
-    pipeline with the crowd module; and a recorder with no chain and no HMAC key. The scripts
-    need no key: a history entry they write takes the post's pseudonym from the post's tail
-    entry, and a recorder without the key refuses to compute one."""
+    pipeline with the crowd module; and a recorder with no chain. A history entry a script writes
+    takes the post's pseudonym from the post document, as every entry does (C.8)."""
     logs.configure(settings.log_level)
     store = default_store(settings)
     pipeline = Pipeline()
     pipeline.settings = settings
-    recorder = ChainRecorder(NoChain(), store, Keys(), settings)
+    recorder = ChainRecorder(NoChain(), store, settings)
     return Service(settings, store, pipeline, recorder)
 
 
@@ -176,7 +155,7 @@ def create_app(
     sleep=None,
 ) -> FastAPI:
     settings = settings or Settings()
-    keys = keys_for(settings, keys or Keys.from_environment())
+    keys = keys or Keys.from_environment()
     logs.configure(settings.log_level)
     metrics = Metrics()
     store = store or default_store(settings)
@@ -199,7 +178,7 @@ def create_app(
     pipeline.metrics = metrics
     # `sleep` is the chain jobs' pause between two asks for a receipt (time.sleep by default).
     recorder = ChainRecorder(
-        chain or default_chain(settings, keys), store, keys, settings, clock, metrics, sleep
+        chain or default_chain(settings, keys), store, settings, clock, metrics, sleep
     )
     service = Service(
         settings,

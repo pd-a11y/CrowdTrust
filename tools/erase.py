@@ -9,7 +9,8 @@ section 9).
 `author <handle>` writes the author's tombstone, {handle, removed}, then erases each of the author's
 posts; `post <post_id>` erases one post, such as a pasted text a report asked to remove. Erasing a
 post rewrites its history entries as tombstones that keep their leaves in the Merkle log, and
-deletes its document, its k_post and its votes, in one transaction (4.1.8, C.3).
+deletes its document, which holds its pseudonym (post_key), and its votes, in one transaction
+(4.1.8.5, C.3).
 
 Without `--yes` it reads what it would erase (the posts, their entries and votes, and the writes
 each takes) and writes nothing. A post too large for one transaction is reported and not erased.

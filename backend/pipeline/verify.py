@@ -1,26 +1,31 @@
-"""The outsider's check of the audit trail (system design 4.1.8, figure 4.14), steps one to four,
+"""The outsider's check of the audit trail (system design 4.1.8.2, figure 4.9), steps one to four,
 as functions of public data: the tests run them against the fake chain, and tools/verify_audit.py
 runs them against the API and Sepolia.
 
 Step 1 reads the history; step 2 finds each closed entry's ScoreRecorded event and reports how long
 after the entry the block recorded it; step 3 recomputes the entry's hash from the entry's fields
-and the event's vote counts; step 4 rebuilds the Merkle log day by day and compares each day's root
-and count with its DayRecorded event. A removed post's entries are tombstones: their leaves, marked
-erased, are checked by their place in the log only, and step 4 reports how many there are, so a
-lawful erasure is told apart from tampering (4.1.8).
+and the event's vote counts; step 4 rebuilds one day's Merkle tree from the day's own leaves and
+compares its root and count with the day's anchor and its DayRecorded event (one tree a day,
+figure 4.13). A removed post's entries are tombstones: their leaves, marked erased, are checked by
+their place in the day's list only, and step 4 reports how many there are, so a lawful erasure is
+told apart from tampering (4.1.8).
 
-After a database restore the contract is replaced (4.2.5, table 4.14 R16), so the record can span
-more than one contract: each is a `Segment`, the contract and the first day whose root it holds.
-Steps 2 and 3 take an entry's event from whichever contract holds it; step 4 takes each day's root
-from the contract whose segment covers the day. What an earlier contract holds after the next one
-began (entries the restore lost, roots it superseded) is reported as information, never a failure.
+The check reads one contract at a time (4.2.5.4). After a database restore, or a new signing key,
+the service records on a new contract, and the events of the old one stay valid for the period
+they cover. An entry, or a day's root, whose transaction went to another contract is reported as
+recorded there and fails no step: the check of that contract checks it. Which transactions went
+elsewhere only a node can say: `transactions_to_ask` lists the ones the check needs to know about,
+and the caller passes those the node placed on another contract as `elsewhere`, each with that
+contract's address. A transaction the node does not know, or one sent to this contract without its
+event, is not among them, and fails.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime
 
 from ..times import day_of
-from .audit import CAUSES, ZERO, MerkleLog, audit_fields, entry_hash, leaf_hash, unix_seconds
+from .audit import CAUSES, ZERO, audit_fields, entry_hash, leaf_hash, merkle_root, unix_seconds
 
 # Table 4.10: an entry waiting for the chain longer than this is late. The script reports it
 # (4.1.8: the lag between the block's time and the entry's); it fails no step.
@@ -59,16 +64,25 @@ def _waiting(seq: int, entry: dict, now: datetime) -> Finding:
     return Finding(2, True, detail, late)
 
 
-def check_history(history: dict, events: list[dict], now: datetime | None = None) -> list[Finding]:
+def check_history(
+    history: dict,
+    events: list[dict],
+    now: datetime | None = None,
+    elsewhere: Mapping[str, str] | None = None,
+) -> list[Finding]:
     """Steps 1 to 3 for one post.
 
-    `history` is the GET /posts/{id}/history body; `events` are decoded ScoreRecorded events (field
-    names as the contract emits them). Step 2 compares the event's fields with the entry (the vote
-    counts are the event's alone, and step 3 checks them through the hash) and reports the seconds
-    between the entry's time and the block's, marked late beyond two hours. A pending entry (no
-    event yet, or an event under two confirmations) is reported, not failed, with how long it has
-    waited when `now` is given; an entry marked on_chain without its event fails step 2.
+    `history` is the GET /posts/{id}/history body; `events` are the decoded ScoreRecorded events of
+    the contract checked (field names as the contract emits them). Step 2 compares the event's
+    fields with the entry (the vote counts are the event's alone, and step 3 checks them through the
+    hash) and reports the seconds between the entry's time and the block's, marked late beyond two
+    hours. A pending entry (no event yet, or an event under two confirmations) is reported, not
+    failed, with how long it has waited when `now` is given. An entry marked on_chain without its
+    event on this contract fails step 2, unless its transaction is in `elsewhere`, the
+    transactions that went to another contract with that contract's address: it is then reported
+    as recorded there, and its hash is left to the check of that contract.
     """
+    elsewhere = elsewhere or {}
     findings: list[Finding] = []
     key = history["post_key"]
     scores = [e for e in events if "postKey" in e]
@@ -83,14 +97,19 @@ def check_history(history: dict, events: list[dict], now: datetime | None = None
             continue
         event = by_hash.get(entry["entry_hash"])
         if event is None:
-            if entry["chain_status"] == "on_chain":
-                findings.append(
-                    Finding(2, False, f"seq {seq}: no ScoreRecorded event on the chain")
-                )
-            else:
+            if entry["chain_status"] != "on_chain":
                 findings.append(Finding(2, True, f"seq {seq}: pending, not on the chain yet"))
                 if now is not None:
                     findings.append(_waiting(seq, entry, now))
+            elif entry["tx_hash"] in elsewhere:
+                where = elsewhere[entry["tx_hash"]]
+                findings.append(
+                    Finding(2, True, f"seq {seq}: recorded on another contract, {where}")
+                )
+            else:
+                findings.append(
+                    Finding(2, False, f"seq {seq}: no ScoreRecorded event on this contract")
+                )
             prev = entry["entry_hash"]
             continue
         same = (
@@ -122,68 +141,83 @@ def check_history(history: dict, events: list[dict], now: datetime | None = None
     return findings
 
 
-def check_days(days: list[dict], day_events: dict[str, dict]) -> list[Finding]:
-    """Step 4: the log rebuilt from the first day on.
+def check_day(
+    body: dict, events: list[dict], elsewhere: Mapping[str, str] | None = None
+) -> list[Finding]:
+    """Step 4 for one day: the day's tree rebuilt from its own leaves (4.1.8.7, figure 4.13).
 
-    `days` are GET /audit/{day} bodies, any order; `day_events` maps YYYY-MM-DD to the decoded
-    DayRecorded event. Every day has its anchor (one per day, back-filled in date order), so the
-    days must follow one another with none missing; each must continue the previous one's count,
-    and its root and count must equal what its leaves give and what the chain holds.
+    `body` is the GET /audit/{day} body and `events` the day's DayRecorded events on the contract
+    checked (events_of_day). The leaves, in the body's order, must give the body's count and root
+    and the event's; a day without leaves gives 0 and the empty tree's root, SHA-256 of the empty
+    string. An erased leaf (a removed post's entry, 4.1.8) has no post_key: it is a leaf by its
+    hash at its place in the list like any other, and the day's first finding gives how many
+    there are, so a lawful erasure is reported and never taken for tampering.
 
-    An erased leaf (a removed post's entry, 4.1.8) has no post_key: it joins the log by its hash
-    at its place in the day's list, like any other leaf, and no event is looked up for it. Each
-    day with erased leaves gives one finding with their number, and the findings end with the
-    total, so a lawful erasure is reported and never taken for tampering.
+    The service records a day's root once on a contract, so a contract holding more than one root
+    for the day fails, each of them compared and reported: which of them is meant, the contract
+    does not say. A day on chain without its event on this contract fails, unless its transaction
+    is in `elsewhere`, the transactions that went to another contract with that contract's
+    address: it is then reported as recorded there. A day whose root is not on chain yet is
+    reported, not failed.
     """
-    findings: list[Finding] = []
-    log = MerkleLog()
-    previous = None
-    total_erased = 0
-    for day in sorted(days, key=lambda d: d["day"]):
-        label = day["day"]
-        if previous is not None and label != _next_day(previous):
-            findings.append(Finding(4, False, f"{label}: the day before it has no anchor"))
-        previous = label
-        if day["leaves_before"] != log.count:
-            findings.append(Finding(4, False, f"{label}: leaves_before does not continue the log"))
-        for leaf in day["leaves"]:
-            log.append(leaf_hash(leaf["entry_hash"]))
-        erased = erased_leaves(day)
-        total_erased += erased
-        if erased:
-            findings.append(Finding(4, True, f"{label}: {erased} entries erased"))
-        rebuilt = log.count == day["entry_count"] and log.root().hex() == day["merkle_root"]
+    elsewhere = elsewhere or {}
+    label = body["day"]
+    leaves = [leaf_hash(leaf["entry_hash"]) for leaf in body["leaves"]]
+    count, root = len(leaves), merkle_root(leaves).hex()
+    findings = [Finding(4, True, f"{label}: {erased_leaves(body)} entries erased")]
+    rebuilt = count == body["entry_count"] and root == body["merkle_root"]
+    findings.append(
+        Finding(4, rebuilt, f"{label}: the root {'rebuilds' if rebuilt else 'does not rebuild'}")
+    )
+    if len(events) > 1:
         findings.append(
             Finding(
-                4, rebuilt, f"{label}: the root {'rebuilds' if rebuilt else 'does not rebuild'}"
+                4,
+                False,
+                f"{label}: this contract holds {len(events)} roots for the day, and the service "
+                "records one",
             )
         )
-        event = day_events.get(label)
-        if event is None:
-            if day["chain_status"] == "on_chain":
-                findings.append(Finding(4, False, f"{label}: no DayRecorded event on the chain"))
-            else:
-                findings.append(Finding(4, True, f"{label}: pending, not on the chain yet"))
-            continue
-        recorded = (
-            int(event["entryCount"]) == log.count and _hex(event["merkleRoot"]) == log.root().hex()
-        )
+    for event in events:
+        recorded = int(event["entryCount"]) == count and _hex(event["merkleRoot"]) == root
         findings.append(
             Finding(
                 4, recorded, f"{label}: the chain's root {'matches' if recorded else 'differs'}"
             )
         )
-    findings.append(Finding(4, True, f"{total_erased} entries erased in all"))
+    if events:
+        return findings
+    if body["chain_status"] != "on_chain":
+        findings.append(Finding(4, True, f"{label}: pending, not on the chain yet"))
+    elif body["tx_hash"] in elsewhere:
+        where = elsewhere[body["tx_hash"]]
+        findings.append(Finding(4, True, f"{label}: recorded on another contract, {where}"))
+    else:
+        findings.append(Finding(4, False, f"{label}: no DayRecorded event on this contract"))
     return findings
+
+
+def transactions_to_ask(
+    history: dict, events: list[dict], body: dict | None, day_events: list[dict]
+) -> list[str]:
+    """The transactions whose contract the check needs to know, each once: those of the post's
+    entries marked on_chain whose event `events` does not hold, and that of the day's root when
+    `body` has it on chain and `day_events`, the day's DayRecorded events, are none. The rest are
+    matched on this contract."""
+    held = {_hex(e["entryHash"]) for e in events if "postKey" in e}
+    asked = {
+        entry["tx_hash"]
+        for entry in history["entries"]
+        if entry["chain_status"] == "on_chain" and entry["entry_hash"] not in held
+    }
+    if body is not None and not day_events and body["chain_status"] == "on_chain":
+        asked.add(body["tx_hash"])
+    return sorted(tx for tx in asked if tx)
 
 
 def erased_leaves(day: dict) -> int:
     """How many of a GET /audit/{day} body's leaves are erased."""
     return sum(1 for leaf in day["leaves"] if leaf.get("erased"))
-
-
-def _next_day(day: str) -> str:
-    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 
 
 def passed(findings: list[Finding]) -> bool:
@@ -201,101 +235,13 @@ def day_label(day: int) -> str:
     return f"{text[:4]}-{text[4:6]}-{text[6:]}"
 
 
+def events_of_day(day_events: list[dict], day: str) -> list[dict]:
+    """The DayRecorded events of `day` (YYYY-MM-DD) among a contract's, in the contract's order:
+    one, or none while the day's root is not on this contract."""
+    return [event for event in day_events if day_label(event["day"]) == day]
+
+
 def malaysian_day(at: int) -> str:
     """The Malaysian day (4.1.4) of a ScoreRecorded event's `at`, in Unix seconds: the event
     carries no day of its own, and an entry's day is the day of its time."""
     return day_of(datetime.fromtimestamp(int(at), UTC))
-
-
-# ---- more than one contract (4.2.5: a restore replaces the contract)
-
-
-@dataclass(frozen=True)
-class Segment:
-    """One contract of the audit trail and the first day (YYYY-MM-DD, Malaysian) whose root it
-    holds. The contract in use from the beginning has no first day; each later one starts on the
-    day after the last one whose root the contract before it holds as the database has it, and
-    the log's count goes on from there (tools/lost_entries.py prints that day).
-    """
-
-    address: str
-    first_day: str | None = None
-
-
-def segment_of(segments: list[Segment], day: str) -> int:
-    """The index of the segment that covers `day`: the last one whose first day is on or before
-    it, or the first segment for a day before every later one began."""
-    covering = 0
-    for index, segment in enumerate(segments):
-        if segment.first_day is not None and segment.first_day <= day:
-            covering = index
-    return covering
-
-
-def roots_by_segment(segments: list[Segment], day_events: list[list[dict]]) -> dict[str, dict]:
-    """Step 4's DayRecorded event of each day, by YYYY-MM-DD, taken from the contract whose
-    segment covers the day. `day_events[i]` are the events of `segments[i]`'s contract; a root an
-    earlier contract holds for a day a later one covers is left out (`superseded_roots`)."""
-    chosen = {}
-    for index, events in enumerate(day_events):
-        for event in events:
-            label = day_label(event["day"])
-            if segment_of(segments, label) == index:
-                chosen[label] = event
-    return chosen
-
-
-def lost_after_restore(
-    segments: list[Segment], score_events: list[list[dict]], history: dict
-) -> list[str]:
-    """For one post: the ScoreRecorded events of an earlier contract, timed on or after the next
-    contract's first day, whose hash is no entry of the history. They were recorded before the
-    restore and the restored database no longer has them (4.2.5, the third layer). Information:
-    it fails no step. `score_events[i]` are the post's events on `segments[i]`'s contract."""
-    hashes = {e["entry_hash"] for e in history["entries"] if e["entry_hash"]}
-    notes = []
-    for index, events in enumerate(score_events[:-1]):
-        start = segments[index + 1].first_day
-        for event in events:
-            day = malaysian_day(event["at"])
-            if day >= start and _hex(event["entryHash"]) not in hashes:
-                notes.append(
-                    f"{day}: the entry {_hex(event['entryHash'])} on {segments[index].address} "
-                    "was recorded before the restore; no longer in the history"
-                )
-    return notes
-
-
-def superseded_roots(segments: list[Segment], day_events: list[list[dict]]) -> list[str]:
-    """The days from a later contract's first day on for which an earlier contract also holds a
-    root: the restore superseded those roots, and step 4 reads the later contract's.
-    Information: it fails no step."""
-    notes = []
-    for index, events in enumerate(day_events[:-1]):
-        start = segments[index + 1].first_day
-        for event in events:
-            label = day_label(event["day"])
-            if label >= start:
-                notes.append(
-                    f"{label}: the root on {segments[index].address} was superseded by the restore"
-                )
-    return notes
-
-
-def collect_days(fetch, day: str, limit: int = 3660) -> list[dict]:
-    """The GET /audit/{day} bodies from the first anchor up to `day`, oldest first, walking back
-    one day at a time; the walk ends at the anchor with no leaves before it. Every day has an
-    anchor, so the walk also stops at a day without one (None), and the day after it then fails
-    step 4, as it does not start the log. Empty when `day` itself has none.
-    """
-    current = date.fromisoformat(day)
-    found = []
-    for _ in range(limit):
-        body = fetch(current.isoformat())
-        if body is None:
-            break
-        found.append(body)
-        if body["leaves_before"] == 0:
-            break
-        current -= timedelta(days=1)
-    return list(reversed(found))

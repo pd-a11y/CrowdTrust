@@ -36,7 +36,7 @@ Three more, for things that should not happen at all (not rows of table 4.10):
 | the TTL missed rate-limit records | any `expired_rate_limits_deleted` event | the TTL policy on `rate_limits` (Firestore, TTL) | section 1 |
 | an unhandled error | any `unhandled_error` event | its `kind`; the request lines at 503 | section 1 |
 
-The nightly audit check is not an alert policy: it is the GitHub Actions workflow "Nightly audit check" (`.github/workflows/audit-nightly.yml`), which runs the outsider's check of `docs/chain/README.md` every night at 01:30 Malaysian time, and a failed run is its alarm. GitHub sends the failure of a scheduled run to the person who last changed the workflow's schedule, so the person on call watches the repository's Actions tab as well. The run's summary has the steps' lines: a failed step 1 to 3 names the example post's entry, a failed step 4 the day whose root differs; a day "not closed yet" means the daily job did not anchor it (Cloud Scheduler's last runs, the chain jobs' `run_summary`). A summary that says the check stopped before its steps, with "the chain could not be read" in the run's log, means the Sepolia node refused a query or did not answer: when the node's plan takes fewer blocks in one query than the check asks for, set `CHAIN_LOG_SPAN` in `config/prod.env` (`docs/chain/README.md`, "Checking the record"); when the line says HTTP 429 on every attempt, the node refused GitHub's machine for its rate, whatever the check's pace, and says nothing about the record: run the workflow again from the Actions tab, which takes another machine. Each failure is an incident (section 5), and the readiness list's item 10 starts again from zero (`docs/readiness.md`).
+The nightly audit check is not an alert policy: it is the GitHub Actions workflow "Nightly audit check" (`.github/workflows/audit-nightly.yml`), which runs the outsider's check of `docs/chain/README.md` every night at 01:30 Malaysian time, on the contract in use, and a failed run is its alarm. GitHub sends the failure of a scheduled run to the person who last changed the workflow's schedule, so the person on call watches the repository's Actions tab as well. The run's summary has the steps' lines: a failed step 1 to 3 names the example post's entry, a failed step 4 the day whose root differs, or for which the contract holds more than one root (the service records a day's root once on a contract); a day "not closed yet" means the daily job did not anchor it (Cloud Scheduler's last runs, the chain jobs' `run_summary`). A summary that says the check stopped before its steps, with "the chain could not be read" in the run's log, means the Sepolia node refused a query or did not answer: when the node's plan takes fewer blocks in one query than the check asks for, set `CHAIN_LOG_SPAN` in `config/prod.env` (`docs/chain/README.md`, "Checking the record"); when the line says HTTP 429 on every attempt, the node refused GitHub's machine for its rate, whatever the check's pace, and says nothing about the record: run the workflow again from the Actions tab, which takes another machine. Each failure is an incident (section 5), and the readiness list's item 10 starts again from zero (`docs/readiness.md`).
 
 What the alerts miss, and what they only approximate:
 
@@ -95,10 +95,14 @@ The CD run's summary prints both commands with the services' names. The next mer
 
 ## 4. Key rotation
 
-Which service reads which key (4.1.7): `crowdtrust-api` reads `audit-hmac-key` and `factcheck-api-key`; `crowdtrust-jobs` reads all four, so `chain-private-key` and `chain-rpc-url` never reach the public process. Neither service starts without the HMAC key when it uses Firestore.
+Which service reads which key (4.1.7): `crowdtrust-api` reads `factcheck-api-key`; `crowdtrust-jobs` reads all three, so `chain-private-key` and `chain-rpc-url` never reach the public process. A post's pseudonym is random and kept with the post (4.1.8.5): no key stands behind it, and a service starts with none of the three.
 
-- The fact-check API key, the RPC URL, the HMAC key: add a version in Secret Manager, then deploy a revision of every service that reads it (a merge, or `gcloud run services update <service> … --update-env-vars DEPLOYED_AT=$(date +%s)`); a service reads its secrets once at start. A post's pseudonym does not change in the post's life, so a new HMAC key is for the posts first checked after it: the earlier ones keep theirs, in their later entries too, and the outsider's check, which reads the pseudonym from the post's history and needs no key, holds for both (4.1.8).
-- The signing key: the contract's recorder is immutable, so a new key means a new contract: `python chain/deploy.py` with the new key, the address into `config/prod.env` and `docs/chain/README.md`, the key into `chain-private-key`. It is a contract change, so it is done in maintenance mode (section 2): with the jobs paused, no root goes to the old contract after its last day is read. In the same `config/prod.env`, `CHAIN_AUDIT_CONTRACTS` takes both contracts for the nightly audit check, `<the old contract> <the new contract>@<first day>` (`docs/chain/README.md`, "After a database restore": a new signing key takes the same line). The first day is the day after the last one whose root the old contract holds. The restore's report prints it for any old contract, in its line "The new contract's first day", and after a rotation it lists nothing lost: `CHAIN_RPC_URL=<the RPC URL> python tools/lost_entries.py --env config/prod.env --contract <the old contract> --from-block <its deployment block> --since <today>`, signed in as in section 6, step 2. The same day goes into the new contract's row in `docs/chain/README.md`. Without the two contracts the nightly check names the new one alone and fails on the days the old one holds.
+- The fact-check API key, the RPC URL: add a version in Secret Manager, then deploy a revision of every service that reads it (a merge, or `gcloud run services update <service> … --update-env-vars DEPLOYED_AT=$(date +%s)`); a service reads its secrets once at start.
+- The signing key: the contract's recorder is immutable, so a new key means a new contract (`docs/chain/README.md`, "After a restore or a new signing key"): `python chain/deploy.py` with the new key, the key into `chain-private-key`, and one pull request that sets the new contract's address and deployment block in `config/prod.env`, `CHAIN_CONTRACT_ADDRESS` and `CHAIN_FIRST_BLOCK` together, and adds its row to the table of contracts in `docs/chain/README.md`. It is a contract change, so it is done in maintenance mode (section 2): with the jobs paused, nothing is sent until the revisions that use the new contract run. The nightly audit check then reads the new contract alone. The new contract's first day is the day of its first `DayRecorded` event, and the old contract's last day the day before it: once that event is mined, both days go into the table. The old contract's events stay valid for the days they cover, and it is checked on its own, from its own deployment block, with a day it holds:
+
+  ```bash
+  python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract <the old contract> --from-block <its deployment block> https://x.com/<user>/status/<id> --day <a day it holds>
+  ```
 
 ## 5. Incidents
 
@@ -116,7 +120,7 @@ A "Report a problem" with the option `different_claim` says a fact-check was mat
    export GOOGLE_CLOUD_PROJECT=<the project of config/prod.env's GCP_PROJECT_ID>
    ```
 
-   Run from a shell without the service's variables (no `CROWDTRUST_STORE` or `AUDIT_HMAC_KEY` of your own): the script loads production's settings itself.
+   Run from a shell without the service's variables (no `CROWDTRUST_STORE` of your own): the script loads production's settings itself.
 3. See what the correction would do; nothing is written:
 
    ```bash
@@ -133,7 +137,7 @@ A "Report a problem" with the option `different_claim` says a fact-check was mat
    One transaction writes a history entry of cause `correction` (4 on the chain; the next batch run sends it), puts the score back to the blended index (first dropping the votes of accounts voided since the verdict, `votes_voided` in the output: section 8), takes back the voters' and the author's settled reputation, adds the fact-check to the post's excluded claims (a later recheck that finds it stores nothing found) and keeps voting closed until the next Malaysian day, so the day still has one votes entry (I5). The recheck goes on for the rest of the thirty days.
 5. Record the incident in `docs/incidents/` (section 5): the report, what you checked, the post, the script's output, and the time.
 
-The script writes through the store with your credentials, not through the API: the Data Access audit logs of Firestore record the writes under your account (C.2). Maintenance mode (section 2), which holds the routes, does not hold the script, and none is needed: the correction is one transaction, so a vote or a recheck on the same post comes either before it or after it. The script needs no key: the pseudonym comes from the post's history.
+The script writes through the store with your credentials, not through the API: the Data Access audit logs of Firestore record the writes under your account (C.2). Maintenance mode (section 2), which holds the routes, does not hold the script, and none is needed: the correction is one transaction, so a vote or a recheck on the same post comes either before it or after it. The script needs no key: the entry takes the post's pseudonym from the post document.
 
 ## 7. A personal-data breach
 
@@ -147,8 +151,9 @@ The script writes through the store with your credentials, not through the API: 
 
 2. Rotate the keys (section 4). Which of them depends on what leaked; what each rotation does:
    - the fact-check API key (`factcheck-api-key`) and the node's address (`chain-rpc-url`): a new version in Secret Manager replaces the old one, and the next revision reads it; nothing else changes;
-   - the signing key (`chain-private-key`): the contract's recorder is immutable, so a new signing key means a new contract (`python chain/deploy.py`, its address in `config/prod.env` and `docs/chain/README.md`, and both contracts in `CHAIN_AUDIT_CONTRACTS`, as section 4 says); the old contract's events stay valid for the days they cover;
-   - the HMAC key (`audit-hmac-key`): a new version is for the posts first checked after it; every earlier post keeps the pseudonym made under the old key, in its later entries too, and the outsider's check needs no key (4.1.8). So a rotation does not protect the earlier posts again: once one of them is removed, whoever holds the old key still needs the post's `k_post`, which no route returns (table 4.3) and the removal deletes, to tie its events to it.
+   - the signing key (`chain-private-key`): the contract's recorder is immutable, so a new signing key means a new contract (`python chain/deploy.py`, its address and deployment block in `config/prod.env` and `docs/chain/README.md`, and the old contract checked on its own, as section 4 says); the old contract's events stay valid for the days they cover.
+
+   No key stands behind a post's pseudonym, which is random and kept with the post (4.1.8.5), so there is none to rotate for it.
 3. Tell the Personal Data Protection Commissioner within 72 hours.
 4. Where the breach causes or may cause significant harm to the people whose data it is, tell them too, within seven days after telling the Commissioner.
 5. Record it (section 5): what leaked, from where and when, which keys were rotated, and when the Commissioner and the people concerned were told.
@@ -209,11 +214,11 @@ Running the removal. From a plain shell (no `CROWDTRUST_STORE` of its own), sign
 python tools/erase.py author <handle> --env config/prod.env
 ```
 
-then the same with `--yes`. For a pasted text, `post <post_id>` (the `text:` id the report names) in place of `author <handle>`. The author's tombstone, `{handle, removed}`, is written first; then each post is erased in one transaction: its history entries become tombstones that keep their leaves in the Merkle log, and its document, its `k_post` and its votes are deleted. A post too large for one transaction (2E + V + 1 writes above 500: E history entries, V votes) is printed and not erased; the exit status is then 1. A run that stops half-way is run again: it writes the same tombstone and finds only the posts not yet erased.
+then the same with `--yes`. For a pasted text, `post <post_id>` (the `text:` id the report names) in place of `author <handle>`. The author's tombstone, `{handle, removed}`, is written first; then each post is erased in one transaction: its history entries become tombstones that keep their leaves in their days' trees, and its document and its votes are deleted. A post too large for one transaction (2E + V + 1 writes above 500: E history entries, V votes) is printed and not erased; the exit status is then 1. A run that stops half-way is run again: it writes the same tombstone and finds only the posts not yet erased.
 
 The script writes through the store, not through the API, so maintenance mode (section 2), which holds the routes, does not hold it, and it needs none: each post is erased in one transaction, which a vote or a check of the same post either precedes or follows, and the author's tombstone is written before any post, so a check meanwhile already scores the author as removed.
 
-Afterwards. Run the removal once more without `--yes`: it must report 0 posts. A check of one of the author's posts that was running during the removal can leave that post behind, and the same command with `--yes` erases it. Then run the outsider's check (`tools/verify_audit.py`) on any other post, with `--day` yesterday and `--from-block` the contract's deployment block (`docs/chain/README.md`): every step passes, and step 4 prints the erased entries of each day and in all. The removed posts answer 404; a later check of one of them starts again with a new `k_post`, so a new pseudonym and history, and scores the author as removed. The events already on the chain stay; nobody can tie them to the post once its `k_post` is gone. The removal is complete once the backups' and PITR's retention has passed (4.2.5). Record the request and the run in `docs/incidents/` (section 5), without the handle, the text or a link; the author may then delete the proof post.
+Afterwards. Run the removal once more without `--yes`: it must report 0 posts. A check of one of the author's posts that was running during the removal can leave that post behind, and the same command with `--yes` erases it. Then run the outsider's check (`tools/verify_audit.py`) on any other post, with `--contract` the contract in use, `--from-block` its deployment block (`docs/chain/README.md`) and `--day` a finished day on which an erased post had an entry: every step passes, and step 4 prints how many of the day's entries are erased. The removed posts answer 404; a later check of one of them starts again as a new post, with a new pseudonym and history, and scores the author as removed. The events already on the chain stay; with the post's document gone and its entries tombstones, nothing in the database ties them to the post (4.1.8.5). The removal is complete once the backups' and PITR's retention has passed (4.2.5). Record the request and the run in `docs/incidents/` (section 5), without the handle, the text or a link; the author may then delete the proof post.
 
 ## 10. Restoring the database
 
@@ -246,35 +251,36 @@ What users see meanwhile: maintenance mode, every route 503 with `Retry-After: 3
    infra/01-project.sh
    ```
 
-5. A new contract. The restored database is older than the chain: its history numbers and its count of leaves go back, so its entries and roots no longer continue what is on the chain. The log starts another segment on a new contract from the restore moment; the old contract's events stay valid for the time they cover (4.2.5, `docs/chain/README.md`):
+5. A new contract. The restored database is older than the chain: its history numbers go back, so what it records from now on would not continue what the old contract holds (4.2.5.4). Verification does not join the two contracts: the old contract's events stay valid for the days they cover, and each contract is checked on its own (`docs/chain/README.md`, "After a restore or a new signing key"):
 
    ```bash
    CHAIN_RPC_URL=<the RPC URL> CHAIN_PRIVATE_KEY=<the signing key> python chain/deploy.py
    ```
 
-   Its address as `CHAIN_CONTRACT_ADDRESS` in the same `config/prod.env`. Note the block of the deployment transaction, which the explorer's page of that transaction shows: it goes into the table of step 7.
-6. The lost entries: the `ScoreRecorded` events of the old contract whose entry the restored database does not hold. Their scores and vote totals can be read back from the events; who voted cannot. `--since` is the Malaysian day of the backup, or of the minute, restored to; `--from-block` is the old contract's deployment block, from the table of contracts in `docs/chain/README.md`; the tool reads the chain with no key, through the RPC node the service uses, and writes nothing (`docs/chain/README.md`, "After a database restore"):
+   In the same `config/prod.env`, `CHAIN_CONTRACT_ADDRESS` and `CHAIN_FIRST_BLOCK` together: its address, and the block of its deployment transaction, which the explorer's page of that transaction shows. The nightly audit check reads the contract in use from that block. The block goes into the table of step 7 too.
+6. The lost entries: the `ScoreRecorded` events of the old contract whose entry the restored database does not hold. Their scores and vote totals can be read back from the events; who voted cannot. `--since` is the Malaysian day of the backup, or of the minute, restored to; `--from-block` is the old contract's deployment block, from the table of contracts in `docs/chain/README.md`; the tool reads the chain with no key, through the RPC node the service uses, and writes nothing (`docs/chain/README.md`, "After a restore or a new signing key"):
 
    ```bash
    CHAIN_RPC_URL=<the RPC URL> python tools/lost_entries.py --env config/prod.env --contract <the old contract> --from-block <its deployment block> --since <YYYY-MM-DD>
    ```
 
-   It prints each lost entry, the days whose roots the new contract will hold instead, and the new contract's first day.
-7. The contracts' table in `docs/chain/README.md`: a row for the new contract, with its deployment block, the first day step 6 printed and "database restore" as the reason. In the same `config/prod.env`, `CHAIN_AUDIT_CONTRACTS` takes both contracts for the nightly audit check, `<the old contract> <the new contract>@<first day>` (`docs/chain/README.md`, "After a database restore").
-8. The pull request with the three files. Its merge deploys, in CD's step 4, the rules, the indexes and the TTL policies to the new database (a backup holds no TTL policy and no security rules, C.8), then revisions of both services that use the new database and the new contract; once the smoke test passes they take the traffic and the routes reopen.
+   It prints each lost entry, then the days whose roots the new contract will hold instead, each compared with that day's anchor alone. Against the old contract those days fail step 4 of the check, since its roots of them count what the restore lost.
+7. The contracts' table in `docs/chain/README.md`: a row for the new contract, with its deployment block, "in use" as its last day and "database restore" as the reason. Its first day, and the old row's last day, come with step 11.
+8. The pull request with the changes of steps 3, 5 and 7, in `config/prod.env` and `docs/chain/README.md`. Its merge deploys, in CD's step 4, the rules, the indexes and the TTL policies to the new database (a backup holds no TTL policy and no security rules, C.8), then revisions of both services that use the new database and the new contract; once the smoke test passes they take the traffic and the routes reopen.
 9. Maintenance off: the three jobs resume.
 
    ```bash
    infra/maintenance.sh off
    ```
 
-10. Once the next batch has run, the record checked across both contracts, on a post checked since the routes reopened, the new contract with the first day of its row:
+10. Once the daily job has recorded a day's root on the new contract (at 00:10, the first night after the routes reopened), each contract checked on its own (4.2.5.4), a run each from its own deployment block, on one post: the new contract for yesterday, the old one for a day before the backup, whose root the restored database holds as the old contract does. What a run finds recorded on the other contract it prints as recorded there, with that contract's address, and it fails nothing:
 
     ```bash
-    python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract <the old contract> --contract <the new contract>@<first day> --from-block <the old contract's deployment block> https://x.com/<user>/status/<id>
+    python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract <the new contract> --from-block <its deployment block> https://x.com/<user>/status/<id>
+    python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract <the old contract> --from-block <its deployment block> https://x.com/<user>/status/<id> --day <a day before the backup>
     ```
 
-11. The incident record (section 5): the cause, the source and the moment restored to, the new database's id, the old and the new contract, the lost entries step 6 printed, the check of step 10, and the times of steps 1 and 8.
+11. The incident record (section 5): the cause, the source and the moment restored to, the new database's id, the old and the new contract, the lost entries step 6 printed, the checks of step 10, and the times of steps 1 and 8. Its pull request also completes the table of contracts in `docs/chain/README.md`: the new contract's first day, the day of its first `DayRecorded` event, and the old contract's last day, the day before it.
 
 What comes back with the restore, and is done again: anything erased after the restore moment. An author's record or a pasted text removed since (section 9) and accounts voided since (section 8) are in the incident records: run them again. An account deleted since (`DELETE /me`) is gone from Firebase Authentication, but its record and votes are back in the restored database, and no tool here finds them: write it in the incident record as open, with the restore moment.
 

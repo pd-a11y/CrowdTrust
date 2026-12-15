@@ -46,20 +46,26 @@ def test_prod_env_holds_only_known_keys_and_no_secret():
 
 def test_a_secret_or_an_unknown_key_is_rejected(tmp_path, capsys):
     bad = tmp_path / "prod.env"
-    lines = [f"{key}=" for key in config.KNOWN] + ["AUDIT_HMAC_KEY=abc", "SOMETHING_ELSE=1"]
+    lines = [f"{key}=" for key in config.KNOWN] + ["FACTCHECK_API_KEY=abc", "SOMETHING_ELSE=1"]
     bad.write_text("\n".join(lines) + "\n", encoding="utf-8")
     assert config.main(["check"], path=bad) == 1
     err = capsys.readouterr().err
-    assert "AUDIT_HMAC_KEY" in err and "SOMETHING_ELSE" in err
+    assert "FACTCHECK_API_KEY: a secret" in err and "SOMETHING_ELSE" in err
     missing = tmp_path / "short.env"
     missing.write_text("GCP_PROJECT_ID=\n", encoding="utf-8")
     assert any(p.endswith("missing") for p in config.problems(config.read(missing)))
 
 
+def names_given(text: str) -> set[str]:
+    """The names a KEY=value text gives a value, its comments' included. A test of .env.example
+    compares these names, never the file's text, so that its failure shows no line of the file."""
+    return set(re.findall(r"\b([A-Z][A-Z0-9_]*)=", text))
+
+
 def test_the_front_end_keys_are_the_ones_env_example_describes():
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    for key in config.FRONT_END:
-        assert f"{key}=" in example, key
+    missing = sorted(set(config.FRONT_END) - names_given(example))
+    assert missing == []
 
 
 def test_the_runtime_keys_are_the_ones_the_service_reads():
@@ -94,10 +100,11 @@ def variables_no_list_knows(settings_text: str) -> list[str]:
 
 def test_env_example_carries_every_runtime_key():
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert keys_missing_from(example) == []
+    missing = keys_missing_from(example)
+    assert missing == []
     # A copy without one key is caught.
-    broken = example.replace("PUBLIC_TIMEOUT_S=", "")
-    assert keys_missing_from(broken) == ["PUBLIC_TIMEOUT_S"]
+    missing = keys_missing_from(example.replace("PUBLIC_TIMEOUT_S=", ""))
+    assert missing == ["PUBLIC_TIMEOUT_S"]
 
 
 def test_every_variable_the_settings_read_is_a_known_key():
@@ -133,7 +140,7 @@ def test_the_derived_names_follow_the_project():
     assert names["IMAGE"] == "asia-southeast1-docker.pkg.dev/crowdtrust-test/crowdtrust/api"
     assert names["SERVICE_URL"] == "https://crowdtrust-api-123456.asia-southeast1.run.app"
     assert names["JOBS_SERVICE_URL"] == "https://crowdtrust-jobs-123456.asia-southeast1.run.app"
-    assert names["SECRET_BINDINGS"].startswith("AUDIT_HMAC_KEY=audit-hmac-key:latest,")
+    assert names["SECRET_BINDINGS"] == "FACTCHECK_API_KEY=factcheck-api-key:latest"
 
 
 def test_the_two_services_have_the_values_of_c4():
@@ -155,14 +162,18 @@ def test_the_role_is_never_in_prod_env():
 
 @pytest.mark.threat("secret_leak")
 def test_each_service_reads_only_its_secrets():
-    """4.1.7: the public service the HMAC key and the fact-check key, the internal one all four."""
+    """4.1.7: the public service the fact-check key, the internal one all three; neither the key
+    the posts' pseudonyms were once derived from, which no service reads now (4.1.8.5)."""
     names = config.names(NAMED)
 
     def secrets(bindings):
         return {pair.split("=", 1)[1].removesuffix(":latest") for pair in bindings.split(",")}
 
-    assert secrets(names["SECRET_BINDINGS"]) == {"audit-hmac-key", "factcheck-api-key"}
+    assert secrets(names["SECRET_BINDINGS"]) == {"factcheck-api-key"}
     assert secrets(names["JOBS_SECRET_BINDINGS"]) == set(config.SECRETS)
+    assert len(config.SECRETS) == 3
+    assert not set(config.RETIRED_SECRETS) & set(config.SECRETS)
+    assert not set(config.RETIRED_SECRETS.values()) & set(config.SECRETS.values())
 
 
 def test_the_revisions_environment_has_the_settings_and_never_a_secret():
@@ -409,12 +420,6 @@ def test_traffic_moves_only_after_both_revisions_and_the_smoke_test():
         assert f"update-traffic {service} --region $GCP_REGION --to-revisions" in texts[switch]
 
 
-def test_the_secrets_step_keeps_the_hmac_rule_for_both_services():
-    step = next(text for text in runs() if "JOBS_SECRET_BINDINGS=" in text)
-    assert 'bound "$SECRET_BINDINGS"' in step and 'bound "$JOBS_SECRET_BINDINGS"' in step
-    assert "*AUDIT_HMAC_KEY=*" in step
-
-
 def test_a_service_that_does_not_exist_is_created_with_the_traffic():
     """gcloud run deploy refuses --no-traffic for a new service: CD looks first."""
     step = next(text for text in runs() if "PUBLIC_EXISTS=" in text)
@@ -522,13 +527,8 @@ def test_the_scheduler_targets_the_internal_service_with_its_timeout():
     assert script.index('services describe "$CLOUD_RUN_JOBS_SERVICE"') < script.index("job() {")
 
 
-def test_the_public_service_account_reads_two_secrets_only():
-    script = (ROOT / "infra" / "02-secrets.sh").read_text(encoding="utf-8")
-    public = script.index("for name in audit-hmac-key factcheck-api-key; do")
-    assert script[public:].splitlines()[1].strip() == 'accessor "$name" "$RUN_SERVICE_ACCOUNT"'
-    assert script.count('accessor "$name" "$RUN_SERVICE_ACCOUNT"') == 1
-    assert 'accessor "$name" "$JOBS_SERVICE_ACCOUNT"' in script
-    assert "remove-iam-policy-binding" in script
+def test_each_service_account_has_only_its_roles():
+    """Which secrets each account reads is infra/02-secrets.sh's, run below."""
     project = (ROOT / "infra" / "01-project.sh").read_text(encoding="utf-8")
     assert "ensure_service_account crowdtrust-jobs" in project
     assert '"serviceAccount:$RUN_SERVICE_ACCOUNT" roles/firebaseauth.admin' in project
@@ -895,6 +895,102 @@ def test_the_budgets_api_is_enabled_with_the_others():
     assert "billingbudgets.googleapis.com" in apis
 
 
+# ---------------------------------------------------------------- 02-secrets.sh
+
+
+def bare_env(**values: str) -> str:
+    """A config/prod.env of the project crowdtrust-test with every known key, the others empty."""
+    chosen = {
+        **dict.fromkeys(config.KNOWN, ""),
+        "GCP_PROJECT_ID": "crowdtrust-test",
+        "GCP_PROJECT_NUMBER": "123456",
+        "FREEZE": "false",
+        **values,
+    }
+    return "".join(f"{key}={value}\n" for key, value in chosen.items())
+
+
+def run_secrets(tmp_path, held: tuple[str, ...]):
+    """infra/02-secrets.sh in a copy of infra/ and config/, against a `gcloud` that logs every
+    call and whose `secrets describe` finds only the secrets in `held`. Returns the process and
+    the calls."""
+    root = tmp_path / "repo"
+    shutil.copytree(ROOT / "infra", root / "infra")
+    (root / "config").mkdir()
+    (root / "config" / "prod.env").write_text(bare_env(), encoding="utf-8", newline="\n")
+    tools, log = tmp_path / "bin", tmp_path / "gcloud.log"
+    tools.mkdir()
+    scripts = {
+        "gcloud": f'echo "$*" >> "{log.as_posix()}"\n'
+        'if [ "$1 $2" = "secrets describe" ]; then\n'
+        '  case " $HELD " in *" $3 "*) exit 0 ;; *) exit 1 ;; esac\n'
+        "fi\n",
+        "python3": f'exec "{pathlib.Path(sys.executable).as_posix()}" "$@"\n',
+    }
+    for name, body in scripts.items():
+        (tools / name).write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8", newline="\n")
+        (tools / name).chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+        "HELD": " ".join(held),
+    }
+    env.pop("CROWDTRUST_ENV_FILE", None)
+    done = subprocess.run(
+        [BASH, (root / "infra" / "02-secrets.sh").as_posix()],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return done, calls
+
+
+@needs_bash
+def test_the_three_secrets_are_made_and_each_account_reads_only_its_own(tmp_path):
+    """4.1.7: the public service's account reads the fact-check key alone, the internal one's all
+    three, and CD may list each; no other secret is made or granted."""
+    done, calls = run_secrets(tmp_path, held=())
+    assert done.returncode == 0, done.stderr
+    made = [call.split()[2] for call in calls if call.startswith("secrets create ")]
+    assert made == list(config.SECRETS)
+
+    def granted(role: str, account: str) -> list[str]:
+        return [
+            call.split()[2]
+            for call in calls
+            if call.startswith("secrets add-iam-policy-binding ")
+            and f"serviceAccount:{account}@crowdtrust-test." in call
+            and f"--role {role}" in call
+        ]
+
+    accessor = "roles/secretmanager.secretAccessor"
+    assert granted(accessor, "crowdtrust-api") == list(config.PUBLIC_SECRETS)
+    assert granted(accessor, "crowdtrust-jobs") == list(config.JOBS_SECRETS)
+    assert granted("roles/secretmanager.viewer", "crowdtrust-deploy") == list(config.SECRETS)
+    # An earlier version let the public service read the chain's secrets: they are taken away.
+    taken = [call.split()[2] for call in calls if call.startswith("secrets remove-iam-policy")]
+    assert taken == ["chain-private-key", "chain-rpc-url"]
+    retired = [name for name in config.RETIRED_SECRETS if name in done.stdout]
+    assert retired == []
+    asked = {call.split()[2] for call in calls if not call.startswith("secrets describe ")}
+    assert not asked & set(config.RETIRED_SECRETS)
+
+
+@needs_bash
+def test_a_project_set_up_before_is_told_how_to_delete_the_retired_key(tmp_path):
+    """Such a project still holds audit-hmac-key, which no service reads now (4.1.8.5): the script
+    prints the one command that deletes it, and the deleting is a person's. Run again, it makes
+    nothing that exists."""
+    done, calls = run_secrets(tmp_path, held=(*config.SECRETS, *config.RETIRED_SECRETS))
+    assert done.returncode == 0, done.stderr
+    told = [line for line in done.stdout.splitlines() if "gcloud secrets delete" in line]
+    assert len(told) == 1
+    assert told[0].endswith("gcloud secrets delete audit-hmac-key --project crowdtrust-test")
+    assert not any(call.startswith(("secrets delete", "secrets create")) for call in calls)
+
+
 # ---------------------------------------------------------------- CD: what it needs first
 
 
@@ -903,11 +999,19 @@ def workflow_steps(job: str) -> list[dict]:
     return yaml.safe_load(text)["jobs"][job]["steps"]
 
 
-def run_step(tmp_path, step: dict, files: dict[str, str], env: dict[str, str], tools=()):
+def run_step(
+    tmp_path,
+    step: dict,
+    files: dict[str, str],
+    env: dict[str, str],
+    tools=(),
+    answers: dict[str, str] | None = None,
+):
     """A step's run text, as GitHub runs it (bash -eo pipefail), in a folder holding `files` (path
     to text) and a copy of infra/, with the step's own env, then `env`, and $GITHUB_OUTPUT. On
-    PATH, `python` is this interpreter and each of `tools` a stand-in that logs its arguments.
-    Returns the process, what the step wrote to $GITHUB_OUTPUT and the stand-ins' calls."""
+    PATH, `python` is this interpreter and each of `tools` a stand-in that logs its arguments and
+    then runs its lines of `answers`, if any. Returns the process, what the step wrote to
+    $GITHUB_OUTPUT and the stand-ins' calls."""
     root = tmp_path / "checkout"
     shutil.copytree(ROOT / "infra", root / "infra")
     for path, text in files.items():
@@ -916,8 +1020,14 @@ def run_step(tmp_path, step: dict, files: dict[str, str], env: dict[str, str], t
     bin_dir, log, output = tmp_path / "bin", tmp_path / "tools.log", tmp_path / "output"
     bin_dir.mkdir()
     output.write_text("", encoding="utf-8")
+    answers = answers or {}
     scripts = {"python": f'exec "{pathlib.Path(sys.executable).as_posix()}" "$@"\n'}
-    scripts.update({tool: f'echo "{tool} $*" >> "{log.as_posix()}"\n' for tool in tools})
+    scripts.update(
+        {
+            tool: f'echo "{tool} $*" >> "{log.as_posix()}"\n' + answers.get(tool, "")
+            for tool in tools
+        }
+    )
     for name, body in scripts.items():
         (bin_dir / name).write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8", newline="\n")
         (bin_dir / name).chmod(0o755)
@@ -1008,6 +1118,105 @@ def test_the_files_check_lets_the_scripts_run_before_the_provider_exists():
     each checks the file first (infra/lib.sh): only CD refuses that state."""
     values = {**NAMED, "GCP_WORKLOAD_IDENTITY_PROVIDER": ""}
     assert config.problems(values) == []
+
+
+def secrets_step() -> dict:
+    """CD's step that finds, for each service, which of its secrets have a version."""
+    steps = workflow_steps("backend")
+    (step,) = [step for step in steps if "JOBS_SECRET_BINDINGS=" in str(step.get("run", ""))]
+    return step
+
+
+# A `gcloud` whose `secrets versions list <name>` names a version of each secret in $VERSIONED.
+VERSIONS = (
+    'if [ "$1 $2 $3" = "secrets versions list" ]; then\n'
+    '  case " $VERSIONED " in *" $4 "*) echo "projects/123456/secrets/$4/versions/1" ;; esac\n'
+    "fi\n"
+)
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("versioned", "public", "internal"),
+    [
+        ((), "", ""),
+        (
+            ("chain-rpc-url", "factcheck-api-key"),
+            "FACTCHECK_API_KEY=factcheck-api-key:latest",
+            "CHAIN_RPC_URL=chain-rpc-url:latest,FACTCHECK_API_KEY=factcheck-api-key:latest",
+        ),
+        (
+            tuple(config.SECRETS),
+            config.names(NAMED)["SECRET_BINDINGS"],
+            config.names(NAMED)["JOBS_SECRET_BINDINGS"],
+        ),
+    ],
+)
+def test_each_service_is_bound_its_secrets_that_have_a_version_and_needs_none(
+    tmp_path, versioned, public, internal
+):
+    """4.1.7: each service is given those of its secrets that have a version; one without a
+    version is a warning, never a stop, since both services start without any secret."""
+    github_env = tmp_path / "github.env"
+    github_env.write_text("", encoding="utf-8")
+    names = config.names(NAMED)
+    env = {
+        "GITHUB_ENV": github_env.as_posix(),
+        "VERSIONED": " ".join(versioned),
+        "GCP_PROJECT_ID": "crowdtrust-test",
+        "SECRET_BINDINGS": names["SECRET_BINDINGS"],
+        "JOBS_SECRET_BINDINGS": names["JOBS_SECRET_BINDINGS"],
+        "CLOUD_RUN_SERVICE": "crowdtrust-api",
+        "CLOUD_RUN_JOBS_SERVICE": "crowdtrust-jobs",
+    }
+    step = secrets_step()
+    done, _, calls = run_step(tmp_path, step, {}, env, ("gcloud",), {"gcloud": VERSIONS})
+    assert done.returncode == 0, done.stdout + done.stderr
+    written = github_env.read_text(encoding="utf-8").splitlines()
+    assert written == [f"SECRET_BINDINGS={public}", f"JOBS_SECRET_BINDINGS={internal}"]
+    asked = [call.split()[4] for call in calls]
+    assert asked == [*config.PUBLIC_SECRETS, *config.JOBS_SECRETS]
+    without = [name for name in asked if name not in versioned]
+    assert done.stdout.count("::warning::") == len(without)
+    assert "::error::" not in done.stdout
+    assert not [variable for variable in config.RETIRED_SECRETS.values() if variable in step["run"]]
+
+
+# The secrets a service may be given, as the step above writes them.
+BOUND = "CHAIN_RPC_URL=chain-rpc-url:latest,FACTCHECK_API_KEY=factcheck-api-key:latest"
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("service", "bindings"),
+    [("CLOUD_RUN_SERVICE", "SECRET_BINDINGS"), ("CLOUD_RUN_JOBS_SERVICE", "JOBS_SECRET_BINDINGS")],
+)
+@pytest.mark.parametrize(
+    ("bound", "given"), [("", ["--clear-secrets"]), (BOUND, ["--set-secrets", BOUND])]
+)
+def test_a_revision_is_given_its_whole_list_of_secrets_or_none(
+    tmp_path, service, bindings, bound, given
+):
+    """--set-secrets replaces a service's whole list, so a secret the service was given before and
+    is not given now (one no service reads any more) goes with the next revision; it takes no
+    empty list, so with no secret that has a version the step clears the list instead."""
+    arguments = tmp_path / "deploy.txt"
+    keep = (
+        'if [ "$1 $2" = "run deploy" ]; then\n'
+        f'  printf \'%s\\n\' "$@" > "{arguments.as_posix()}"\n'
+        "fi\n"
+    )
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    env = {bindings: bound, "RUNNER_TEMP": runner.as_posix(), "PUBLIC_EXISTS": "true"}
+    env["JOBS_EXISTS"] = "true"
+    step, files = {"run": deploy_of(service)}, {"config/prod.env": bare_env()}
+    done, _, _ = run_step(tmp_path, step, files, env, ("gcloud",), {"gcloud": keep})
+    assert done.returncode == 0, done.stdout + done.stderr
+    words = arguments.read_text(encoding="utf-8").splitlines()
+    flags = [at for at, word in enumerate(words) if word.endswith("-secrets")]
+    assert len(flags) == 1
+    assert words[flags[0] : flags[0] + len(given)] == given
 
 
 def build_step(job: str) -> dict:
@@ -1396,25 +1605,32 @@ def env_for(tmp_path, values: dict[str, str]) -> pathlib.Path:
 
 
 def test_the_secrets_are_the_same_everywhere():
+    """Each secret is made by infra/02-secrets.sh and described in .env.example, which names no
+    secret the services read no more. The last part fails until a person takes AUDIT_HMAC_KEY's
+    line out of .env.example, as is intended: no test or tool edits that file. Only names are
+    compared, so a failure shows no line of it."""
     secrets_script = (ROOT / "infra" / "02-secrets.sh").read_text(encoding="utf-8")
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    for name, variable in config.SECRETS.items():
-        assert name in secrets_script, name
-        assert f"{variable}=" in example, variable
+    unmade = [name for name in config.SECRETS if name not in secrets_script]
+    assert unmade == []
+    undescribed = sorted(set(config.SECRETS.values()) - names_given(example))
+    assert undescribed == []
+    named = set(re.findall(r"\b[A-Z][A-Z0-9_]*\b", example))
+    retired = sorted(set(config.RETIRED_SECRETS.values()) & named)
+    assert retired == []
 
 
 @pytest.mark.parametrize("path", ["docs/setup/deployment.md", "infra/02-secrets.sh"])
-def test_the_hmac_key_is_added_without_a_line_end_from_a_posix_shell(path):
-    """Secret Manager keeps the bytes it is given: `print` ends the line (CR LF on Windows), and
+def test_a_secret_is_added_without_a_line_end_from_a_posix_shell(path):
+    """Secret Manager keeps the bytes it is given: `echo` and Python's `print` end the line, and
     PowerShell adds a line end to what it pipes to a program. The command the guide and the
-    script's hint give writes none, and both say which shell to run it in."""
+    script give writes none, and both say which shell to run it in."""
     text = (ROOT / path).read_text(encoding="utf-8")
-    added = [line for line in text.splitlines() if "secrets versions add audit-hmac-key" in line]
-    assert not [line for line in added if "print(" in line], path
-    generated = [line for line in added if "python -c" in line]
-    assert generated, path
-    for line in generated:
-        assert 'sys.stdout.write(secrets.token_hex(32))" | gcloud secrets versions add' in line
+    added = [line for line in text.splitlines() if "gcloud secrets versions add" in line]
+    assert added, path
+    for line in added:
+        assert "printf '%s' " in line and "| gcloud secrets versions add" in line, line
+        assert "--data-file=-" in line, line
     flat = " ".join(text.split())
     assert "POSIX shell" in flat and "Git Bash on Windows" in flat
     assert "PowerShell adds a line end to what it pipes to a program" in flat
@@ -1430,15 +1646,17 @@ def guide_step(number: int) -> str:
 
 
 def test_the_guide_says_what_the_first_run_needs_before_it_is_needed():
-    """The default Hosting site's id, which the web addresses assume; the three things CD stops
-    without, before the merge that names the project; the Python that has the Admin SDK."""
+    """The default Hosting site's id, which the web addresses assume; the two things CD stops
+    without, before the merge that names the project, and no secret among them, since both
+    services start without any; the Python that has the Admin SDK."""
     first = guide_step(1)
     assert "default site" in first and "`https://<project id>.web.app`" in first
     seventh = guide_step(7)
     before_merge = seventh[: seventh.index("Merge;")]
-    for needed in ("`infra/03-github.sh`", "`VITE_FIREBASE_API_KEY`", "`audit-hmac-key`"):
+    for needed in ("`infra/03-github.sh`", "`VITE_FIREBASE_API_KEY`"):
         assert needed in before_merge, needed
     assert "CD stops without each" in before_merge
+    assert not [name for name in (*config.SECRETS, *config.RETIRED_SECRETS) if name in seventh]
     tenth = guide_step(10)
     assert "the first of `python3` and `python` on PATH" in tenth
     assert "cannot import `firebase_admin`" in tenth

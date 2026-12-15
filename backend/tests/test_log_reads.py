@@ -49,12 +49,13 @@ def built(monkeypatch):
 
 
 def no_history(path):
-    """The API's answer to every path: none, so verify_audit stops once its readers are built."""
+    """The API's answer to every path: none, so verify_audit stops once its reader is built."""
     return None
 
 
 def verify(argv):
-    """verify_audit's main with its own readers, stopped at the post's missing history."""
+    """verify_audit's main with the reader it builds itself, stopped at the post's missing
+    history."""
     with pytest.raises(SystemExit) as stopped:
         script.main([POST, "--rpc", "http://127.0.0.1:9", "--contract", ADDRESS, *argv], no_history)
     return stopped.value.code

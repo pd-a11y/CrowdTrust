@@ -7,7 +7,8 @@ are EIP-1559; a replacement raises both fees by a quarter per bump, above the te
 The same client reads the events back for the outsider's check, with no key at all, from the block
 the contract was deployed in to the latest one, a fixed span of blocks a query (`pages`): one
 read of the range for both events, its queries spaced out, and a query the node refuses for its
-rate (HTTP 429) or fails (HTTP 5xx) asked again a bounded number of times (`_read`).
+rate (HTTP 429) or fails (HTTP 5xx) asked again a bounded number of times (`_read`). The check
+also asks, the same way, which contract a transaction went to (`sent_to`).
 """
 
 import email.utils
@@ -287,6 +288,25 @@ class EthereumChain:
     def day_events(self) -> list[dict]:
         """Every DayRecorded event, in block order."""
         return list(self._read_events()[1])
+
+    def sent_to(self, tx_hash: str) -> str | None:
+        """The address the transaction `tx_hash` was sent to, in lowercase hex, or None when the
+        node does not know the transaction (or it created a contract, and went to no address).
+        The outsider's check reads one contract at a time (4.2.5.4): it asks this for an entry,
+        or a day's root, whose event the contract does not hold, to tell one recorded on another
+        contract from one that is missing. One query of the reads, spaced and asked again as
+        `_read` says."""
+        from web3.exceptions import TransactionNotFound
+
+        def get():
+            try:
+                found = self.w3.eth.get_transaction(tx_hash)
+            except TransactionNotFound:
+                return None
+            to = found.get("to") if found is not None else None
+            return str(to).lower() if to else None
+
+        return self._read(lambda: self._guard(get))
 
     def _read_events(self) -> tuple[list[dict], list[dict]]:
         """Every ScoreRecorded event, of every post, and every DayRecorded event, each in block

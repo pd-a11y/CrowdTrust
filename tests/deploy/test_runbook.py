@@ -111,13 +111,14 @@ def test_the_breach_section_states_the_designs_steps_and_what_is_left_open():
     ]
     places = [breach.index(step) for step in steps]
     assert places == sorted(places)
-    for secret in ("factcheck-api-key", "chain-rpc-url", "chain-private-key", "audit-hmac-key"):
+    # The keys are the secrets the configuration keeps; the runbook names no retired one.
+    for secret in monitoring.config.SECRETS:
         assert secret in breach, secret
+    for secret, variable in monitoring.config.RETIRED_SECRETS.items():
+        assert secret not in RUNBOOK and variable not in RUNBOOK, secret
     assert "a new contract" in breach
-    # 4.1.8: a post's pseudonym does not change in its life, so what a new HMAC key does not do.
-    hmac = one_line(breach).split("- the HMAC key (`audit-hmac-key`):", 1)[1]
-    assert "a new version is for the posts first checked after it" in hmac
-    assert "a rotation does not protect the earlier posts again" in hmac
+    # 4.1.8.5: a post's pseudonym is random and kept with the post, so no key is rotated for it.
+    assert "No key stands behind a post's pseudonym" in one_line(breach)
     assert "the outsider's check needs both" not in one_line(RUNBOOK)
     assert "depends on what leaked" in breach
     open_points = breach.split("What the design leaves open", 1)[1]
@@ -125,35 +126,35 @@ def test_the_breach_section_states_the_designs_steps_and_what_is_left_open():
     assert "who judges whether the breach causes or may cause significant harm" in open_points
 
 
-def test_a_new_signing_key_names_both_contracts_for_the_nightly_audit_check():
-    """A new signing key means a new contract (docs/chain/README.md), so the nightly audit check
-    must name both, as after a restore; the breach section's rotation points at section 4."""
-    line = "`CHAIN_AUDIT_CONTRACTS` takes both contracts for the nightly audit check, "
-    line += "`<the old contract> <the new contract>@<first day>`"
-    keys = one_line(SECTIONS["Key rotation"])
+def test_a_new_signing_key_means_a_new_contract_checked_on_its_own():
+    """The recorder is immutable, so a new signing key means a new contract (docs/chain/README.md).
+    The verification reads one contract at a time (4.2.5.4): the new contract's address and
+    deployment block change together, as after a restore, and the old contract is checked on its
+    own, from its own deployment block; the breach section's rotation points at section 4."""
+    together = "`CHAIN_CONTRACT_ADDRESS` and `CHAIN_FIRST_BLOCK` together"
+    keys = one_line(SECTIONS[KEYS])
     signing = keys.split("- The signing key:", 1)[1]
-    assert line in signing
-    assert line in one_line(SECTIONS[RESTORE])
-    assert signing.index("python chain/deploy.py") < signing.index("CHAIN_AUDIT_CONTRACTS")
-    # The day the new contract begins on: the rule, and the report that prints it, which is the
-    # restore's own command with the options the tool takes.
-    assert "The first day is the day after the last one whose root the old contract holds." in (
-        signing
-    )
+    assert together in signing
+    assert together in one_line(SECTIONS[RESTORE])
+    assert signing.index("python chain/deploy.py") < signing.index("CHAIN_FIRST_BLOCK")
     assert f"done in maintenance mode (section {number(MAINTENANCE)})" in signing
-    (report,) = re.findall(r"`(CHAIN_RPC_URL=[^`]*tools/lost_entries\.py[^`]*)`", signing)
-    assert set(re.findall(r"(?<![\w-])--[\w-]+", report)) <= options_of("tools/lost_entries.py")
-    assert {"--contract", "--from-block", "--since"} <= set(re.findall(r"--[\w-]+", report))
-    printed = (ROOT / "tools" / "lost_entries.py").read_text(encoding="utf-8")
-    assert "The new contract's first day" in signing
-    assert "The new contract's first day: " in printed
+    # The table of contracts: the new contract's first day is its first DayRecorded event, and
+    # the old contract served to the day before it.
+    assert "the day of its first `DayRecorded` event" in signing
+    assert "the old contract's last day the day before it" in signing
+    # The old contract's own check: one contract, from its block, with the options the tool takes.
+    (check,) = [line for line in commands(SECTIONS[KEYS]) if "tools/verify_audit.py" in line]
+    given = re.findall(r"(?<![\w-])--[\w-]+", check)
+    assert set(given) <= options_of("tools/verify_audit.py")
+    assert given.count("--contract") == 1 and "--from-block" in given
+    assert "--contract <the old contract>" in check
     breach = one_line(SECTIONS[BREACH])
-    rotation = breach.split("the signing key (`chain-private-key`)", 1)[1].split("- the HMAC", 1)[0]
-    assert f"both contracts in `CHAIN_AUDIT_CONTRACTS`, as section {number('Key rotation')}" in (
-        rotation
-    )
+    rotation = breach.split("the signing key (`chain-private-key`)", 1)[1]
+    assert f"the old contract checked on its own, as section {number(KEYS)} says" in rotation
     chain = one_line((ROOT / "docs" / "chain" / "README.md").read_text(encoding="utf-8"))
-    assert "A new signing key means a new contract too, and the same line." in chain
+    assert "A new signing key means a new contract" in chain
+    for text in (RUNBOOK, chain):
+        assert "CHAIN_AUDIT_CONTRACTS" not in text
 
 
 def one_line(text: str) -> str:
@@ -341,6 +342,11 @@ POINTERS = [
     ("docs/drills.md", "through the preview of section {}, which reads", REPAIR),
     ("docs/drills.md", "steps 3, 4, 7 and 8 of section {}, whose pull request", RESTORE),
     ("docs/drills.md", "and anything that differed from section {}.", RESTORE),
+    (
+        "docs/chain/README.md",
+        "The whole procedure is in `docs/runbook.md`, sections {} and {}",
+        (KEYS, RESTORE),
+    ),
     # ---- the runbook's references to itself
     (
         "docs/runbook.md",
@@ -423,9 +429,8 @@ POINTERS = [
     ),
     ("docs/runbook.md", "Maintenance mode on (section {}), so that nothing more", MAINTENANCE),
     ("docs/runbook.md", "Rotate the keys (section {})", KEYS),
-    ("docs/runbook.md", "both contracts in `CHAIN_AUDIT_CONTRACTS`, as section {} says", KEYS),
+    ("docs/runbook.md", "and the old contract checked on its own, as section {} says", KEYS),
     ("docs/runbook.md", "so it is done in maintenance mode (section {})", MAINTENANCE),
-    ("docs/runbook.md", "--since <today>`, signed in as in section {}, step 2", CORRECTION),
     ("docs/runbook.md", "Record it (section {}): what leaked", INCIDENTS),
     ("docs/runbook.md", "were told. Section {} ends maintenance mode", MAINTENANCE),
     ("docs/runbook.md", "each post it lists is one `suspicious_votes` line (section {})", ON_CALL),
@@ -609,15 +614,34 @@ def test_the_restore_says_at_maintenance_on_that_nothing_else_is_merged():
 
 def test_every_read_of_the_chain_names_the_block_it_starts_from():
     """The two tools that read the contract's events build no reader without --from-block
-    (docs/chain/README.md records each contract's deployment block)."""
+    (docs/chain/README.md records each contract's deployment block). Each run reads one contract
+    (4.2.5.4), so the restore checks the new contract and the old one in a run each."""
     lines = [
         line
         for line in commands(SECTIONS[RESTORE])
         if "tools/lost_entries.py" in line or "tools/verify_audit.py" in line
     ]
-    assert len(lines) == 2
+    assert len(lines) == 3
     for line in lines:
         assert "--from-block <" in line, line
+        assert len(re.findall(r"(?<![\w-])--contract(?![\w-])", line)) == 1, line
+    checked = [re.search(r"--contract <([^>]+)>", line).group(1) for line in lines[1:]]
+    assert "tools/lost_entries.py" in lines[0]
+    assert sorted(checked) == ["the new contract", "the old contract"]
+
+
+def test_the_restore_says_what_the_list_of_lost_entries_prints():
+    """Step 6 says what tools/lost_entries.py prints: the lost entries, then the days whose root
+    the new contract will hold instead. It prints no first day: a contract's first day is the day
+    of its first DayRecorded event (docs/chain/README.md)."""
+    printed = (ROOT / "tools" / "lost_entries.py").read_text(encoding="utf-8")
+    assert "Days whose root the new contract will hold instead:" in printed
+    assert "The new contract's first day: " not in printed
+    restore = one_line(SECTIONS[RESTORE])
+    assert "It prints each lost entry, then the days whose roots the new contract will hold" in (
+        restore
+    )
+    assert "the day of its first `DayRecorded` event" in restore
 
 
 def test_the_restore_says_once_that_the_new_database_is_billed_from_its_first_read():

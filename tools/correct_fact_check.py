@@ -6,8 +6,8 @@ undoes a fact-check that was matched to the wrong post.
 The script runs on production's settings and the administrator's own credentials
 (tools/admin.py): the env file's values, so the blend uses production's CROWD_K and
 PARAMS_VERSION, and Firestore under Application Default Credentials, so the Data Access audit logs
-record the writes under that account (C.2). It needs no key: the pseudonym comes from the post's
-tail entry.
+record the writes under that account (C.2). The correction's entry takes the post's pseudonym
+from the post document (C.8) and keeps the PARAMS_VERSION its blend used (4.1.4.7).
 
 Without --yes it reads the post and prints what the correction would do, writing nothing. With
 --yes it runs the correction, one transaction, and prints what it did: a history entry of cause

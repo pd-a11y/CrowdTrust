@@ -13,7 +13,7 @@ One page for the whole team. First find **where** it goes wrong, then look at th
 | A red cross on GitHub | the tests, or the deployment | part 6 |
 | History stays "Pending", or a score is never checked again | a scheduled job | part 5 |
 
-Not errors today, as long as the modules are stand-ins: every post scores 50, no fact-check is found, a link to X cannot be read, and history stays "Pending".
+Not errors today: no fact-check is found, and a link to X cannot be read. Reading posts through oEmbed, the relevance gate and the fact-check lookup on the live check path are stretch goals (Section 1.5.2), and the service runs their stand-ins. A history entry says "Pending" until the batch that records it: within about 15 minutes for a first check, after midnight in Malaysia for a day's votes.
 
 ## 2. The page
 

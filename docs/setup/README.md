@@ -30,7 +30,6 @@ A secret goes into Secret Manager or into GitHub's secrets, never into a file of
 | The extension's private key | the same command | a file **outside** the repository, backed up: every upload to the Chrome Web Store needs the same one |
 | OAuth client id of the extension | step 5 | `config/prod.env`: `VITE_GOOGLE_OAUTH_CLIENT_ID`; its client secret is not used, copy it nowhere |
 | The identity provider's name | `infra/03-github.sh` prints it (step 9) | `config/prod.env`: `GCP_WORKLOAD_IDENTITY_PROVIDER` |
-| HMAC key, random | a command of step 8 | Secret Manager: `audit-hmac-key` |
 | Fact Check Tools API key | step 12 | Secret Manager: `factcheck-api-key` |
 | The wallet's private key | step 18 | Secret Manager: `chain-private-key` |
 | RPC URL; it holds the provider's key | step 18 | Secret Manager: `chain-rpc-url` |
@@ -50,7 +49,7 @@ Before the first deployment:
 | 5 | The extension's OAuth client, its redirect address, the authorized domains, the web API key's restriction (`firebase.md`, steps 1, 4 and 5) | [OAuth clients](https://console.cloud.google.com/auth/clients), [Authorized domains](https://console.firebase.google.com/project/_/authentication/settings), [Credentials](https://console.cloud.google.com/apis/credentials) | the domains list `localhost`, `<project id>.web.app` and `chrome-extension://<extension id>`; the "Browser key" allows only Identity Toolkit API and Token Service API |
 | 6 | Put the project's id and number into `config/prod.env` | your branch | `python infra/config.py check` passes |
 | 7 | `infra/01-project.sh`: APIs, image repository, database with backups, service accounts | Git Bash | it ends with its summary; [service accounts](https://console.cloud.google.com/iam-admin/serviceaccounts) list `crowdtrust-api`, `-jobs`, `-scheduler`, `-deploy` and `-preview` |
-| 8 | `infra/02-secrets.sh`, then the HMAC key (`deployment.md`, step 4) | Git Bash | [Secret Manager](https://console.cloud.google.com/security/secret-manager) has four secrets; `audit-hmac-key` has an enabled version |
+| 8 | `infra/02-secrets.sh` (`deployment.md`, step 4); the values come with steps 12 and 18 | Git Bash | [Secret Manager](https://console.cloud.google.com/security/secret-manager) lists `chain-private-key`, `chain-rpc-url` and `factcheck-api-key` |
 | 9 | `infra/03-github.sh`, its last line into `config/prod.env` | Git Bash | [Workload Identity](https://console.cloud.google.com/iam-admin/workload-identity-pools) has the pool `github` with the provider `crowdtrust` |
 | 10 | Make the website's default site: **Get started**, then Next to the end. Run none of the commands it shows | [Hosting](https://console.firebase.google.com/project/_/hosting/sites) | the site's domain is `<project id>.web.app` |
 | 11 | The website's sign-in address: the OAuth client "Web client (auto created by Google Service)" gets `https://<project id>.web.app/__/auth/handler` as one more redirect URI (`firebase.md`, step 2) | [OAuth clients](https://console.cloud.google.com/auth/clients) | the client lists it beside the `firebaseapp.com` one |
@@ -81,7 +80,6 @@ Every script may be run again: what exists is left as it is or updated. Run them
 | A script stops right after the project was made, or right after it turned an API on | The resource is not settled yet. The scripts wait for the cases we met; run it again after a minute |
 | A script stops at `python3` on Windows | The Store's placeholder is first on PATH. The scripts pass over it; a script of your own should too |
 | A service refuses a secret that looks right | PowerShell adds a line end to what it pipes. Use Git Bash, or the console's New version |
-| CD: `audit-hmac-key has no version` | Step 8's second half |
 | CD stops at the image's scan | A HIGH or CRITICAL finding: `deployment.md` says which can be accepted, and how |
 | `gcloud` starts installing a component | A command group it does not have yet. Install `beta` on purpose before step 16 and answer no to any other |
 | The Actions checks fail within seconds, without a log | The month's allowance is used up. A green merge button does not mean that they passed |

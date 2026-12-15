@@ -368,7 +368,8 @@ def one_instance_stays_up(context: Context) -> None:
 
 def secret_problems(service: dict, secrets: tuple[str, ...]) -> list[str]:
     """What is wrong with one service's secrets (4.1.7): a secret held as a plain variable, one of
-    its secrets not taken from Secret Manager, or a secret it must not have."""
+    its secrets not taken from Secret Manager, a secret it must not have, or one no service reads
+    any more, which a revision deployed before still gives it."""
     template = (service.get("spec") or {}).get("template") or {}
     containers = (template.get("spec") or {}).get("containers") or [{}]
     variables = {entry.get("name"): entry for entry in containers[0].get("env", [])}
@@ -388,6 +389,11 @@ def secret_problems(service: dict, secrets: tuple[str, ...]) -> list[str]:
             problems.append(f"{variable} must not be given to this service")
         elif reference.get("name") != wanted[variable]:
             problems.append(f"{variable} does not come from the secret {wanted[variable]}")
+    problems += [
+        f"{variable} is still given, though no service reads it (the next deployment drops it)"
+        for variable in config.RETIRED_SECRETS.values()
+        if variable in variables
+    ]
     return problems
 
 

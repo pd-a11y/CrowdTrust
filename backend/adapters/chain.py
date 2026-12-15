@@ -4,7 +4,9 @@ for the tests, and NoChain for a deployment without a wallet.
 A transaction is signed first and broadcast second, so that its hash is known and saved before
 anything leaves the service: a run that stops in between can broadcast the same bytes again, and a
 transaction that does not get mined in time is replaced by one with the same nonce and a higher fee
-(4.2.2). The Ethereum client that talks to a real node comes with the contract.
+(4.2.2). The Ethereum client that talks to a real node comes with the contract. Besides the events,
+the outsider's check asks the node where a transaction went (`sent_to`), since it reads one
+contract at a time (4.2.5.4); the fake answers that too.
 """
 
 import hashlib
@@ -118,11 +120,12 @@ class FakeChain:
     already mined is refused (NonceUsed), as on Ethereum. `mode` is ok, error (every call fails),
     offline (only the broadcast fails) or drop (a broadcast is accepted and the transaction
     never mined). The events of mined transactions are kept, decoded, for the verification
-    tests.
+    tests. Every transaction goes to one contract, at `address` (lowercase hex).
     """
 
-    def __init__(self, mode: str = "ok"):
+    def __init__(self, mode: str = "ok", address: str = "0x" + "aa" * 20):
         self.mode = mode
+        self.address = address.lower()
         self.mempool: dict[int, tuple[str, dict]] = {}
         self.mined: dict[str, Receipt] = {}
         self.mined_nonces: set[int] = set()
@@ -189,6 +192,12 @@ class FakeChain:
     def receipt(self, tx_hash: str) -> Receipt | None:
         self._fail()
         return self.mined.get(tx_hash)
+
+    def sent_to(self, tx_hash: str) -> str | None:
+        """The address a transaction went to: the contract's for one this chain mined, None for
+        any other, as a node answers for a transaction it does not know."""
+        self._fail()
+        return self.address if tx_hash in self.mined else None
 
     def head(self) -> int:
         """The latest block's number: the blocks mined so far."""

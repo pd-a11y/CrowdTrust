@@ -1,7 +1,7 @@
 """UC-12 and the removal of a pasted text (table 4.4, C.2, C.3), with the fake chain: an author's
-record becomes a tombstone, each of the author's posts is erased (its document, its k_post, its
-votes, and its history rewritten as tombstones that keep their leaves), and afterwards the post
-answers 404 everywhere while the audit trail still rebuilds (4.1.8, 4.3)."""
+record becomes a tombstone, each of the author's posts is erased (its document with its
+pseudonym, its votes, and its history rewritten as tombstones that keep their leaves), and
+afterwards the post answers 404 everywhere while the audit trail still rebuilds (4.1.8, 4.3)."""
 
 import contextlib
 import io
@@ -13,12 +13,23 @@ from hypothesis import strategies as st
 from backend.adapters.chain import FakeChain
 from backend.adapters.memory_store import MemoryStore
 from backend.pipeline.audit import audit_fields, entry_hash, leaf_hash, merkle_root
-from backend.pipeline.verify import check_days, check_history, passed
+from backend.pipeline.verify import check_history, passed
 from backend.times import day_of
 
 from .conftest import auth, schema_errors
 from .invariants import SETTLED_BY_HAND, check_invariants
-from .test_chain import DAY_1, DAY_2, Clock, by_day, confirm, history, in_flight, make, run
+from .test_chain import (
+    DAY_1,
+    DAY_2,
+    Clock,
+    by_day,
+    confirm,
+    history,
+    in_flight,
+    make,
+    run,
+    step_four,
+)
 
 AUTHOR = "sample_city_news"
 FIRST = "https://x.com/sample_city_news/status/1845000000000000000"
@@ -147,14 +158,15 @@ def test_removing_an_author_erases_their_posts_and_leaves_only_tombstones():
 
 
 def test_a_later_check_of_the_same_link_starts_again_with_a_new_pseudonym():
-    """C.2: a new check of a removed author's post makes a new k_post, so a new post_key and a
-    history from seq 1 with a first_check entry; the author is scored as removed."""
+    """C.2: a new check of a removed author's post makes a new post document with a new
+    post_key, and a history from seq 1 with a first_check entry; the author is scored as
+    removed."""
     chain, clock = FakeChain(), Clock()
     client = make(chain, clock)
     first = check(client, FIRST)
     store = client.app.state.service.store
-    old_k_post = store.get_post(first).k_post
-    old_key, _ = history(client, first)
+    old_key = store.get_post(first).post_key
+    assert history(client, first)[0]["post_key"] == old_key
     client.app.state.service.remove_author(AUTHOR)
 
     response = client.post("/checks", json={"url": FIRST})
@@ -162,8 +174,7 @@ def test_a_later_check_of_the_same_link_starts_again_with_a_new_pseudonym():
     author = response.json()["result"]["machine"]["author"]
     assert author == {"handle": AUTHOR, "reputation": None, "true_count": 0, "false_count": 0}
     body, [entry] = history(client, first)
-    assert store.get_post(first).k_post != old_k_post
-    assert body["post_key"] != old_key["post_key"]
+    assert body["post_key"] == store.get_post(first).post_key != old_key
     assert (entry["seq"], entry["cause"], entry["before"]) == (1, "first_check", None)
     assert documents(store, "authors")[AUTHOR] == {"handle": AUTHOR, "removed": True}
 
@@ -313,6 +324,9 @@ class Reader:
     def day_events(self):
         return [e for e in self.chain.events if e["event"] == "DayRecorded"]
 
+    def sent_to(self, tx_hash):
+        return self.chain.sent_to(tx_hash)
+
 
 def audit(client, day):
     response = client.get(f"/audit/{day}")
@@ -337,7 +351,7 @@ def removed_and_anchored(chain, clock):
 def test_after_a_removal_every_days_leaves_stay_in_place_marked_erased():
     """C.3: GET /audit/{day} returns the same leaves in the same order, the removed posts' marked
     erased and without their post_key; the open entry the removal closed is day 2's one leaf,
-    and every day's root equals the full rebuild of all the leaves, tombstones included."""
+    and each day's root equals the rebuild of that day's own leaves, tombstones included."""
     chain, clock = FakeChain(), Clock()
     client, pasted, keys, before = removed_and_anchored(chain, clock)
     after = audit(client, DAY_1)
@@ -356,34 +370,29 @@ def test_after_a_removal_every_days_leaves_stay_in_place_marked_erased():
     day_2 = audit(client, DAY_2)
     [leaf] = day_2["leaves"]
     assert (leaf["seq"], leaf["erased"], leaf["post_key"]) == (3, True, None)
-    assert (day_2["leaves_before"], day_2["entry_count"]) == (6, 7)
-    every_leaf = [leaf_hash(x["entry_hash"]) for x in after["leaves"] + day_2["leaves"]]
-    assert day_2["merkle_root"] == merkle_root(every_leaf).hex()
-    assert after["merkle_root"] == merkle_root(every_leaf[:6]).hex()
+    assert (day_2["leaves_before"], day_2["entry_count"]) == (0, 1)
+    assert day_2["merkle_root"] == merkle_root([leaf_hash(leaf["entry_hash"])]).hex()
+    day_1_leaves = [leaf_hash(x["entry_hash"]) for x in after["leaves"]]
+    assert (after["entry_count"], after["merkle_root"]) == (6, merkle_root(day_1_leaves).hex())
     # No route returns a removed post's pseudonym any more (UC-12).
     for day in (DAY_1, DAY_2):
         assert not any(key in client.get(f"/audit/{day}").text for key in keys)
 
 
 def test_after_a_removal_the_outsiders_four_steps_pass_and_count_the_erasures():
-    """4.3: the other post's four steps pass; step 4 reports the erased leaves of each day and
-    in all; the script exits 0 for the other post and stops with "no history" for a removed
-    one."""
+    """4.3: the other post's four steps pass; step 4 reports the erased leaves of the day it
+    checks; the script exits 0 for the other post on either day and stops with "no history" for
+    a removed one."""
     chain, clock = FakeChain(), Clock()
     client, pasted, keys, _ = removed_and_anchored(chain, clock)
     reader = Reader(chain)
     body = client.get(f"/posts/{pasted}/history").json()
     assert passed(check_history(body, reader.score_events(body["post_key"])))
     days = [audit(client, d) for d in (DAY_1, DAY_2)]
-    findings = check_days(days, by_day(reader.day_events()))
+    findings = step_four(days, by_day(reader.day_events()))
     assert passed(findings), findings
     erased = [f.detail for f in findings if "erased" in f.detail]
-    assert erased == [
-        f"{DAY_1}: 4 entries erased",
-        f"{DAY_2}: 1 entries erased",
-        "5 entries erased in all",
-    ]
-    assert findings[-1].detail == "5 entries erased in all"
+    assert erased == [f"{DAY_1}: 4 entries erased", f"{DAY_2}: 1 entries erased"]
 
     import tools.verify_audit as script
 
@@ -391,13 +400,17 @@ def test_after_a_removal_the_outsiders_four_steps_pass_and_count_the_erasures():
         response = client.get(path)
         return response.json() if response.status_code == 200 else None
 
-    output = io.StringIO()
-    with contextlib.redirect_stdout(output):
-        code = script.main([pasted, "--day", DAY_2], fetch=fetch, reader=reader, now=clock.now)
-    assert code == 0, output.getvalue()
-    assert "step 4 ok   5 entries erased in all" in output.getvalue()
+    for day, count in ((DAY_1, 4), (DAY_2, 1)):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            argv = [pasted, "--day", day, "--contract", chain.address]
+            code = script.main(argv, fetch=fetch, reader=reader, now=clock.now)
+        assert code == 0, output.getvalue()
+        assert f"step 4 ok   {day}: {count} entries erased" in output.getvalue()
     with pytest.raises(SystemExit, match="no history"):
-        script.main([FIRST, "--day", DAY_2], fetch=fetch, reader=reader)
+        script.main(
+            [FIRST, "--day", DAY_2, "--contract", chain.address], fetch=fetch, reader=reader
+        )
 
 
 def delete_document(store, collection, key):
@@ -416,7 +429,7 @@ def test_an_erasure_without_tombstones_fails_step_four():
         if document.get("erased"):
             delete_document(store, "history", key)
     days = [client.get(f"/audit/{d}").json() for d in (DAY_1, DAY_2)]
-    findings = check_days(days, by_day(Reader(chain).day_events()))
+    findings = step_four(days, by_day(Reader(chain).day_events()))
     assert not passed(findings)
     assert {f.step for f in findings if not f.ok} == {4}
 
@@ -482,7 +495,6 @@ def test_the_script_reads_the_env_file_and_runs_only_against_firestore(tmp_path,
         # ones the script sets.
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
-    # Made before the env file names Firestore, which an app without the HMAC key refuses.
     client = make(FakeChain(), Clock())
     env = tmp_path / "prod.env"
     env.write_text("# a comment\n\nCROWDTRUST_STORE=memory\nCROWD_K=4\n", encoding="utf-8")
@@ -508,9 +520,9 @@ def test_the_script_reads_the_env_file_and_runs_only_against_firestore(tmp_path,
     assert (settings.store, settings.google_cloud_project) == ("firestore", "demo")
 
 
-def test_the_administrators_service_has_no_chain_and_no_hmac_key(monkeypatch):
-    """C.2: the scripts' service reaches Firestore with the administrator's credentials, sends
-    nothing and holds no key."""
+def test_the_administrators_service_reaches_firestore_and_has_no_chain(monkeypatch):
+    """C.2: the scripts' service reaches Firestore with the administrator's credentials and
+    sends nothing."""
     import backend.adapters.firestore_store as module
     from backend.adapters.chain import NoChain
     from backend.main import admin_service
@@ -525,7 +537,7 @@ def test_the_administrators_service_has_no_chain_and_no_hmac_key(monkeypatch):
     monkeypatch.setattr(module, "FirestoreStore", Recording)
     service = admin_service(Settings(store="firestore", google_cloud_project="demo"))
     assert made == {"project": "demo", "database": "(default)", "timeout_s": 5.0}
-    assert isinstance(service.recorder.chain, NoChain) and service.recorder.hmac_key == ""
+    assert isinstance(service.recorder.chain, NoChain)
 
 
 @pytest.mark.threat("impersonated_removal")
@@ -553,7 +565,7 @@ def test_no_route_of_either_service_erases_or_removes_anything():
     assert not [p for p in SPEC["paths"] if any(w in p.lower() for w in words)]
 
 
-# ---- the incremental root equals the full rebuild after any erasure (4.3, I6)
+# ---- each day's root equals the rebuild of its own leaves after any erasure (4.3, I6)
 
 LINKS = (FIRST, SECOND, None)
 TOKENS = ("tok-alice", "tok-bob", "tok-participant")
@@ -593,13 +605,13 @@ def erase(service, post_ids, post, as_author):
     st.booleans(),
 )
 @settings(max_examples=12, deadline=None, derandomize=True)
-def test_the_incremental_root_equals_the_full_rebuild_after_any_erasure(
+def test_each_days_root_equals_the_rebuild_of_its_own_leaves_after_any_erasure(
     days, erased_on, erased_post, as_author
 ):
     """A few posts over a few days with votes, an erasure (one post, or its author's) after any
-    day's actions and before that day's daily run: every day's anchor equals the full rebuild of
-    all the days' leaves from GET /audit/{day}, and the days anchored before the erasure keep
-    their leaves and their root."""
+    day's actions and before that day's daily run: every day's anchor equals the rebuild of that
+    day's own leaves from GET /audit/{day}, tombstones included, and the days anchored before
+    the erasure keep their leaves and their root."""
     chain, clock = FakeChain(), Clock()
     client = make(chain, clock, store=MemoryStore())
     service = client.app.state.service
@@ -619,11 +631,10 @@ def test_the_incremental_root_equals_the_full_rebuild_after_any_erasure(
         clock.advance(days=1)
         run(client, "daily", day=labels[-1])
     audits = anchored(client, labels)
-    every_leaf = []
     for body in audits:
-        assert body["leaves_before"] == len(every_leaf)
-        every_leaf += [leaf_hash(x["entry_hash"]) for x in body["leaves"]]
-        assert body["entry_count"] == len(every_leaf)
-        assert body["merkle_root"] == merkle_root(every_leaf).hex()
-    assert passed(check_days(audits, {}))
+        leaves = [leaf_hash(x["entry_hash"]) for x in body["leaves"]]
+        assert body["entry_count"] == len(leaves)
+        assert body["merkle_root"] == merkle_root(leaves).hex()
+    # No day's root is mined here: step 4 rebuilds each day and reports it pending.
+    assert passed(step_four(audits, {}))
     assert check_invariants(service.store, SETTLED_BY_HAND) == []

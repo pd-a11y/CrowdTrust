@@ -250,6 +250,14 @@ def a_night_whose_run_is_another_workflows(held):
     }
 
 
+def a_night_from_before_the_check_step_had_its_name(held):
+    """The check step is found by the name the workflow gives it now: a run from before the step
+    was named so does not count, and the seven nights start again at a rename."""
+    view = viewed()
+    view["jobs"][0]["steps"][1]["name"] = "Steps 1 to 4, for yesterday in Malaysia"
+    held["views"][4] = view
+
+
 def a_time_that_is_not_one(held):
     held["runs"][1]["createdAt"] = "yesterday"
 
@@ -341,6 +349,14 @@ def from_another_secret(held):
     env[1]["valueFrom"]["secretKeyRef"]["name"] = "some-other-secret"
 
 
+def a_retired_secret_still_given(held):
+    """4.1.8.5: no service reads the key the posts' pseudonyms were once derived from; a revision
+    deployed before still gives it to the service."""
+    env = held["services"]["crowdtrust-api"]["spec"]["template"]["spec"]["containers"][0]["env"]
+    reference = {"secretKeyRef": {"name": "audit-hmac-key", "key": "latest"}}
+    env.append({"name": "AUDIT_HMAC_KEY", "valueFrom": reference})
+
+
 @pytest.mark.parametrize(
     "change, item, reason",
     [
@@ -350,6 +366,7 @@ def from_another_secret(held):
         (a_missing_night, "item 10", "2026-12-08"),
         (a_night_that_checked_nothing, "item 10", "ran and passed on 2026-12-06"),
         (a_night_whose_run_is_another_workflows, "item 10", "ran and passed on 2026-12-05"),
+        (a_night_from_before_the_check_step_had_its_name, "item 10", "passed on 2026-12-04"),
         (a_time_that_is_not_one, "item 10", "a run's time is not one: 'yesterday'"),
         (runs_without_their_time, "item 10", "an answer was not in the expected form"),
         (policies_in_another_form, "item 3", "an answer was not in the expected form"),
@@ -365,10 +382,15 @@ def from_another_secret(held):
         (a_budget_of_another_project, "item 9", "is not for the project crowdtrust-test"),
         (a_budget_of_every_project, "item 9", "is not for the project crowdtrust-test"),
         (scaled_to_zero, "NFR-PF-5", "the running public service's minimum of instances is not 1"),
-        (a_plain_secret, "NFR-SC-2", "crowdtrust-api: AUDIT_HMAC_KEY is a plain variable"),
+        (a_plain_secret, "NFR-SC-2", "crowdtrust-api: FACTCHECK_API_KEY is a plain variable"),
         (a_secret_missing, "NFR-SC-2", "crowdtrust-jobs: FACTCHECK_API_KEY is not given"),
         (a_secret_too_many, "NFR-SC-2", "CHAIN_PRIVATE_KEY must not be given to this service"),
-        (from_another_secret, "NFR-SC-2", "does not come from the secret audit-hmac-key"),
+        (from_another_secret, "NFR-SC-2", "does not come from the secret factcheck-api-key"),
+        (
+            a_retired_secret_still_given,
+            "NFR-SC-2",
+            "crowdtrust-api: AUDIT_HMAC_KEY is still given, though no service reads it",
+        ),
     ],
 )
 def test_an_answer_that_is_not_ready_fails_its_item_with_the_reason(
@@ -514,8 +536,11 @@ def test_only_a_successful_run_of_a_night_that_counts_is_looked_into_and_once_a_
 
 
 def test_the_checks_step_is_named_by_the_workflow_itself():
+    """Item 10 looks for the step by the name the workflow gives it now, which cites the figure of
+    the four steps, figure 4.9 (the audit trail)."""
     workflow = (ROOT / ".github" / "workflows" / "audit-nightly.yml").read_text(encoding="utf-8")
     name = readiness.check_step_name()
+    assert name == "Steps 1 to 4 of figure 4.9, for yesterday in Malaysia"
     assert f"- name: {name}\n" in workflow
     assert "tools/verify_audit.py" in workflow.split(f"- name: {name}\n", 1)[1]
 

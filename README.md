@@ -24,7 +24,7 @@ The prototype runs at **<https://crowdtrust-1226.web.app>**, on a computer or a 
 
 ### Check the record yourself
 
-The score's changes are recorded on Ethereum Sepolia by the contract [`0x925751B684f7fF703119dC94D845B8E4E6374E37`](https://sepolia.etherscan.io/address/0x925751B684f7fF703119dC94D845B8E4E6374E37): a first check within about 15 minutes, a day's votes after midnight in Malaysia. Until then **Score history** says Pending; after it, **View record** opens the transaction on a block explorer, which anyone can read.
+The score's changes are recorded on Ethereum Sepolia by the contract [`0x925751B684f7fF703119dC94D845B8E4E6374E37`](https://sepolia.etherscan.io/address/0x925751B684f7fF703119dC94D845B8E4E6374E37): a first check within about 15 minutes, a day's votes after midnight in Malaysia. Until then **Score history** says Pending; after it, **View record** opens the transaction on a block explorer, which anyone can read. `docs/chain/README.md` lists every contract the service has recorded on, with its deployment block and the days it holds.
 
 To compare a post's whole history with the chain, with no key and no access to the database, run this in the repository's folder, with the environment of **Getting started** active (`docs/chain/README.md` explains the steps):
 
@@ -33,18 +33,18 @@ python -m pip install -r backend/requirements.txt
 python tools/verify_audit.py --api https://crowdtrust-api-157515625142.asia-southeast1.run.app --rpc https://sepolia.gateway.tenderly.co --contract 0x925751B684f7fF703119dC94D845B8E4E6374E37 --from-block 12249651 text:8ded1465c12100db2b83f79d4ba9920a67b0d6eedc6f6756aa5bc763de73fb1f
 ```
 
-It reads the public API and a public Sepolia node, and checks the home page's example and yesterday's root. For another post, put its link, or the id in its result's address, in the place of the last word; `--day YYYY-MM-DD` takes another finished day.
+It reads the public API and a public Sepolia node, and checks the home page's example and yesterday's root. For another post, put its link, or the id in its result's address, in the place of the last word; `--day YYYY-MM-DD` takes another finished day. A run reads one contract: what it finds recorded on another, it prints as recorded there, and a run with that contract's address and deployment block checks it.
 
 ### What is a stand-in today
 
 | Part | Today |
 |---|---|
-| Machine score (`ml/`) | every post gets 50; the content model is not connected yet |
-| Relevance gate and fact-checks (`factcheck/`) | every post goes on, and no fact-check is found |
-| Reading a link to X (`factcheck/`) | not connected: on the website, paste the post's text; the extension sends the text it sees on the page |
+| Machine score (`ml/`) | works: the retrained content model, release `qtrust-2026.12.1` |
+| Relevance gate and fact-checks (`factcheck/`) | a stretch goal (Section 1.5.2), not on the live check path: every post goes on, and no fact-check is found |
+| Reading a link to X (`factcheck/`) | a stretch goal (Section 1.5.2), not on the live check path: on the website, paste the post's text; the extension sends the text it sees on the page |
 | Votes and the score they move, reputation, accounts, history, the record on Ethereum | work |
 
-So today a post starts at 50 and moves with its votes, and no vote can be settled by a fact-check yet.
+So today a post starts at its machine score and moves with its votes, and no vote can be settled by a fact-check yet.
 
 ### On your computer, without any account
 

@@ -32,9 +32,9 @@ The samples and their expected values are the Machine Score Lead's (`ml/`), and 
 
 The texts are invented, like every text of the tests (4.3.5): no real user's or author's post. A text that the relevance gate refuses has no score, and fails.
 
-## None yet
+## The samples of the model in use
 
-The file holds an empty list. The service runs the stand-in scorer (`stub-0`), which gives every text the same score, so no band can be expected of it. With no samples the script passes while the model is the stand-in and fails as soon as the image carries a real model: a real model does not ship without its samples, and fewer than twenty fail too.
+The file holds twenty samples, `s01` to `s20`, for `qtrust-2026.12.1`, the version `ml/MODEL_MANIFEST.json` names. With no samples the script passes only while the model is the stand-in scorer (`stub-0`), which gives every text the same score, so no band can be expected of it: a real model does not ship without its twenty samples, and fewer than twenty fail.
 
 ## Not in the smoke test
 

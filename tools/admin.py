@@ -52,8 +52,8 @@ def production_service(env_file):
 
     backend.main builds the API app when it is imported, from the environment as it is then. It
     is imported before production's values are loaded, so what it builds at import is the
-    laptop's app, never production's, which refuses to start without the HMAC key: a key the
-    administrator does not hold and the scripts do not need."""
+    laptop's app, never production's: the scripts use only the service built here, and an app on
+    production's settings would open a second client to production's Firestore for nothing."""
     from backend import main as composition
 
     os.environ.update(env_lines(env_file))

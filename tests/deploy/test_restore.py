@@ -340,19 +340,26 @@ def test_the_steps_that_remain_are_printed_in_order(tmp_path):
         "FIRESTORE_DATABASE=restored-1",
         "infra/01-project.sh",
         "python chain/deploy.py",
+        "as CHAIN_FIRST_BLOCK",
         "python tools/lost_entries.py --env config/prod.env",
         "--contract 0xOld --from-block <its deployment block>",
         "--since <YYYY-MM-DD>",
         "The contracts' table in docs/chain/README.md",
         "The pull request",
         "infra/maintenance.sh off",
-        "python tools/verify_audit.py",
-        "--from-block <the old contract's deployment block>",
+        "--contract <the new contract> --from-block <its deployment block> <post>",
+        "--contract <the old contract> --from-block <the old contract's deployment block>",
+        "<post> --day <YYYY-MM-DD>",
         "docs/incidents/",
     ]
     places = [out.index(step) for step in steps]
     assert places == sorted(places)
     assert "both services still use (default)" in out
+    # One contract a run (4.2.5.4), each read from its own deployment block.
+    checks = out.split("python tools/verify_audit.py")[1:]
+    assert len(checks) == 2
+    assert [check.split(" 9. ")[0].count("--contract ") for check in checks] == [1, 1]
+    assert "@<" not in out
 
 
 @needs_bash

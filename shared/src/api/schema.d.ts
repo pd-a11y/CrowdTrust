@@ -119,8 +119,11 @@ export interface paths {
          *
          *     Each entry carries the fields of its canonical form (system design 4.1.8, table 4.7) except
          *     the vote counts, which the chain's `ScoreRecorded` event gives, plus `prev_hash` and
-         *     `entry_hash`; `post_key` is the post's pseudonym on the chain. Anyone can recompute each
-         *     hash and the chain of hashes from this response and the chain (v1.4).
+         *     `entry_hash`; `post_key` is the post's pseudonym on the chain, a random value stored in the
+         *     post's document when it was first created, so every entry of the post carries the same one
+         *     (system design 4.1.8.5, 4.1.8.6). Anyone can recompute each hash and the chain of hashes from
+         *     this response and the chain (v1.4). Each entry also gives `params_version`, which is not part
+         *     of the canonical form (v1.14).
          */
         get: operations["getPostHistory"];
         put?: never;
@@ -357,12 +360,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The leaves a day added to the Merkle log, and the day's root
-         * @description Step four of the outsider's check (system design 4.1.8): the hashes of the entries closed on
-         *     that day, in the log's order (by closing day, then `post_key` and `seq`), the number of leaves
-         *     before them, and the root and leaf count recorded for the day. Rebuilding the RFC 6962 tree
-         *     day by day from the first day gives each day's root. 404 until the day has been closed by the
-         *     daily task. No sign-in needed.
+         * The leaves of a day's Merkle tree, and the day's root
+         * @description Step four of the outsider's check (system design 4.1.8.2, figure 4.9): the hashes of the
+         *     closed entries whose `day` is that day, in (`post_key`, `seq`) order, and the root and leaf
+         *     count recorded for the day. Each day has a tree of its own (system design 4.1.8.7, figure
+         *     4.13): rebuilding the RFC 6962 tree from these leaves alone gives the day's root and count,
+         *     which must equal the `merkleRoot` and `entryCount` of the day's `DayRecorded` event. The
+         *     service records a day's root once on a contract, so a contract that holds more than one root
+         *     for the day fails the check. A day without entries has a count of 0 and the root of the empty
+         *     tree, SHA-256 of the empty string. 404 until the day has been closed by the daily task. No
+         *     sign-in needed.
          */
         get: operations["getAuditDay"];
         put?: never;
@@ -467,12 +474,14 @@ export interface paths {
          * @description Cloud Scheduler calls this once a day, at 00:10 Asia/Kuala_Lumpur (UC-10). It anchors
          *     every finished day not anchored yet, one day at a time in date order: it closes the day's
          *     vote entries, one per post with the score and vote counts at that time, and computes the
-         *     Merkle root of every entry closed up to the end of that day (FR-HS-7, system design 4.1.8).
-         *     It then records the roots not recorded yet in date order, one transaction at a time, each
-         *     waited for before the next, so the `DayRecorded` events follow the dates. The vote entries
-         *     it closes go on chain with the next `chain/batch` run (FR-HS-6). The day is a parameter,
-         *     yesterday by default; a day later than yesterday has not ended and is not anchored. A run
-         *     is safe to repeat: a day's root is determined by its entries and is never computed again.
+         *     root of the day's own Merkle tree, over the closed entries whose `day` is that day (FR-HS-7,
+         *     system design 4.1.8.7, figure 4.13); a day without entries is anchored too, with a count of 0
+         *     and the root of the empty tree. It then records the roots not recorded yet in date order, one
+         *     transaction at a time, each waited for before the next, so the `DayRecorded` events follow
+         *     the dates. The vote entries it closes go on chain with the next `chain/batch` run (FR-HS-6).
+         *     The day is a parameter, yesterday by default; a day later than yesterday has not ended and is
+         *     not anchored. A run is safe to repeat: a day's root is determined by its entries and is never
+         *     computed again.
          */
         post: operations["runChainDaily"];
         delete?: never;
@@ -503,8 +512,9 @@ export interface components {
          *         return "text:" + hashlib.sha256(t.encode("utf-8")).hexdigest()
          *     ```
          *
-         *     This plain hash is used inside CrowdTrust only. On chain, post IDs are hashed again with a
-         *     secret key (HMAC-SHA256).
+         *     This plain hash is used inside CrowdTrust only. The chain never carries a post ID or any hash
+         *     of one, only the post's `post_key`, a random value not derived from the post ID (system design
+         *     4.1.8.5).
          * @example x:1845000000000000000
          */
         PostId: string;
@@ -618,6 +628,9 @@ export interface components {
              *     weight's pseudo-count k, the new-account vote cap, the fact-check rating table and the website
              *     rating table. When they change, the same votes give another score; the version says which set an
              *     old score in the history was made with.
+             *     Unlike `model_version`, it is updated at every blend, a vote's or a recheck's too, to the version
+             *     then in force, and each history entry keeps the version its score was made with
+             *     (`HistoryEntry.params_version`, system design 4.1.4.7).
              */
             params_version: string;
         };
@@ -759,6 +772,11 @@ export interface components {
         };
         History: {
             post_id: components["schemas"]["PostId"];
+            /**
+             * @description The post's pseudonym on the chain: 32 random bytes, made when the post's document is first
+             *     created and kept in it, not derived from the post ID. It does not change while the document
+             *     lives, and every entry of the post carries it (system design 4.1.8.5, 4.1.8.6).
+             */
             post_key: components["schemas"]["Hex64"];
             entries: components["schemas"]["HistoryEntry"][];
         };
@@ -766,7 +784,8 @@ export interface components {
          * @description One change to the Trust Index (FR-HS-1). `v`, `seq`, `cause`, `before`, `after`, `machine`,
          *     `at` (as whole UTC seconds), `day` and `prev_hash`, with the history's `post_key` and the
          *     vote counts from the chain, are the twelve fields whose RFC 8785 canonical JSON hashes to
-         *     `entry_hash` (system design 4.1.8, table 4.7).
+         *     `entry_hash` (system design 4.1.8, table 4.7). `params_version` is kept beside them and is no
+         *     part of the canonical form.
          */
         HistoryEntry: {
             /** @description The version of the canonical form. 1. */
@@ -812,6 +831,13 @@ export interface components {
              * @description Link to the record on a block explorer. Null while pending.
              */
             explorer_url: string | null;
+            /**
+             * @description The set of scoring parameters in force when the entry's score was made, as
+             *     `Score.params_version` (system design 4.1.4.7): an entry keeps the version it was written
+             *     with, and the day's votes entry the version of its last vote. It is no part of the canonical
+             *     form, so `entry_hash` does not cover it. Null only for an entry stored without one.
+             */
+            params_version: string | null;
         };
         VoteRequest: {
             /** @enum {string} */
@@ -975,26 +1001,31 @@ export interface components {
             seq: number;
             entry_hash: components["schemas"]["Hex64"];
             /**
-             * @description True for the leaf of a removed post's entry, which keeps only its place in the log (system
-             *     design 4.1.8): its hash stays, so every day's root still rebuilds, and its pseudonym is no
-             *     longer returned.
+             * @description True for the leaf of a removed post's entry, which keeps only its place in its day's tree
+             *     (system design 4.1.8.5, C.3): its hash stays, so the day's root still rebuilds, and its
+             *     pseudonym is no longer returned; the database keeps it only to order the day's leaves.
              */
             erased: boolean;
         };
         /**
-         * @description What a day added to the Merkle log of closed history entries, and the day's anchor (FR-HS-7). An
-         *     erased leaf is checked by its place in the list only: it joins the log like any other leaf, and
-         *     no event is looked up for it (system design 4.1.8).
+         * @description One day's own Merkle tree and the day's anchor (FR-HS-7; system design 4.1.8.7, figure 4.13):
+         *     the closed history entries whose `day` is that day, in (`post_key`, `seq`) order, and no other
+         *     day's. An erased leaf is checked by its place in the list only: it is a leaf of the day's tree
+         *     like any other, and no event is looked up for it (system design 4.1.8.5).
          */
         AuditDay: {
             /** Format: date */
             day: string;
-            /** @description How many leaves the log held before this day. */
+            /**
+             * @deprecated
+             * @description Always 0. Each day has a tree of its own, which holds no earlier day's leaves; the field stays because the contract's v1 only adds fields (system design 4.1.3.8).
+             */
             leaves_before: number;
-            /** @description How many leaves the log holds after this day; the `entryCount` of the day's `DayRecorded` event. */
+            /** @description How many leaves the day's tree has, 0 for a day without entries; the `entryCount` of the day's `DayRecorded` event. */
             entry_count: number;
-            /** @description The day's leaves in the log's order, the closed entries whose day it is, by (post_key, seq). A leaf is SHA-256(0x00 ‖ entry_hash). */
+            /** @description The day's leaves in the tree's order, the closed entries whose `day` is that day, by (`post_key`, `seq`); none for a day without entries. A leaf is SHA-256(0x00 ‖ entry_hash). */
             leaves: components["schemas"]["AuditLeaf"][];
+            /** @description The RFC 6962 root of the day's tree, SHA-256 of the empty string for a day without entries; the `merkleRoot` of the day's `DayRecorded` event. */
             merkle_root: components["schemas"]["Hex64"];
             /** @enum {string} */
             chain_status: "pending" | "on_chain";

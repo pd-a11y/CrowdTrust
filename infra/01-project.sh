@@ -115,12 +115,12 @@ else
   echo "Data Access audit logs already on"
 fi
 
-say "The public service: Firestore, Firebase accounts (DELETE /me) and logs; its two secrets come with 02-secrets.sh"
+say "The public service: Firestore, Firebase accounts (DELETE /me) and logs; its one secret comes with 02-secrets.sh"
 grant_project_role "serviceAccount:$RUN_SERVICE_ACCOUNT" roles/datastore.user
 grant_project_role "serviceAccount:$RUN_SERVICE_ACCOUNT" roles/firebaseauth.admin
 grant_project_role "serviceAccount:$RUN_SERVICE_ACCOUNT" roles/logging.logWriter
 
-say "The internal service (C.2): Firestore and logs; its four secrets come with 02-secrets.sh"
+say "The internal service (C.2): Firestore and logs; its three secrets come with 02-secrets.sh"
 grant_project_role "serviceAccount:$JOBS_SERVICE_ACCOUNT" roles/datastore.user
 grant_project_role "serviceAccount:$JOBS_SERVICE_ACCOUNT" roles/logging.logWriter
 

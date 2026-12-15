@@ -1,10 +1,10 @@
 """The nightly audit check (system design 4.3.1, 4.3.5 item 10; audit-nightly.yml in
 .github/workflows): it runs after the daily job has anchored the day, does nothing while the
-production values it needs are empty, takes the Sepolia node's address from a secret, names
-every contract of the record in order (infra/config.py, CHAIN_AUDIT_CONTRACTS) and reads their
-events from the first contract's deployment block (CHAIN_FIRST_BLOCK). The workflow's
-own steps are run with bash against a copy of the repository's configuration, with a stand-in
-for tools/verify_audit.py, so that nothing reaches a network."""
+production values it needs are empty, takes the Sepolia node's address from a secret, names the
+contract in use alone (CHAIN_CONTRACT_ADDRESS; one contract a run, 4.2.5.4) and reads its events
+from its deployment block (CHAIN_FIRST_BLOCK). The workflow's own steps are run with bash against
+a copy of the repository's configuration, with a stand-in for tools/verify_audit.py, so that
+nothing reaches a network."""
 
 import importlib.util
 import os
@@ -19,13 +19,12 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "audit-nightly.yml"
-OLD = "0x1111111111111111111111111111111111111111"
-NEW = "0x2222222222222222222222222222222222222222"
+IN_USE = "0x2222222222222222222222222222222222222222"
 # The five values without which the check does nothing.
 NEEDED = {
     "GCP_PROJECT_ID": "crowdtrust-test",
     "VITE_API_BASE_URL": "https://api.crowdtrust.invalid",
-    "CHAIN_CONTRACT_ADDRESS": NEW,
+    "CHAIN_CONTRACT_ADDRESS": IN_USE,
     "CHAIN_FIRST_BLOCK": "7654321",
     "VITE_EXAMPLE_POST_ID": "x:1845000000000000000",
 }
@@ -76,10 +75,12 @@ def test_the_check_runs_at_least_an_hour_after_the_daily_job_anchors_the_day():
 
 
 def test_the_check_runs_steps_1_to_4_on_the_example_post_for_yesterday():
-    run = step_running("tools/verify_audit.py")["run"]
-    assert '--api "$VITE_API_BASE_URL"' in run and '"$VITE_EXAMPLE_POST_ID"' in run
+    step = step_running("tools/verify_audit.py")
+    # The four steps are those of figure 4.9, the audit trail.
+    assert step["name"].startswith("Steps 1 to 4 of figure 4.9,")
+    assert '--api "$VITE_API_BASE_URL"' in step["run"] and '"$VITE_EXAMPLE_POST_ID"' in step["run"]
     # No --day: the script's default is yesterday in Malaysia.
-    assert "--day" not in run
+    assert "--day" not in step["run"]
     assert workflow()["permissions"] == {"contents": "read"}
 
 
@@ -109,19 +110,21 @@ def test_the_workflow_uses_the_actions_at_the_versions_ci_and_cd_use():
     assert used and used <= others
 
 
-# ---------------------------------------------------------------- the contracts
+# ---------------------------------------------------------------- the contract
 
 
-def test_with_no_list_the_check_names_the_contract_in_use():
-    values = {"CHAIN_CONTRACT_ADDRESS": NEW, "CHAIN_AUDIT_CONTRACTS": ""}
-    assert config.audit_contracts(values) == [NEW]
-    assert config.audit_contracts({"CHAIN_CONTRACT_ADDRESS": "", "CHAIN_AUDIT_CONTRACTS": ""}) == []
-
-
-def test_a_list_gives_each_of_its_contracts_in_order():
-    values = {"CHAIN_CONTRACT_ADDRESS": NEW, "CHAIN_AUDIT_CONTRACTS": f"{OLD}  {NEW}@2026-12-02"}
-    assert config.audit_contracts(values) == [OLD, f"{NEW}@2026-12-02"]
-    assert config.audit_contract_problems(values) == []
+def test_the_check_names_the_contract_in_use_and_no_list_of_contracts(tmp_path, capsys):
+    """One contract a run (4.2.5.4): the step names CHAIN_CONTRACT_ADDRESS once, and a list of
+    contracts is no setting, so a file that still holds one is refused."""
+    run = step_running("tools/verify_audit.py")["run"]
+    assert run.count("--contract") == 1 and '--contract "$CHAIN_CONTRACT_ADDRESS"' in run
+    assert "CHAIN_AUDIT_CONTRACTS" not in config.KNOWN
+    values = {**dict.fromkeys(config.KNOWN, ""), "FREEZE": "false", "CHAIN_AUDIT_CONTRACTS": ""}
+    text = "".join(f"{key}={value}\n" for key, value in values.items())
+    listed = tmp_path / "listed.env"
+    listed.write_text(text, encoding="utf-8")
+    assert config.main(["check"], path=listed) == 1
+    assert "CHAIN_AUDIT_CONTRACTS: not a setting" in capsys.readouterr().err
 
 
 def env_file(tmp_path: pathlib.Path, **changes: str) -> pathlib.Path:
@@ -135,27 +138,7 @@ def env_file(tmp_path: pathlib.Path, **changes: str) -> pathlib.Path:
     return path
 
 
-def test_the_configuration_check_refuses_a_list_that_does_not_end_with_the_contract_in_use(
-    tmp_path, capsys
-):
-    wrong = env_file(
-        tmp_path, CHAIN_CONTRACT_ADDRESS=NEW, CHAIN_AUDIT_CONTRACTS=f"{NEW} {OLD}@2026-12-02"
-    )
-    assert config.main(["check"], path=wrong) == 1
-    assert "CHAIN_AUDIT_CONTRACTS: its last contract must be" in capsys.readouterr().err
-    # Without a contract in use, no list can end with it.
-    unset = env_file(tmp_path, CHAIN_AUDIT_CONTRACTS=OLD)
-    assert config.main(["check"], path=unset) == 1
-    # The same address in other letters is the same contract.
-    right = env_file(
-        tmp_path,
-        CHAIN_CONTRACT_ADDRESS=NEW,
-        CHAIN_AUDIT_CONTRACTS=f"{OLD} {NEW.upper().replace('0X', '0x')}@2026-12-02",
-    )
-    assert config.main(["check"], path=right) == 0
-
-
-CHECKS_KEYS = ("CHAIN_AUDIT_CONTRACTS", "CHAIN_FIRST_BLOCK", "CHAIN_LOG_SPAN")
+CHECKS_KEYS = ("CHAIN_FIRST_BLOCK", "CHAIN_LOG_SPAN")
 
 
 @pytest.mark.parametrize("key", CHECKS_KEYS)
@@ -289,7 +272,7 @@ def test_the_check_runs_once_the_five_values_are_set(tmp_path):
 
 
 @needs_bash
-def test_with_no_list_the_step_gives_one_contract(tmp_path):
+def test_the_step_gives_the_contract_in_use_read_from_its_deployment_block(tmp_path):
     runner = Runner(tmp_path, env_file(tmp_path, **NEEDED, CHAIN_LOG_SPAN=""))
     done = runner.check()
     assert done.returncode == 0, done.stderr
@@ -299,26 +282,7 @@ def test_with_no_list_the_step_gives_one_contract(tmp_path):
         "--rpc",
         "https://node.invalid/key",
         "--contract",
-        NEW,
-        "--from-block",
-        "7654321",
-        NEEDED["VITE_EXAMPLE_POST_ID"],
-    ]
-
-
-@needs_bash
-def test_with_a_list_the_step_gives_each_contract_in_order(tmp_path):
-    listed = f"{OLD} {NEW}@2026-12-02"
-    changes = {**NEEDED, "CHAIN_AUDIT_CONTRACTS": listed, "CHAIN_LOG_SPAN": ""}
-    runner = Runner(tmp_path, env_file(tmp_path, **changes))
-    done = runner.check()
-    assert done.returncode == 0, done.stderr
-    calls = runner.read("calls").splitlines()
-    assert calls[4:] == [
-        "--contract",
-        OLD,
-        "--contract",
-        f"{NEW}@2026-12-02",
+        IN_USE,
         "--from-block",
         "7654321",
         NEEDED["VITE_EXAMPLE_POST_ID"],

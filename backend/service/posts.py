@@ -108,10 +108,11 @@ class Posts(UseCase):
         return self.result(record, identity, self.own_vote(record, identity))
 
     def history(self, post_id: str) -> dict:
-        """GET /posts/{post_id}/history: the entries, newest first, and the pseudonym they carry
-        (4.1.8). A post's pseudonym does not change in its life, so it is the stored one, never
-        computed again: after a rotation of the HMAC key the outsider's check would find no event
-        under the new one, and no entry's hash would recompute."""
+        """GET /posts/{post_id}/history: the entries, newest first, and the pseudonym they carry,
+        the one stored in the post document when it was first created (4.1.8.5, 4.1.8.6). It does
+        not change while the document lives, so a post the gate stopped, with no entry yet, already
+        shows the pseudonym its first entry will take. Each entry gives the params_version it was
+        stored with, beside its canonical form (4.1.4.7)."""
         record = self.existing(post_id)
         stored = self.store.entries_of(post_id)
         entries = [
@@ -131,18 +132,18 @@ class Posts(UseCase):
                 "recorded_at": e.recorded_at,
                 "tx_hash": e.tx_hash,
                 "explorer_url": self.explorer(e.tx_hash),
+                "params_version": e.params_version,
             }
             for e in reversed(stored)
         ]
-        return {
-            "post_id": post_id,
-            "post_key": self.pseudonym(record, stored[-1] if stored else None),
-            "entries": entries,
-        }
+        return {"post_id": post_id, "post_key": record.post_key, "entries": entries}
 
     def audit_day(self, day: str) -> dict:
-        """GET /audit/{day}: the leaves the day added to the log, the closed entries whose day it
-        is in (post_key, seq) order, and the day's anchor (step four of the outsider's check).
+        """GET /audit/{day}: the day's leaves, the closed entries whose day it is in (post_key,
+        seq) order, and the day's anchor, the number and root of their tree (step four of the
+        outsider's check, 4.1.8.2; one tree a day, figure 4.13). `leaves_before` stays in the
+        contract's v1, which only adds fields (4.1.3.8), and is always 0: no day's tree holds
+        another day's leaves.
 
         The leaf of a removed post's entry is its tombstone's hash, marked erased, without its
         pseudonym: no route returns a removed post's post_key any more (UC-12), and the outsider
@@ -165,7 +166,7 @@ class Posts(UseCase):
             )
         return {
             "day": day,
-            "leaves_before": anchor.leaves_before,
+            "leaves_before": 0,
             "entry_count": anchor.entry_count,
             "leaves": leaves,
             "merkle_root": anchor.merkle_root,
@@ -267,6 +268,11 @@ class Posts(UseCase):
 
         M and the blended index are each rounded once, half up, and the crowd's item is the
         difference of the two (B.9): the blend starts from M unrounded.
+
+        A new entry takes the post's pseudonym from the post document (C.8), and an entry closed
+        here is hashed under the pseudonym it carries. Every entry written, and the open votes
+        entry at each vote merged into it, keeps the version of the parameters in force
+        (4.1.4.7), so the history still matches the blend made at the time.
         """
         now = self.now()
         m = record.machine["m"]
@@ -330,9 +336,10 @@ class Posts(UseCase):
         if cause == "votes" and is_open and last.cause == "votes" and last.day == today:
             # The day's votes accumulate on one open entry (FR-HS-2), also when the rounded index
             # stays where it was: table 4.7, its time is the day's last vote and its totals are
-            # the totals at that time.
+            # the totals at that time, and its parameters are the ones that vote was blended with.
             last.after, last.at, last.machine = trust, iso(now), m
             last.real_votes, last.fake_votes = record.real_votes, record.fake_votes
+            last.params_version = self.settings.params_version
             tx.put_entry(last)
             return
         # A first score and a correction always add their entry; a correction's history has one
@@ -343,18 +350,17 @@ class Posts(UseCase):
                 # when the index stays where it was (4.1.4, 4.1.8: voting closes with it); no
                 # entry is added. A recheck that found no verdict leaves the entry open: the
                 # day's later votes still land on it.
-                tx.put_entry(self.recorder.close(last, self.pseudonym(record, last)))
+                tx.put_entry(self.recorder.close(last))
             return
-        key = self.pseudonym(record, last)
         if is_open:
             # Superseded: the open votes entry closes now, with its hash, and never changes again.
-            tx.put_entry(self.recorder.close(last, key))
+            tx.put_entry(self.recorder.close(last))
         record.history_seq += 1
         entry = HistoryEntry(
             post_id=record.post["post_id"],
             seq=record.history_seq,
             v=VERSION,
-            post_key=key,
+            post_key=record.post_key,
             at=iso(now),
             day=today,
             before=before,
@@ -366,17 +372,9 @@ class Posts(UseCase):
             prev_hash=last.entry_hash if last else ZERO,
             # Open until it is closed with its hash (table 4.3, C.1).
             chain_status="open",
+            params_version=self.settings.params_version,
         )
         if cause != "votes":
             # First scores and verdicts close as they are written (4.1.4); votes close at day's end.
-            self.recorder.close(entry, key)
+            self.recorder.close(entry)
         tx.append_history(entry)
-
-    def pseudonym(self, record: PostRecord, last: HistoryEntry | None) -> str:
-        """The post's pseudonym (4.1.8): the one its tail entry carries, as every entry of the
-        post does, whatever the HMAC key is by now; computed, under the key in force, only for a
-        post with no entry yet. So a correction, which an administrator runs without the HMAC key
-        (4.2.5), still continues the chain."""
-        if last is not None and last.post_key:
-            return last.post_key
-        return self.recorder.post_key(record.post["post_id"], record.k_post)

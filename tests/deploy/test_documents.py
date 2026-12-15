@@ -83,27 +83,40 @@ def steps() -> dict[int, str]:
     return {int(n): text for n, text in rows}
 
 
-def test_decommissioning_has_the_five_steps_of_c4_in_order():
+def test_decommissioning_has_the_four_steps_of_c4_in_order():
     found = steps()
-    assert list(found) == [1, 2, 3, 4, 5]
+    assert list(found) == [1, 2, 3, 4]
     assert "notice page" in found[1] and "Chrome Web Store" in found[1]
     assert "the last daily root" in found[2]
     assert "Firebase Authentication" in found[3] and "databases delete" in found[3]
-    assert "audit-hmac-key" in found[4]
-    assert "workload identity pool" in found[5] and "Close billing" in found[5]
+    assert "backups delete" in found[3]
+    for secret in monitoring.config.SECRETS:
+        assert secret in found[4], secret
+    assert "workload identity pool" in found[4] and "Close billing" in found[4]
     assert "Each step is confirmed by two people (C.4)" in DECOMMISSIONING
     assert "to be confirmed" not in DECOMMISSIONING
 
 
-def test_the_hmac_key_is_destroyed_after_the_data_and_before_the_other_keys():
-    """NFR-PR-7: the key must outlive every post ID, so it goes after the database."""
+def test_the_database_and_its_backups_are_deleted_before_the_secrets():
+    """4.1.9: the writes stop and the last daily root is computed on complete data; then the
+    database goes with its backups, which hold the same link between posts and pseudonyms and
+    outlive it (NFR-PR-7); then the three secrets and the rest. The opening gives that order."""
     found = steps()
+    root = next(n for n, text in found.items() if "the last daily root" in text)
     data = next(n for n, text in found.items() if "gcloud firestore databases delete" in text)
-    key = next(n for n, text in found.items() if "gcloud secrets delete audit-hmac-key" in text)
-    assert data < key
-    keys = found[key]
-    first = keys.index("audit-hmac-key")
-    assert all(first < keys.index(other) for other in ("chain-private-key", "factcheck-api-key"))
+    backups = next(n for n, text in found.items() if "gcloud firestore backups delete" in text)
+    secrets = next(n for n, text in found.items() if "gcloud secrets delete" in text)
+    assert root < data == backups < secrets
+    for secret in monitoring.config.SECRETS:
+        assert secret in found[secrets], secret
+    for secret in monitoring.config.RETIRED_SECRETS:
+        assert secret not in DECOMMISSIONING, secret
+    opening = one_line(DECOMMISSIONING.split("\n| # |", 1)[0])
+    order = ["stop writing first", "the last daily root", "the database with its backups"]
+    order.append("the three secrets and the rest")
+    places = [opening.index(said) for said in order]
+    assert places == sorted(places)
+    assert len(monitoring.config.SECRETS) == 3
 
 
 def test_the_writes_stop_before_the_last_root_and_the_jobs_pause_after_it():
@@ -129,7 +142,7 @@ def test_decommissioning_names_what_it_deletes_by_the_configurations_names():
     scheduler = read("infra/04-scheduler.sh")
     jobs = set(re.findall(r"^job (crowdtrust-[a-z-]+) ", scheduler, re.MULTILINE))
     assert len(jobs) == 3
-    removal = steps()[5]
+    removal = steps()[4]
     for job in jobs:
         assert job in removal, job
     data = steps()[3]

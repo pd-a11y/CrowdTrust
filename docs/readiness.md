@@ -1,6 +1,6 @@
 # The readiness list of the user test
 
-System design 4.3.5 (appendix D.5): the user test does not start until every item below is met. It is the third gate of figure 4.19. Two people confirm each item, and write their names and the day in the last column; an item a script checks is still confirmed by two people, who read the script's line.
+System design 4.3.5 (appendix D.5): the user test does not start until every item below is met. It is the third gate of figure 4.14. Two people confirm each item, and write their names and the day in the last column; an item a script checks is still confirmed by two people, who read the script's line.
 
 `tools/readiness.py` checks the items a machine can read (the column "Script"). It prints each as `ok` or `NOT READY` with the reason, and its exit status is 0 only when all are ok:
 
@@ -17,7 +17,7 @@ Run it from the repository root, on a checkout of `main` that is up to date (the
 | 1 | The performance measurement of milestone 010 meets the three performance criteria of table 4.12. | The measurement's report (`tests/perf/`). | no | |
 | 2 | The security tests all pass on the tagged revision. | The security tests' run on the revision at the smoke tag. | no | |
 | 3 | The failure drill is done, and every alert was delivered. | The drill's record (`docs/drills.md`, "The failure drill"): each alert of `docs/runbook.md`, section 1, raised once and received on the email channels and the console's mobile app. | partly: every alert policy `infra/monitoring.py` names exists once and is on, the two of the user test (availability, `rate_limited`) among them | |
-| 4 | The daily backups and point-in-time recovery are on, and a restore was rehearsed once on a temporary database, with the scheduler's jobs paused in maintenance mode and the contract changed. | The rehearsal's record (`docs/drills.md`, "The restore drill"); `docs/chain/README.md`, "After a database restore". | partly: point-in-time recovery is on and a daily backup schedule exists, on the database `FIRESTORE_DATABASE` names | |
+| 4 | The daily backups and point-in-time recovery are on, and a restore was rehearsed once on a temporary database, with the scheduler's jobs paused in maintenance mode, a new contract deployed and the old one checked on its own (C.8). | The rehearsal's record (`docs/drills.md`, "The restore drill"); `docs/chain/README.md`, "After a restore or a new signing key". | partly: point-in-time recovery is on and a daily backup schedule exists, on the database `FIRESTORE_DATABASE` names | |
 | 5 | The heuristic review and the accessibility checklist are closed. | Their issues, all closed. | no | |
 | 6 | The extension passed the Chrome Web Store's review, or the fall-back (developer mode) is ready (R12). | The store's listing, or the unpacked package and its instructions. | no | |
 | 7 | The privacy notice and the test accounts are checked. | The notice's version (`PRIVACY_NOTICE_VERSION`) against its text; the two accounts of `infra/05-test-accounts.sh`. | no | |

@@ -5,7 +5,6 @@
     python infra/config.py env                    # KEY=value lines of the derived names
     python infra/config.py runtime-yaml public    # a revision's environment, for --env-vars-file:
     python infra/config.py runtime-yaml internal  #   the public service's, or the internal one's
-    python infra/config.py audit-contracts        # the nightly audit check's contracts, one a line
     python infra/config.py firestore-database     # names FIRESTORE_DATABASE in firebase.json
     python infra/config.py hosting-headers        # fill firebase.json's policy with the addresses
 
@@ -33,17 +32,20 @@ FIREBASE_JSON = ROOT / "firebase.json"
 # Names another env file in place of config/prod.env (infra/lib.sh reads the same variable).
 ENV_FILE_VARIABLE = "CROWDTRUST_ENV_FILE"
 
-# The four secrets of 4.1.7: the name in Secret Manager -> the variable the service reads.
+# The three secrets of 4.1.7: the name in Secret Manager -> the variable the service reads.
 SECRETS = {
-    "audit-hmac-key": "AUDIT_HMAC_KEY",
     "chain-private-key": "CHAIN_PRIVATE_KEY",
     "chain-rpc-url": "CHAIN_RPC_URL",
     "factcheck-api-key": "FACTCHECK_API_KEY",
 }
-# 4.1.7: the public service reads the fact-check key and the HMAC key; the internal one all four.
-# The signing key and the RPC URL never reach the process that faces the internet.
-PUBLIC_SECRETS = ("audit-hmac-key", "factcheck-api-key")
+# 4.1.7: the public service reads the fact-check key; the internal one all three. The signing key
+# and the RPC URL never reach the process that faces the internet.
+PUBLIC_SECRETS = ("factcheck-api-key",)
 JOBS_SECRETS = tuple(SECRETS)
+# A secret no service reads any more: the key the posts' pseudonyms were once derived from, which
+# are random now (4.1.8.5). A project set up before still holds it until a person deletes it
+# (infra/02-secrets.sh prints the command), and tools/readiness.py reports a service still given it.
+RETIRED_SECRETS = {"audit-hmac-key": "AUDIT_HMAC_KEY"}
 # Never in config/prod.env: the secrets, and values the build or the platform provides.
 FORBIDDEN = frozenset(SECRETS.values()) | {
     "VITE_FIREBASE_API_KEY",
@@ -135,14 +137,14 @@ FRONT_END = (
 # Read by the scheduled checks around the user test (4.3.1, 4.3.5), never by the service, so they
 # are not part of a revision's environment. FREEZE is the freeze of 4.1.9, which CI's freeze guard
 # (.github/scripts/freeze_guard.py) enforces on pull requests.
-CHECKS = ("CHAIN_AUDIT_CONTRACTS", "CHAIN_FIRST_BLOCK", "CHAIN_LOG_SPAN", "FREEZE")
+CHECKS = ("CHAIN_FIRST_BLOCK", "CHAIN_LOG_SPAN", "FREEZE")
 KNOWN = GOOGLE_CLOUD + CLOUD_RUN + RUNTIME + SCHEDULER + FRONT_END + CHECKS
 
 # The once-only identities of 4.1.9, by what they do.
 SERVICE_ACCOUNTS = {
-    # The public service: Firestore, two secrets, Firebase accounts (DELETE /me).
+    # The public service: Firestore, one secret, Firebase accounts (DELETE /me).
     "RUN_SERVICE_ACCOUNT": "crowdtrust-api",
-    "JOBS_SERVICE_ACCOUNT": "crowdtrust-jobs",  # the internal service: Firestore, the four secrets
+    "JOBS_SERVICE_ACCOUNT": "crowdtrust-jobs",  # the internal service: Firestore, the three secrets
     "SCHEDULER_SERVICE_ACCOUNT": "crowdtrust-scheduler",  # Cloud Scheduler's OIDC tokens
     "DEPLOY_SERVICE_ACCOUNT": "crowdtrust-deploy",  # CD, from main only
     "PREVIEW_SERVICE_ACCOUNT": "crowdtrust-preview",  # Hosting preview channels, from pull requests
@@ -177,38 +179,10 @@ def problems(values: dict[str, str]) -> list[str]:
         elif key not in KNOWN:
             found.append(f"{key}: not a setting the deployment knows (infra/config.py)")
     found.extend(f"{key}: missing" for key in KNOWN if key not in values)
-    found.extend(audit_contract_problems(values))
     found.extend(audit_read_problems(values))
     if "FREEZE" in values and values["FREEZE"] not in ("true", "false"):
         found.append("FREEZE: true or false, in small letters")
     return found
-
-
-def audit_contracts(values: dict[str, str]) -> list[str]:
-    """The --contract values of the nightly audit check (tools/verify_audit.py), in order. While
-    CHAIN_AUDIT_CONTRACTS is empty, the one contract in use; once the service has moved to a new
-    contract (a database restore, a new signing key), every contract of the record, oldest first,
-    each later one as ADDRESS@FIRST-DAY, separated by spaces (docs/chain/README.md)."""
-    listed = values.get("CHAIN_AUDIT_CONTRACTS", "").split()
-    if listed:
-        return listed
-    in_use = values.get("CHAIN_CONTRACT_ADDRESS", "")
-    return [in_use] if in_use else []
-
-
-def audit_contract_problems(values: dict[str, str]) -> list[str]:
-    """A list of contracts must end with the contract in use: the check reads yesterday's root
-    from the last one, and the service records on CHAIN_CONTRACT_ADDRESS."""
-    listed = values.get("CHAIN_AUDIT_CONTRACTS", "").split()
-    if not listed:
-        return []
-    last_address = listed[-1].partition("@")[0]
-    if last_address.lower() != values.get("CHAIN_CONTRACT_ADDRESS", "").lower():
-        return [
-            "CHAIN_AUDIT_CONTRACTS: its last contract must be CHAIN_CONTRACT_ADDRESS, "
-            "the contract in use"
-        ]
-    return []
 
 
 def audit_read_problems(values: dict[str, str]) -> list[str]:
@@ -383,8 +357,6 @@ def main(
         sys.stdout.write(f"{path.name}: every key known, no secret\n")
     elif command == "env":
         sys.stdout.write("".join(f"{key}={value}\n" for key, value in names(values).items()))
-    elif command == "audit-contracts":
-        sys.stdout.write("".join(f"{contract}\n" for contract in audit_contracts(values)))
     elif command == "runtime-yaml" and len(args) == 2 and args[1] in ROLES:
         env = runtime_env(values, args[1])
         sys.stdout.write("".join(f"{key}: {json.dumps(value)}\n" for key, value in env.items()))

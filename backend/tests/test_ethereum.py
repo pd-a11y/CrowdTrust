@@ -12,7 +12,7 @@ import pytest
 from backend.adapters.chain import ChainError, Record
 from backend.adapters.memory_store import MemoryStore
 from backend.pipeline.audit import EMPTY_ROOT
-from backend.pipeline.verify import check_days, check_history, passed
+from backend.pipeline.verify import check_history, passed
 
 from .test_chain import (
     DAY_1,
@@ -21,6 +21,7 @@ from .test_chain import (
     by_day,
     four_steps_pass_and_fail_on_tampering,
     run,
+    step_four,
     two_days,
 )
 
@@ -96,6 +97,23 @@ def test_a_batch_and_a_day_are_recorded_as_given_and_read_back(chain):
     assert chain.balance_wei() > 0
 
 
+def test_the_node_says_which_address_a_transaction_went_to(chain):
+    """4.2.5.4: the outsider's check reads one contract at a time and asks the node where a
+    transaction whose event the contract does not hold went: the contract's address or another,
+    in lowercase hex, or None for a transaction the node does not know."""
+    from eth_account import Account
+
+    signed = chain.sign_batch(RECORDS, chain.nonce())
+    chain.broadcast(signed.raw)
+    assert chain.reader.sent_to(signed.tx_hash) == chain.contract.address.lower()
+    stranger = Account.from_key(STRANGER_KEY).address
+    paid = chain.w3.eth.send_transaction(
+        {"from": chain.w3.eth.accounts[0], "to": stranger, "value": 1}
+    )
+    assert chain.reader.sent_to("0x" + bytes(paid).hex()) == stranger.lower()
+    assert chain.reader.sent_to("0x" + "00" * 32) is None
+
+
 def test_only_the_recorder_may_write(chain):
     with pytest.raises(ChainError, match="not the recorder"):
         chain.stranger.sign_batch(RECORDS, chain.stranger.nonce())
@@ -148,21 +166,20 @@ def test_the_jobs_and_the_outsiders_check_run_on_the_real_client(chain):
     assert passed(findings), findings
     audits = [client.get(f"/audit/{day}").json() for day in (DAY_1, DAY_2)]
     assert all(a["chain_status"] == "on_chain" for a in audits)
-    days = {
-        f"{str(e['day'])[:4]}-{str(e['day'])[4:6]}-{str(e['day'])[6:]}": e
-        for e in chain.reader.day_events()
-    }
-    assert passed(check_days(audits, days))
+    assert passed(step_four(audits, by_day(chain.reader.day_events())))
 
-    # The script's four steps, through its own entry point, against the same data.
+    # The script's four steps, through its own entry point, against the same data, for each day.
     import tools.verify_audit as script
 
-    code = script.main(
-        [buses, "--day", DAY_2],
-        fetch=lambda path: (lambda r: r.json() if r.status_code == 200 else None)(client.get(path)),
-        reader=chain.reader,
-    )
-    assert code == 0
+    for day in (DAY_1, DAY_2):
+        code = script.main(
+            [buses, "--day", day, "--contract", chain.contract.address],
+            fetch=lambda path: (lambda r: r.json() if r.status_code == 200 else None)(
+                client.get(path)
+            ),
+            reader=chain.reader,
+        )
+        assert code == 0
     assert run(client, "batch")["processed"] == 0
 
     # Each kind of tampering fails its step against the real chain's events too.

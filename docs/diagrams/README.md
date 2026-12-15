@@ -114,7 +114,6 @@ Change log
   - 11: the chain recorder reads "batches, daily Merkle root, web3"; Secret Manager loses the HMAC key.
   - 12: crowdtrust-api reads only the fact-check key; Secret Manager holds three keys, all of them read by
     crowdtrust-jobs.
-  - The API contract and the chain code still describe the keyed hash and the cumulative Merkle log. They change to
-    match in a separate pull request; until it is merged, these diagrams describe the agreed design and the
-    contract the running code.
+  - The API contract and the chain code, which still described the keyed hash and the cumulative Merkle log, were
+    changed to match in a separate pull request (decision 0004).
   - No other file changed.

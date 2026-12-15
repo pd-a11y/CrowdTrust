@@ -257,7 +257,9 @@ class Checks(UseCase):
                 started_at=stamp(now),
                 expires_at=stamp(now + timedelta(days=CHECK_KEEP_DAYS)),
             )
-            record = current or PostRecord(post={"post_id": post_id})
+            # 4.1.8.5: a post's pseudonym is made with its document, here and nowhere else,
+            # whether or not this check ends with a result; a stored document keeps its own.
+            record = current or PostRecord(post={"post_id": post_id}, post_key=new_post_key())
             record.running_check_id = check.check_id
             tx.put_check(check)
             tx.put_post(record)
@@ -276,9 +278,11 @@ class Checks(UseCase):
             current = tx.get_post(check.post_id)
             if current is None or current.running_check_id != check.check_id:
                 return False, current
-            # A fresh copy each attempt: the store may run this function again.
+            # A fresh copy each attempt: the store may run this function again. What the stored
+            # document keeps across checks is carried over, since the post is written whole: the
+            # pseudonym it was made with (4.1.8.5), the history's counter and the settled verdict.
             record = copy.deepcopy(built)
-            record.k_post = current.k_post or new_post_key()
+            record.post_key = current.post_key
             record.history_seq = current.history_seq
             record.settled_fact_check = current.settled_fact_check
             scored = record.machine is not None

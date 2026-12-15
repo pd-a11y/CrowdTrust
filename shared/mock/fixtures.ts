@@ -384,6 +384,7 @@ const entry = (seq: number, day: string, before: number | null, after: number, m
   recorded_at: onChain ? `${day}T12:15:00Z` : null,
   tx_hash: onChain ? TX_HASH : null,
   explorer_url: onChain ? TX : null,
+  params_version: 'params-0',
 });
 
 export const history = {

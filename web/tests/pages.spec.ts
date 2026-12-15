@@ -4,6 +4,27 @@ import { axe, home, matchesReference, overflowX, screenUrl, settled, tabOrder } 
 
 const WIDTHS = [1280, 390] as const;
 
+/** The final report's Figure A-7 has these two sentences, and the export of 23 does not yet. */
+const withFigureA7 = (ref: Page) =>
+  ref.evaluate(() => {
+    const calibration = document.querySelector('#number + p')!;
+    calibration.textContent = calibration.textContent!.replace('About half of posts scored near 50 turned out true.', 'In our test data, about half of posts scored near 50 were true.');
+    const hash = document.querySelector('#record + p + .ct-callout li:last-child')!;
+    hash.textContent = hash.textContent!.replace('a fingerprint of the whole score history', 'a fingerprint of the day’s score changes');
+  });
+
+/** The final report's Figure A-10 has these two paragraphs on the record on Ethereum, and the export of 30 does not yet. */
+const withFigureA10 = (ref: Page) =>
+  ref.evaluate(() => {
+    const record = document.querySelector('#chain + p')!;
+    record.textContent = record.textContent!.replace('under a keyed hash of the post’s ID', 'under a random code for the post');
+    const link = document.querySelector('#chain + p + p')!;
+    link.textContent = link.textContent!.replace(
+      'When the project ends, the key that links the hashes to posts is deleted,',
+      'Only our database links that code to the post. When the project ends, the database and its backups are deleted,',
+    );
+  });
+
 async function pasteBuses(page: Page) {
   await home(page);
   await page.getByRole('textbox', { name: 'Paste a link to a post, or the text itself' }).fill(texts.buses);
@@ -29,11 +50,11 @@ for (const width of WIDTHS) {
     });
 
     test('23 how it works looks like its screen', async ({ page }, info) => {
-      await matchesReference(page, '/how-it-works.html', 'web/23-how-it-works.html', `23-how-it-works-${width}`, info);
+      await matchesReference(page, '/how-it-works.html', 'web/23-how-it-works.html', `23-how-it-works-${width}`, info, true, withFigureA7);
     });
 
     test('30 privacy looks like its screen', async ({ page }, info) => {
-      await matchesReference(page, '/privacy.html', 'web/30-privacy.html', `30-privacy-${width}`, info);
+      await matchesReference(page, '/privacy.html', 'web/30-privacy.html', `30-privacy-${width}`, info, true, withFigureA10);
     });
   });
 }

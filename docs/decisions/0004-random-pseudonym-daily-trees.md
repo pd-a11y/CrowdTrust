@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-15
-- Decided by: Extension and Backend Lead
+- Decided by: all leads
 
 ## Context
 

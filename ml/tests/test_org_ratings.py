@@ -1,0 +1,17 @@
+﻿import pytest
+
+from ml.org_ratings import lookup_org_rating, normalize_handle
+
+
+def test_normalize_handle():
+    assert normalize_handle("@Reuters") == "reuters"
+    assert normalize_handle("  @Sample_Org  ") == "sample_org"
+    assert normalize_handle("") is None
+    assert normalize_handle(None) is None
+
+
+def test_lookup_org_rating_defaults_and_unknown_version():
+    assert lookup_org_rating("unknown_handle", params_version="params-0") == (None, 0.0)
+    assert lookup_org_rating(None, params_version="params-0") == (None, 0.0)
+    with pytest.raises(ValueError, match="unknown params_version"):
+        lookup_org_rating("reuters", params_version="params-unknown")

@@ -18,18 +18,18 @@ read of the blocks serves both events, its queries `--interval` seconds apart at
 times in all at most, after pauses that double up to 15 seconds and are never shorter than the
 node's Retry-After.
 
-Step 1 reads GET /posts/{id}/history and checks the chain of prev_hash; step 2 reads the post's
-ScoreRecorded events by its pseudonym, compares their fields, and reports how long after each entry
-the block recorded it (and how long a pending entry has waited); step 3 recomputes every closed
-entry's hash from the history and the event's vote counts; step 4 rebuilds the day's Merkle tree
-from the day's own leaves, GET /audit/{day}, and compares its root and count with the day's anchor
-and its DayRecorded event (one tree a day, figure 4.13); a contract that holds more than one root
-for the day fails it, as the service records a day's root once on a contract. The leaves of a
-removed post's entries are marked erased: they are checked by their place in the day's list only,
-and step 4 prints how many there are, so a lawful erasure is not taken for tampering. A removed
-post's own history is 404, so its steps 1 to 3 cannot run: the script then stops with "no
-history". Entries recorded or waiting more than two hours after their time are listed as late,
-which fails no step. The exit status is 0 when every step passes and 1 otherwise.
+Step 1 reads GET /posts/{id}/history; step 2 reads the post's ScoreRecorded events by its pseudonym,
+compares their fields, and reports how long after each entry the block recorded it (and how long a
+pending entry has waited); step 3 recomputes every closed entry's hash from the history and the
+event's vote counts, and follows the chain of prev_hash; step 4 rebuilds the day's Merkle tree from
+the day's own leaves, GET /audit/{day}, and compares its root and count with the day's anchor and
+its DayRecorded event (one tree a day, figure 4.13); a contract that holds more than one root for
+the day fails it, as the service records a day's root once on a contract. The leaves of a removed
+post's entries are marked erased: they are checked by their place in the day's list only, and step 4
+prints how many there are, so a lawful erasure is not taken for tampering. A removed post's own
+history is 404, so its steps 1 to 3 cannot run: the script then stops with "no history". Entries
+recorded or waiting more than two hours after their time are listed as late, which fails no step.
+The exit status is 0 when every step passes and 1 otherwise.
 
 The script reads one contract at a time (system design 4.2.5.4, table 4.14 R16). After a database
 restore, or a new signing key, the service records on a new contract, and the events of the old

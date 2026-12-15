@@ -163,23 +163,27 @@ What remains, in order, each a decision (docs/runbook.md, "Restoring the databas
       CHAIN_RPC_URL=<the RPC URL> python tools/lost_entries.py --env config/prod.env \\
         --contract ${CHAIN_CONTRACT_ADDRESS:-<its address>} --from-block <its deployment block> \\
         --since <YYYY-MM-DD>
+    A first list: until the daily job has closed the entries the backup holds open and anchored
+    the days since the backup, it can hold more than the restore lost. Step 8 runs it again.
  5. The contracts' table in docs/chain/README.md: a row for the new contract, with its deployment
     block; its first day, and the old row's last day, come with step 9.
  6. The pull request with the changes of steps 1, 3 and 5, in config/prod.env and
     docs/chain/README.md. Its merge deploys the rules, the indexes and the TTL policies to $1
     (CD's step 4) and revisions that use it and the new contract: the routes reopen.
  7. The three jobs resumed: infra/maintenance.sh off
- 8. Once the daily job has recorded a day's root on the new contract, one post's record checked
-    on each contract, a run each (4.2.5.4): the new one for yesterday, the old one for a day
-    before the backup, whose root the restored database holds as the old contract does:
+ 8. Once the daily job has recorded a day's root on the new contract, the command of step 4
+    again: its list is now the final one, of what the restore lost and the days it superseded.
+    Then one post's record checked on each contract, a run each (4.2.5.4): the new one for
+    yesterday, the old one for a day before the backup, whose root the restored database holds
+    as the old contract does:
       python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> \\
         --contract <the new contract> --from-block <its deployment block> <post>
       python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> \\
         --contract <the old contract> --from-block <the old contract's deployment block> \\
         <post> --day <YYYY-MM-DD>
- 9. The incident record: docs/incidents/YYYY-MM-DD-<slug>.md (docs/runbook.md, section 5). Its
-    pull request gives the table the new contract's first day, the day of its first DayRecorded
-    event, and the old contract's last day, the day before it.
+ 9. The incident record: docs/incidents/YYYY-MM-DD-<slug>.md (docs/runbook.md, section 5), with
+    the final list of step 8. Its pull request gives the table the new contract's first day, the
+    day of its first DayRecorded event, and the old contract's last day, the day before it.
 EOF
 }
 

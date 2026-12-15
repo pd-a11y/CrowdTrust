@@ -176,6 +176,26 @@ def test_the_pseudonym_does_not_change_in_the_posts_life_and_every_entry_carries
     assert check_invariants(store, SETTLED_BY_HAND) == []
 
 
+def test_a_new_entry_and_the_history_route_read_the_pseudonym_from_the_post_document():
+    """C.8: the pseudonym of a new entry is read from the post document, and the history route
+    gives the one the document holds (4.1.8.5, 4.1.8.6), never one an earlier entry carries. The
+    service never gives a document another pseudonym than its entries'; the test does, so that
+    the two differ: the route shows the document's at once, and the next entry takes it."""
+    client = make(facts=FakeFactChecks("error"))
+    store = client.app.state.service.store
+    post_id = checked(client)
+    [first] = store.entries_of(post_id)
+    other = "cd" * 32
+    assert HEX64.fullmatch(first.post_key) and first.post_key != other
+    store.put_post(dataclasses.replace(store.get_post(post_id), post_key=other))
+    assert history(client, post_id)[0]["post_key"] == other
+    vote(client, post_id, "real", "tok-alice")  # the day's votes entry, a new one
+    assert [(e.cause, e.post_key) for e in store.entries_of(post_id)] == [
+        ("first_check", first.post_key),
+        ("votes", other),
+    ]
+
+
 def test_a_post_erased_and_checked_again_is_a_new_document_with_a_new_pseudonym():
     """C.2: the erasure deletes the document, and with it the post's link to its pseudonym; the
     tombstone keeps the old one only to order its day's leaves (C.3). The next check makes a new

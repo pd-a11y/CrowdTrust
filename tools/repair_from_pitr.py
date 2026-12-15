@@ -22,6 +22,10 @@ It refuses the whole call, before any write, for:
   it, and bringing it back would undo that;
 - a `users` document that is now the tombstone of a deleted account, and an `authors` document
   that is now the mark of a removed author: neither record is ever written again (FR-VT-6, UC-12);
+- for `posts` and `history`, a document whose pseudonym is not the one it had at that minute: the
+  post was erased after it and checked again, which made a new document with a new pseudonym,
+  even for a check that ended without a result; an erasure is never undone, and the erased post's
+  old pseudonym is never written back under its post ID (4.1.8.5, UC-12);
 - for `posts` and `history`, a post whose history has an entry written after that minute: writing
   it back alone would leave a score that is not its last entry's (I1) and a hash chain that no
   longer continues (I6);
@@ -165,6 +169,13 @@ def removed_now(collection: str, now: dict) -> str | None:
     return None
 
 
+def made_again(collection: str, then: dict, now: dict) -> bool:
+    """Whether a post's document, or one of its entries, is not the one of the minute: its
+    pseudonym never changes while the document lives (4.1.8.5), so another one means the post was
+    erased since and a check made it again."""
+    return collection in WITH_THE_HISTORY and then.get("post_key") != now.get("post_key")
+
+
 def moved_on_the_chain(collection: str, then: dict, now: dict) -> bool:
     """Whether the chain jobs closed, sent or recorded the document between the two versions."""
     return any(then.get(name) != now.get(name) for name in CHAIN_FIELDS.get(collection, ()))
@@ -183,6 +194,11 @@ def refusal(store, collection: str, key: str, then, now, minute: datetime) -> st
     removed = removed_now(collection, now)
     if removed:
         return removed
+    if made_again(collection, then, now):
+        return (
+            "the post was erased after that minute and checked again, under a new pseudonym; an "
+            "erasure is never undone, and the old pseudonym is never written back (4.1.8.5)"
+        )
     if collection in WITH_THE_HISTORY:
         post_id = post_of(collection, key)
         later = entries_after(store, post_id, minute)

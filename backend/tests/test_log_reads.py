@@ -157,6 +157,44 @@ def test_a_failed_read_names_the_span_and_prints_nothing_else(capsys):
     assert f"asked for {ethereum.LOG_SPAN} at a time" in printed.err
 
 
+class NoLookups:
+    """A reader whose node answers the reads of the events, with none, and keeps refusing to say
+    where a transaction went. Each transaction asked is kept."""
+
+    def __init__(self):
+        self.asked: list[str] = []
+
+    def score_events(self, post_key):
+        return []
+
+    def day_events(self):
+        return []
+
+    def sent_to(self, tx_hash):
+        self.asked.append(tx_hash)
+        raise ChainError("HTTPError: 429 Error (HTTP 429 on 20 attempts)")
+
+
+def test_a_lookup_of_where_a_transaction_went_that_fails_fails_the_run_and_prints_nothing(capsys):
+    """An entry on chain whose event the contract does not hold makes the script ask the node
+    where its transaction went (4.2.5.4). That lookup is a read of the chain like the others: when
+    the node will not answer it, the run is one message on stderr and exit 1, before any step."""
+    tx_hash = "0x" + "34" * 32
+    entry = {"seq": 1, "prev_hash": "0" * 64, "entry_hash": "cd" * 32}
+    entry |= {"chain_status": "on_chain", "tx_hash": tx_hash}
+    history = {"post_key": "ab" * 32, "entries": [entry]}
+    reader = NoLookups()
+    code = script.main(
+        [POST, "--contract", ADDRESS, "--day", "2026-11-07"],
+        lambda path: history if path.endswith("/history") else None,
+        reader,
+    )
+    printed = capsys.readouterr()
+    assert code == 1 and printed.out == ""
+    assert printed.err.startswith("the chain could not be read: HTTPError: 429")
+    assert reader.asked == [tx_hash]
+
+
 def commands(text: str) -> list[str]:
     """The lines of the document's code blocks that run one of the two tools."""
     blocks = re.findall(r"```bash\n(.*?)```", text, flags=re.DOTALL)

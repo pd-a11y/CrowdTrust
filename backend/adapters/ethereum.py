@@ -32,7 +32,8 @@ GWEI = 10**9
 # The blocks one query for event logs covers. Most hosted nodes take this many blocks in one query;
 # some free plans take far fewer, and the tools that read the logs take a smaller number (--span).
 LOG_SPAN = 2_000
-# The reads of the event logs only, not the recorder's calls. A query starts READ_INTERVAL_S at
+# The reads only (`_read`: the event logs, the head they are read up to, and where a transaction
+# went), not the recorder's calls. A query starts READ_INTERVAL_S at
 # least after the start of the one before: a node's limit is the whole account's, which the
 # service shares. A query the node refuses for its rate (HTTP 429) or fails (HTTP 5xx) is asked
 # again, READ_ATTEMPTS queries in all, after pauses drawn between half and one and a half times a
@@ -123,12 +124,13 @@ class EthereumChain:
         read_attempts: int = READ_ATTEMPTS,
         web3_retries: bool = True,
     ):
-        """`first_block`, `log_span`, `read_interval_s` and `read_attempts` serve only the reads
-        of the events: the block the contract was deployed in (no event is older), the blocks of
-        one query, the least time from the start of one query to the next, and the queries one
-        span may take (`_read`). With `web3_retries` False, web3 does not ask a failed request
-        again itself (five times within about two seconds, whatever the node's Retry-After): the
-        tools' readers turn it off, since their reads ask again as `_read` says."""
+        """`first_block` and `log_span` serve only the reads of the events: the block the
+        contract was deployed in (no event is older) and the blocks of one query.
+        `read_interval_s` and `read_attempts` serve those reads and `sent_to`: the least time from
+        the start of one query to the next, and the times one query may be asked (`_read`). With
+        `web3_retries` False, web3 does not ask a failed request again itself (five times within
+        about two seconds, whatever the node's Retry-After): the tools' readers turn it off, since
+        their reads ask again as `_read` says."""
         from eth_account import Account
         from web3 import HTTPProvider, Web3
 
@@ -306,7 +308,7 @@ class EthereumChain:
             to = found.get("to") if found is not None else None
             return str(to).lower() if to else None
 
-        return self._read(lambda: self._guard(get))
+        return self._read(lambda: self._guard(get), "eth_getTransactionByHash")
 
     def _read_events(self) -> tuple[list[dict], list[dict]]:
         """Every ScoreRecorded event, of every post, and every DayRecorded event, each in block
@@ -316,7 +318,7 @@ class EthereumChain:
         that fails adds nothing, so the next one reads those blocks again."""
         kinds = (self.contract.events.ScoreRecorded(), self.contract.events.DayRecorded())
         by_topic = {kind.topic.lower(): kind for kind in kinds}
-        head = self._read(self.head)
+        head = self._read(self.head, "eth_blockNumber")
         first = (
             self.first_block if self._read_to is None else max(self.first_block, self._read_to + 1)
         )
@@ -346,7 +348,9 @@ class EthereumChain:
         the events."""
         logs = []
         for first, last in pages(first_block, head, self.log_span):
-            logs += self._read(lambda first=first, last=last: self._query(topics, first, last))
+            logs += self._read(
+                lambda first=first, last=last: self._query(topics, first, last), "eth_getLogs"
+            )
         return logs
 
     def _query(self, topics: list[str], first: int, last: int) -> list:
@@ -360,14 +364,17 @@ class EthereumChain:
         }
         return self._guard(lambda: self.w3.eth.get_logs(params))
 
-    def _read(self, call: Callable[[], Any]) -> Any:
-        """One query of a read of the events, `call`, started `read_interval_s` at least after
-        the one before. A query the node refuses for its rate or fails (`refusal`) is asked again
-        after a pause, as READ_ATTEMPTS's comment says, `read_attempts` queries at most. Any other
-        failure, the last refusal, or a Retry-After over RETRY_AFTER_MAX_S is the ChainError at
-        once, so a node that keeps refusing still fails the read. The refusals of a query that is
-        answered in the end are logged, so a run's log tells a node that refuses at random from
-        one that does not answer at all."""
+    def _read(self, call: Callable[[], Any], method: str) -> Any:
+        """One query of the reads, `call`, the JSON-RPC `method` it sends: a span of the event
+        logs (eth_getLogs), the head they are read up to (eth_blockNumber), or the transaction
+        whose contract `sent_to` asks for (eth_getTransactionByHash). It starts `read_interval_s`
+        at least after the one before. A query the node refuses for its rate or fails
+        (`refusal`) is asked again after a pause, as READ_ATTEMPTS's comment says,
+        `read_attempts` queries at most. Any other failure, the last refusal, or a Retry-After
+        over RETRY_AFTER_MAX_S is the ChainError at once, so a node that keeps refusing still
+        fails the read. The refusals of a query that is answered in the end are logged with its
+        method, so a run's log tells a node that refuses at random from one that does not answer
+        at all, and which of its queries the node refused."""
         refusals, status = 0, None
         while True:
             self._pace()
@@ -389,7 +396,8 @@ class EthereumChain:
             else:
                 if refusals:
                     log.warning(
-                        "refused before it was answered, one log query: HTTP %d, times: %d",
+                        "refused before it was answered, one %s query: HTTP %d, times: %d",
+                        method,
                         status,
                         refusals,
                     )

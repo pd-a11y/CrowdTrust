@@ -385,6 +385,17 @@ def four_steps_pass_and_fail_on_tampering(client, store, buses, pasted, scores, 
     assert {f.step for f in findings if not f.ok} == {2, 3}
     store.history[key]["after"] = original
 
+    # An entry left out of the history: every other entry still matches its event and recomputes,
+    # but the next one's prev_hash no longer continues the chain (step 3, 4.1.8.2).
+    body = client.get(f"/posts/{buses}/history").json()
+    assert {1, 2} <= {e["seq"] for e in body["entries"]}
+    findings = check_history(
+        {**body, "entries": [e for e in body["entries"] if e["seq"] != 1]}, scores
+    )
+    assert [(f.step, f.detail) for f in findings if not f.ok] == [
+        (3, "seq 2: prev_hash does not continue the chain")
+    ]
+
     # A deleted entry: its day's root rebuilds neither the anchor's nor the chain's (step 4); the
     # other day still passes.
     removed = store.history.pop(f"{pasted}__1")
@@ -482,7 +493,9 @@ def test_an_entry_mined_under_two_confirmations_is_matched_and_still_reported_as
 def test_step_four_checks_one_day_from_its_own_leaves_on_one_contract():
     """4.1.8.7 and 4.2.5.4: a day without entries is 0 and the empty tree's root; a day not on
     the chain yet is reported, not failed; a day on the chain without its event on this contract
-    fails, unless its transaction went to another contract, which is reported with its address."""
+    fails, unless its transaction went to another contract, which is reported with its address.
+    4.1.8.2: the day's root and count both commit to its entries, so the anchor's root and count,
+    and the event's, are each compared with the tree the leaves rebuild."""
     empty = {
         "day": "2026-11-09",
         "leaves_before": 0,
@@ -498,9 +511,19 @@ def test_step_four_checks_one_day_from_its_own_leaves_on_one_contract():
         "2026-11-09: the root rebuilds",
         "2026-11-09: pending, not on the chain yet",
     ]
+    assert passed(check_day(empty, []))
     event = {"day": 20261109, "entryCount": 0, "merkleRoot": "0x" + EMPTY_ROOT.hex()}
     assert passed(check_day(empty, [event]))
     assert not passed(check_day({**empty, "entry_count": 1}, [event]))
+    # The anchor's root differing with the same count, then the event's count with the same root.
+    other_root = {**empty, "merkle_root": "ab" * 32}
+    assert [f.detail for f in check_day(other_root, [event]) if not f.ok] == [
+        "2026-11-09: the root does not rebuild"
+    ]
+    other_count = {**event, "entryCount": 1}
+    assert [f.detail for f in check_day(empty, [other_count]) if not f.ok] == [
+        "2026-11-09: the chain's root differs"
+    ]
 
     on_chain = {**empty, "chain_status": "on_chain", "tx_hash": "0x" + "cd" * 32}
     [last] = check_day(on_chain, [])[-1:]

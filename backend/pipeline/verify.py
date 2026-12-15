@@ -4,11 +4,11 @@ runs them against the API and Sepolia.
 
 Step 1 reads the history; step 2 finds each closed entry's ScoreRecorded event and reports how long
 after the entry the block recorded it; step 3 recomputes the entry's hash from the entry's fields
-and the event's vote counts; step 4 rebuilds one day's Merkle tree from the day's own leaves and
-compares its root and count with the day's anchor and its DayRecorded event (one tree a day,
-figure 4.13). A removed post's entries are tombstones: their leaves, marked erased, are checked by
-their place in the day's list only, and step 4 reports how many there are, so a lawful erasure is
-told apart from tampering (4.1.8).
+and the event's vote counts, and follows the chain of prev_hash; step 4 rebuilds one day's Merkle
+tree from the day's own leaves and compares its root and count with the day's anchor and its
+DayRecorded event (one tree a day, figure 4.13). A removed post's entries are tombstones: their
+leaves, marked erased, are checked by their place in the day's list only, and step 4 reports how
+many there are, so a lawful erasure is told apart from tampering (4.1.8).
 
 The check reads one contract at a time (4.2.5.4). After a database restore, or a new signing key,
 the service records on a new contract, and the events of the old one stay valid for the period
@@ -80,7 +80,10 @@ def check_history(
     failed, with how long it has waited when `now` is given. An entry marked on_chain without its
     event on this contract fails step 2, unless its transaction is in `elsewhere`, the
     transactions that went to another contract with that contract's address: it is then reported
-    as recorded there, and its hash is left to the check of that contract.
+    as recorded there, and its hash is left to the check of that contract. Step 3 also follows the
+    chain (4.1.8.2): each entry's prev_hash must be the hash of the entry before it, 64 zeros for
+    the first, whether or not its own event is on this contract; an entry left out of the history
+    breaks the chain at the one after it.
     """
     elsewhere = elsewhere or {}
     findings: list[Finding] = []
@@ -90,10 +93,14 @@ def check_history(
     prev = ZERO
     for entry in sorted(history["entries"], key=lambda e: e["seq"]):
         seq = entry["seq"]
-        if entry["prev_hash"] != prev:
-            findings.append(Finding(1, False, f"seq {seq}: prev_hash does not continue the chain"))
+        chain = (
+            []
+            if entry["prev_hash"] == prev
+            else [Finding(3, False, f"seq {seq}: prev_hash does not continue the chain")]
+        )
         if entry["entry_hash"] is None:
             findings.append(Finding(1, True, f"seq {seq}: open (today's votes), not closed yet"))
+            findings += chain
             continue
         event = by_hash.get(entry["entry_hash"])
         if event is None:
@@ -110,6 +117,7 @@ def check_history(
                 findings.append(
                     Finding(2, False, f"seq {seq}: no ScoreRecorded event on this contract")
                 )
+            findings += chain
             prev = entry["entry_hash"]
             continue
         same = (
@@ -134,6 +142,7 @@ def check_history(
         )
         recomputed = entry_hash(fields)
         ok = recomputed == entry["entry_hash"] == _hex(event["entryHash"])
+        findings += chain
         findings.append(
             Finding(3, ok, f"seq {seq}: the hash {'recomputes' if ok else 'does not recompute'}")
         )
@@ -237,7 +246,8 @@ def day_label(day: int) -> str:
 
 def events_of_day(day_events: list[dict], day: str) -> list[dict]:
     """The DayRecorded events of `day` (YYYY-MM-DD) among a contract's, in the contract's order:
-    one, or none while the day's root is not on this contract."""
+    one; none while the day's root is not on this contract; or more than one on a contract that
+    holds the day twice, which check_day fails."""
     return [event for event in day_events if day_label(event["day"]) == day]
 
 

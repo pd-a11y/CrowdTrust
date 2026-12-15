@@ -1605,10 +1605,9 @@ def env_for(tmp_path, values: dict[str, str]) -> pathlib.Path:
 
 
 def test_the_secrets_are_the_same_everywhere():
-    """Each secret is made by infra/02-secrets.sh and described in .env.example, which names no
-    secret the services read no more. The last part fails until a person takes AUDIT_HMAC_KEY's
-    line out of .env.example, as is intended: no test or tool edits that file. Only names are
-    compared, so a failure shows no line of it."""
+    """Each secret is made by infra/02-secrets.sh and described in .env.example, which names none
+    of config.RETIRED_SECRETS (no test or tool edits that file). Only names are compared, so a
+    failure shows no line of it."""
     secrets_script = (ROOT / "infra" / "02-secrets.sh").read_text(encoding="utf-8")
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
     unmade = [name for name in config.SECRETS if name not in secrets_script]

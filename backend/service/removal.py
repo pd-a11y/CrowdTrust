@@ -4,12 +4,12 @@
 An administrator runs these through a script with a personal account (C.2), after checking the
 request: an author's proof post read through oEmbed, or a report asking to remove a pasted text.
 No route reaches them. Erasing a post is one transaction of the store (`Store.erase_post`): its
-history entries become tombstones that keep their leaves in the Merkle log (4.1.8, C.3), an entry
-still open closed first by the chain recorder under the pseudonym it carries, and its document,
-which holds the pseudonym (post_key), and its votes are deleted. Removing an author first writes
-the author's tombstone, so a check that arrives meanwhile already scores the author as removed,
-then erases the author's posts one transaction each; a rerun writes the same tombstone and finds
-only the posts not yet erased.
+history entries become tombstones that keep their leaves in their days' Merkle trees (4.1.8.5,
+figure 4.13, C.3), an entry still open closed first by the chain recorder under the pseudonym it
+carries, and its document, which holds the pseudonym (post_key), and its votes are deleted.
+Removing an author first writes the author's tombstone, so a check that arrives meanwhile already
+scores the author as removed, then erases the author's posts one transaction each; a rerun writes
+the same tombstone and finds only the posts not yet erased.
 
 What stays, and why: the voters' reputations (`r` and `s`, earned before the removal); a check
 document of the post (it holds no result, and its TTL removes it within seven days); a report of

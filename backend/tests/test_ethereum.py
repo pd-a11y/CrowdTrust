@@ -448,11 +448,15 @@ def test_a_query_refused_for_the_nodes_rate_is_asked_again_and_the_read_complete
     # The head's 503 has no Retry-After: the first backoff, a second either way by half. The
     # node's Retry-After of 3 s is longer than the first two backoffs drawn, so it is the pause.
     assert 0.5 <= waits.pauses[0] <= 1.5 and waits.pauses[1:] == [3.0, 3.0, 3.0]
-    # The run's log says how often the node refused each query it answered in the end.
+    # The run's log says how often the node refused each query it answered in the end, and which.
     said = [record.getMessage() for record in caplog.records if "refused" in record.msg]
     assert said == [
-        f"refused before it was answered, one log query: HTTP {status}, times: {times}"
-        for status, times in ((503, 1), (429, 2), (429, 1))
+        f"refused before it was answered, one {method} query: HTTP {status}, times: {times}"
+        for method, status, times in (
+            ("eth_blockNumber", 503, 1),
+            ("eth_getLogs", 429, 2),
+            ("eth_getLogs", 429, 1),
+        )
     ]
 
 
@@ -488,6 +492,57 @@ def test_a_node_that_keeps_refusing_fails_the_read_after_the_last_attempt(chain,
     # The failed read kept nothing: once the node answers, the next read reads every block.
     node.refuses = lambda n: False
     assert reader.day_events() == every_day
+
+
+class RefusingLookups:
+    """The node's eth_getTransactionByHash: refused with `error()` for each lookup whose number,
+    from 1, `refuses` names, answered by the in-process chain otherwise. Every hash asked is
+    kept, in order."""
+
+    def __init__(self, w3, refuses, error):
+        self.answer = w3.eth.get_transaction
+        self.refuses, self.error = refuses, error
+        self.asked: list = []
+        w3.eth.get_transaction = self.get_transaction
+
+    def get_transaction(self, tx_hash):
+        self.asked.append(tx_hash)
+        if self.refuses(len(self.asked)):
+            raise self.error()
+        return self.answer(tx_hash)
+
+
+def test_where_a_transaction_went_is_asked_again_and_spaced_as_the_other_reads(chain, caplog):
+    """4.2.5.4: the outsider's check asks the node where a transaction went through the reads'
+    own path: a lookup refused for the node's rate is asked again after its Retry-After, its
+    refusal is logged, and a lookup starts the interval after the one before at least."""
+    signed = chain.sign_batch(RECORDS, chain.nonce())
+    chain.broadcast(signed.raw)
+    node = RefusingLookups(chain.w3, lambda n: n == 1, lambda: refused_with(429, "3"))
+    reader = reader_of(chain, read_interval_s=0.25)
+    waits = Waits(reader)
+    assert reader.sent_to(signed.tx_hash) == chain.contract.address.lower()
+    assert reader.sent_to(signed.tx_hash) == chain.contract.address.lower()
+    assert node.asked == [signed.tx_hash] * 3
+    # The Retry-After of 3 s, longer than the first backoff drawn, then the interval: no time
+    # passes but the pauses, so the second lookup waits the whole interval after the first.
+    assert waits.pauses == pytest.approx([3.0, 0.25])
+    said = [record.getMessage() for record in caplog.records if "refused" in record.msg]
+    assert said == [
+        "refused before it was answered, one eth_getTransactionByHash query: HTTP 429, times: 1"
+    ]
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_node_that_keeps_refusing_to_say_where_a_transaction_went_fails_the_read(chain, status):
+    from backend.adapters.ethereum import READ_ATTEMPTS
+
+    node = RefusingLookups(chain.w3, lambda n: True, lambda: refused_with(status))
+    reader = reader_of(chain)
+    waits = Waits(reader)
+    with pytest.raises(ChainError, match=f"HTTP {status} on {READ_ATTEMPTS} attempts"):
+        reader.sent_to("0x" + "00" * 32)
+    assert len(node.asked) == READ_ATTEMPTS and len(waits.pauses) == READ_ATTEMPTS - 1
 
 
 @pytest.mark.parametrize(

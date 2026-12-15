@@ -264,7 +264,7 @@ What users see meanwhile: maintenance mode, every route 503 with `Retry-After: 3
    CHAIN_RPC_URL=<the RPC URL> python tools/lost_entries.py --env config/prod.env --contract <the old contract> --from-block <its deployment block> --since <YYYY-MM-DD>
    ```
 
-   It prints each lost entry, then the days whose roots the new contract will hold instead, each compared with that day's anchor alone. Against the old contract those days fail step 4 of the check, since its roots of them count what the restore lost.
+   It prints each lost entry, then the days whose roots the new contract will hold instead, each compared with that day's anchor alone. This first list can hold more than the restore lost: an entry the backup holds open, and a day the restored database has no anchor of, are listed until the daily job closes the one and anchors the other. Then an entry that took no vote after the backup closes to the hash the old contract holds, and a day whose leaves the restore did not change gets the old contract's root, and both drop out. Step 10 runs the tool again for the final list. Against the old contract, only the days on that final list fail step 4 of the check, since its roots of them count what the restore lost; a day the restore did not change has the same root on both contracts.
 7. The contracts' table in `docs/chain/README.md`: a row for the new contract, with its deployment block, "in use" as its last day and "database restore" as the reason. Its first day, and the old row's last day, come with step 11.
 8. The pull request with the changes of steps 3, 5 and 7, in `config/prod.env` and `docs/chain/README.md`. Its merge deploys, in CD's step 4, the rules, the indexes and the TTL policies to the new database (a backup holds no TTL policy and no security rules, C.8), then revisions of both services that use the new database and the new contract; once the smoke test passes they take the traffic and the routes reopen.
 9. Maintenance off: the three jobs resume.
@@ -273,14 +273,14 @@ What users see meanwhile: maintenance mode, every route 503 with `Retry-After: 3
    infra/maintenance.sh off
    ```
 
-10. Once the daily job has recorded a day's root on the new contract (at 00:10, the first night after the routes reopened), each contract checked on its own (4.2.5.4), a run each from its own deployment block, on one post: the new contract for yesterday, the old one for a day before the backup, whose root the restored database holds as the old contract does. What a run finds recorded on the other contract it prints as recorded there, with that contract's address, and it fails nothing:
+10. Once the daily job has recorded a day's root on the new contract (at 00:10, the first night after the routes reopened), the command of step 6 again: the daily job has now closed what the backup held open and anchored every day since the backup, so this list is the final one, of what the restore lost and of the days whose root on the old contract is superseded. Then each contract checked on its own (4.2.5.4), a run each from its own deployment block, on one post: the new contract for yesterday, the old one for a day before the backup, whose root the restored database holds as the old contract does. What a run finds recorded on the other contract it prints as recorded there, with that contract's address, and it fails nothing:
 
     ```bash
     python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract <the new contract> --from-block <its deployment block> https://x.com/<user>/status/<id>
     python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --contract <the old contract> --from-block <its deployment block> https://x.com/<user>/status/<id> --day <a day before the backup>
     ```
 
-11. The incident record (section 5): the cause, the source and the moment restored to, the new database's id, the old and the new contract, the lost entries step 6 printed, the checks of step 10, and the times of steps 1 and 8. Its pull request also completes the table of contracts in `docs/chain/README.md`: the new contract's first day, the day of its first `DayRecorded` event, and the old contract's last day, the day before it.
+11. The incident record (section 5): the cause, the source and the moment restored to, the new database's id, the old and the new contract, the lost entries and the superseded days of step 10's final list, the checks of step 10, and the times of steps 1 and 8. Its pull request also completes the table of contracts in `docs/chain/README.md`: the new contract's first day, the day of its first `DayRecorded` event, and the old contract's last day, the day before it.
 
 What comes back with the restore, and is done again: anything erased after the restore moment. An author's record or a pasted text removed since (section 9) and accounts voided since (section 8) are in the incident records: run them again. An account deleted since (`DELETE /me`) is gone from Firebase Authentication, but its record and votes are back in the restored database, and no tool here finds them: write it in the incident record as open, with the restore moment.
 
@@ -313,6 +313,7 @@ What it refuses, for the whole call and before any write (exit 1):
 - a document that did not exist at that minute: the script writes documents back and never deletes one;
 - a document that does not exist now: an erasure (section 9), an account's deletion (`DELETE /me`) or the TTL removed it after that minute, and writing it back would undo that;
 - a `users` document that is now the tombstone of a deleted account, and an `authors` document that is now the mark of a removed author (section 9): neither record is ever written again;
+- a post (`posts` or `history`) erased and checked again since that minute: the check made a new document with a new pseudonym, even one that ended without a result, and an erasure is never undone, so the erased post's old pseudonym is never written back under its post ID (4.1.8.5);
 - a post (`posts` or `history`) whose history has an entry written after that minute, including the day's votes entry, whose time moves with each vote (table 4.7). Writing the post back alone would leave a score that is not its last entry's (I1) and a hash chain that no longer continues (I6);
 - a `history` entry that was closed or recorded on the chain after that minute, and a `day_anchors` document whose root was sent or recorded after it: written back, either would be sent to the chain a second time (I4).
 

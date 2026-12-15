@@ -65,9 +65,9 @@ python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> --
 
 The input is the post, as its link or its ID (`x:<status id>`, or `text:<SHA-256>` for a pasted text, as in the address of its result), and optionally the day whose root step 4 checks, a Malaysian date (`--day`; yesterday when it is left out). The four steps of figure 4.9 (4.1.8.2):
 
-1. The post's history from the API (`GET /posts/{id}/history`), with its chain of `prev_hash`.
+1. The post's history from the API (`GET /posts/{id}/history`).
 2. The post's `ScoreRecorded` events, read from the chain by its `postKey`, each compared with its entry field by field, with the seconds between the entry's time and its block's, and how long a pending entry has waited (more than two hours is listed as late, which fails no step).
-3. Each closed entry's hash recomputed from the history and the event's vote counts; it must equal both the history's `entry_hash` and the event's `entryHash`.
+3. Each closed entry's hash recomputed from the history and the event's vote counts; it must equal both the history's `entry_hash` and the event's `entryHash`. And the chain: each entry's `prev_hash` must be the hash of the entry before it, 64 zeros for the first.
 4. The day's tree rebuilt from that day's leaves alone (`GET /audit/{day}`): its root and count must equal the day's anchor and the day's `DayRecorded` event. The script reads every `DayRecorded` the contract holds for the day, and the service records a day's root once on a contract, so a contract that holds more than one root for the day fails the step ("this contract holds N roots for the day, and the service records one"). An erased leaf, a removed post's tombstone, counts by its place in the list, and the step says how many the day has, so a lawful erasure is not taken for tampering. A day whose root is not on the chain yet is reported as pending and fails nothing; a day without an anchor fails: it is not closed yet.
 
 Step 2 shows the entry was recorded at that time and not changed since; step 3 that what the panel shows is what was hashed; step 4 that no closed entry of the day was removed. The exit status is 0 when every step passes and 1 otherwise. The same steps run in `backend/tests/test_ethereum.py` against the contract on an in-process chain.
@@ -92,16 +92,18 @@ After a restore the jobs go on as before. The daily job anchors the days after t
 What a reader of the chain then sees:
 
 - two contracts, each the record of the days of its row in the table above;
-- on the old contract, the entries and the roots it recorded between the backup and the restore. The entries the restored database does not hold are lost: their scores and vote totals are in the events; who voted is not, and cannot be recovered. The roots of those days are superseded: the new contract holds the restored database's roots of them, and against the old contract those days fail step 4, since its roots count what the restore lost;
+- on the old contract, the entries and the roots it recorded between the backup and the restore. The entries the restored database does not hold are lost: their scores and vote totals are in the events; who voted is not, and cannot be recovered. The new contract holds the restored database's roots of those days. A day with an entry the restore lost among its leaves gets another root there, and its root on the old contract is superseded: against the old contract that day fails step 4, since the old root counts what the restore lost. A day whose leaves the restore did not change gets the same root on both contracts, and passes step 4 on either;
 - an entry, or a day's root, recorded on the other contract than the one checked, which the check prints as recorded there, with that contract's address, and which fails nothing.
 
-After the restore the administrator lists the lost entries and the superseded days (before the jobs run again or after: the answers are the same), with the RPC node the service uses in the environment (it reads only and needs no key):
+After the restore the administrator lists the lost entries and the superseded days, with the RPC node the service uses in the environment (it reads only and needs no key):
 
 ```bash
 CHAIN_RPC_URL=https://... python tools/lost_entries.py --env config/prod.env --contract 0x<old> --from-block <its deployment block> --since <the backup's day>
 ```
 
 It prints each lost entry (day, time, the post's pseudonym, the Trust Index, the machine score, the Real and Fake counts, the cause and the transaction), then the days from `--since` on whose root the new contract will hold instead, each day compared with that day's anchor alone.
+
+Run before the jobs go on again, it can list more than the restore lost: an entry the backup holds open is listed until the daily job closes it, and a day the restored database has no anchor of until the daily job anchors it. Closed, an entry that took no vote after the backup has the hash the old contract holds, since the closing time is not hashed; anchored, a day whose leaves the restore did not change has the old contract's root. Both then drop out, and the lists only shrink. So it is run once more once the daily job has run on the new contract (at 00:10, the first night after the routes reopen), and that run's lists are the ones the incident record keeps (`docs/runbook.md`, section 10).
 
 Once the new contract holds a day's root, each contract is checked on its own, a run each, from its own deployment block: the old one with a day before the backup, the new one with a day from its first day on.
 

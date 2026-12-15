@@ -111,6 +111,12 @@ def reader_of(node: Node, address: str) -> Reader:
     return Reader(ContractEvents(node, address))
 
 
+def roots_on(node: Node, address: str) -> list[tuple]:
+    """Each DayRecorded event of one contract as (day, count, root), in the contract's order."""
+    events = reader_of(node, address).day_events()
+    return [(e["day"], e["entryCount"], e["merkleRoot"]) for e in events]
+
+
 # ---- the backup and the restore of the memory store
 
 
@@ -391,9 +397,10 @@ def test_a_second_root_for_the_day_on_the_contract_fails_step_four():
 def test_lost_entries_lists_what_the_old_contract_holds_and_the_database_lost():
     """4.2.5, the third layer: the tool lists exactly the entries recorded on the old contract
     after the backup, with the totals their events carry, and the day whose root the new contract
-    holds instead, each day compared with that day's anchor alone. Run before the jobs go on or
-    after, it lists the same entries and the same day: the database has no anchor of it at first,
-    and then one with the day's leaves without the lost entry. It names no first day: the new
+    holds instead, each day compared with that day's anchor alone. Here every entry the backup
+    holds is closed and day 3 lost an entry, so the run before the jobs go on and the run after
+    list the same entries and the same day: the database has no anchor of day 3 at first, and
+    then one with the day's leaves without the lost entry. It names no first day: the new
     contract is checked from its first DayRecorded."""
     client, node, clock, store, copied, posts = drill(in_flight_at_backup=False)
     service = client.app.state.service
@@ -433,6 +440,47 @@ def test_lost_entries_lists_what_the_old_contract_holds_and_the_database_lost():
     assert superseded.startswith(f"{DAY_3}  count 4,")
     assert superseded.endswith(f"(the database's anchor: count {count})")
     assert "1 days superseded." in again
+
+
+def test_before_the_jobs_run_again_the_lists_can_hold_more_and_then_only_shrink():
+    """The backup holds day 1's votes entry open, and no anchor. Before the jobs go on, the tool
+    lists that entry, whose closed hash the old contract holds, and both days the old contract
+    anchored after the backup, day 2 a day without entries. The restored daily job closes the
+    entry to the same hash, since the closing time is not hashed, and anchors both days from the
+    same leaves: the run after lists nothing, and the old contract's roots of both days still
+    pass step 4, since a day the restore did not change has the same root on both contracts."""
+    node, clock, store = Node(), Clock(), MemoryStore()
+    client = make(Contract(node, OLD), clock, store)
+    buses = checked(client)
+    vote(client, buses, "real", "tok-alice")  # day 1's votes entry, open in the backup
+    copied = backup(store)
+    drain(client, node, clock)
+    clock.advance(days=1)
+    daily(client, node, clock)  # day 1: the votes entry closed, recorded on the old contract
+    clock.advance(days=1)
+    daily(client, node, clock)  # day 2: no entry, 0 and the empty tree's root
+    assert [(day, count) for day, count, _ in roots_on(node, OLD)] == [(20261107, 2), (20261108, 0)]
+    restore(store, copied)
+    client.app.state.service.recorder.chain = Contract(node, NEW)
+    service = client.app.state.service
+    argv = ["--contract", OLD, "--since", DAY_1]
+
+    code, output = scripted(lost_entries, argv, service=service, reader=reader_of(node, OLD))
+    lines = output.splitlines()
+    assert code == 0 and "1 entries lost." in lines and "2 days superseded." in lines
+    [lost] = lines[1 : lines.index("1 entries lost.")]
+    assert lost.startswith(f"{DAY_1}  ") and "real 1  fake 0  votes" in lost
+    days = lines[lines.index("Days whose root the new contract will hold instead:") + 1 : -2]
+    assert [line.split("  ")[0] for line in days] == [DAY_1, DAY_2]
+    assert all(line.endswith("(the database has no anchor of the day)") for line in days)
+
+    daily(client, node, clock)  # the restored service anchors days 1 and 2, on the new contract
+    assert roots_on(node, NEW) == roots_on(node, OLD)
+    code, output = scripted(lost_entries, argv, service=service, reader=reader_of(node, OLD))
+    assert code == 0 and "0 entries lost." in output and "0 days superseded." in output
+    for day in (DAY_1, DAY_2):
+        code, output = verify(client, node, buses, OLD, day)
+        assert code == 0, output
 
 
 def test_lost_entries_reports_none_for_a_restore_without_loss():

@@ -347,6 +347,11 @@ POINTERS = [
         "The whole procedure is in `docs/runbook.md`, sections {} and {}",
         (KEYS, RESTORE),
     ),
+    (
+        "docs/chain/README.md",
+        "the ones the incident record keeps (`docs/runbook.md`, section {})",
+        RESTORE,
+    ),
     # ---- the runbook's references to itself
     (
         "docs/runbook.md",
@@ -681,6 +686,7 @@ def test_the_repair_section_states_the_tools_limits_and_each_of_its_refusals():
         "does not exist now",
         "the tombstone of a deleted account",
         "the mark of a removed author",
+        "erased and checked again since that minute",
         "an entry written after that minute",
         "closed or recorded on the chain after that minute",
         "sent or recorded after it",

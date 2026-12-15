@@ -73,7 +73,7 @@ Word details are beyond the requirements (4.1.5): until you offer them, raise `N
 
 - **The bucket**: `BUCKET`, private (4.1.4), in `us-central1`, a US region within Cloud Storage's free tier (C.1). A release is a folder named after its version (C.1), and its files are never replaced: a new model is a new version. Your roles on the bucket add and read files, not delete or overwrite them (Access to the bucket, below).
 - **The version**: letters, digits, `.`, `_` and `-`, at most 63 characters, for example `qtrust-2026.12`. Every score's `model_version` and `GET /health` show it (UC-11).
-- **Data, never code**: the weights as Keras weights (`model.save_weights("quantum_4i4o.weights.h5")`, the class building the same architecture in code and calling `load_weights`), the tokenizer as JSON (`tokenizer.to_json()`), and the other parameters (calibration, the combining function, sequence length, vocabulary size) as JSON. No pickle, joblib or whole saved model: a file that runs code when it is loaded is not a model file. The design counts on `quantum_*.h5` files and `tokenizer.json`, about 50 MB (C.4).
+- **Data, never code**: the weights as Keras weights (`model.save_weights("quantum_4i4o.weights.h5")`, the class building the same architecture in code and calling `load_weights`), the tokenizer as JSON (`tokenizer.to_json()`), and the other parameters (calibration, the combining function, sequence length, vocabulary size) as JSON. No pickle, joblib or whole saved model: a file that runs code when it is loaded is not a model file. The design counts on `config.json`, one `quantum_4i4o.weights.h5` and `tokenizer.json`, about 23 MB (4.1.4.10, C.4).
 - **The manifest**, `ml/MODEL_MANIFEST.json`, read by CD (`.github/scripts/fetch_models.py`, which refuses one that breaks these rules):
 
 ```json
@@ -105,7 +105,7 @@ The ablation script (`ml/scripts/retrain_claim_grouped.py`) saves each run's tes
 - The image is `python:3.12-slim` on Linux, and installs `backend/requirements.txt` only. Add what inference needs there, each package pinned: `tensorflow-cpu` rather than a build with CUDA, PennyLane, and no more. QTrust's `quantum_circuit_4_inputs.py` imports `torch` and `matplotlib`, and its `preprocess.py` downloads NLTK data when it is imported: copy what inference needs into `ml/` instead. The image has no `baseline/`.
 - CI's `dependencies` job runs `pip-audit` on that file: a package with a known vulnerability fails the pull request.
 - After the merge, CD scans the image and stops the deployment on a HIGH or CRITICAL finding (appendix D.3). In a Python package only an update clears one: `.github/image-scan-accepted.toml` accepts findings in the base image's own packages alone. Every image has TensorFlow in it since the first of the two pull requests, so every CD run's scan covers it.
-- The instance has 1 vCPU and 2 GiB, and the startup probe gives it two minutes (C.4). The design's figures are those of the baseline: an 8.5 s cold start, 621 MB of peak memory, 0.4 s a prediction (C.4). With the served model, measure them again with one thread, together with the image size (4.1.9's six figures).
+- The instance has 1 vCPU and 2 GiB, and the startup probe gives it two minutes (C.4). The design's figures (C.4): a cold start of 20 to 45 s on Cloud Run, about 400 MB of memory, 0.4 s a prediction. With the served model, measure them again with one thread, together with the image size (4.1.9's six figures).
 
 ## 6. Tests
 

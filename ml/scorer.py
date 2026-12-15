@@ -201,3 +201,48 @@ class QTrustScorer:
 
     def explain_words(self, text: str, before_batch=None):
         raise NotImplementedError("word-level explanations are not included in this release")
+
+from itertools import permutations
+
+
+def combine_three_factors(
+    source_term: float,
+    website_term: float,
+    content_term: float,
+) -> float:
+    """Combine weighted source, website, and content offsets around 50.0, clipped to 0..100."""
+    return min(100.0, max(0.0, 50.0 + float(source_term) + float(website_term) + float(content_term)))
+
+
+def three_factor_shapley(
+    source_term: float,
+    website_term: float,
+    content_term: float,
+) -> dict[str, float]:
+    """Exact 6-permutation Shapley values for (source, website, content) relative to 50.0."""
+    terms = {
+        "source": float(source_term),
+        "website": float(website_term),
+        "content": float(content_term),
+    }
+    baseline = combine_three_factors(0.0, 0.0, 0.0)
+    factor_names = ("source", "website", "content")
+
+    def eval_active(active: set[str]) -> float:
+        return combine_three_factors(
+            terms["source"] if "source" in active else 0.0,
+            terms["website"] if "website" in active else 0.0,
+            terms["content"] if "content" in active else 0.0,
+        )
+
+    totals = {name: 0.0 for name in factor_names}
+    for perm in permutations(factor_names):
+        seen: set[str] = set()
+        prev = baseline
+        for name in perm:
+            seen.add(name)
+            curr = eval_active(seen)
+            totals[name] += curr - prev
+            prev = curr
+
+    return {name: totals[name] / 6.0 for name in factor_names}

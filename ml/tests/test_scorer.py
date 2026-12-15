@@ -100,3 +100,21 @@ def test_source_score_shrinks_sparse_reputation_toward_neutral_prior(tmp_path):
     assert scorer._source_score(one_correct) == pytest.approx(55.5555556)
     assert scorer._source_score(one_correct) < 100 * one_correct.reputation
     assert scorer._source_score(established) > scorer._source_score(one_correct)
+
+
+def test_three_factor_shapley_sums_to_m_minus_50_and_zeroes_reference_website():
+    import pytest
+
+    from ml.scorer import combine_three_factors, three_factor_shapley
+
+    # Unmatched institutional handle uses reference website rating (0.0 -> website_term = 0.0).
+    m_unmatched = combine_three_factors(4.0, 0.0, -3.0)
+    shap_unmatched = three_factor_shapley(4.0, 0.0, -3.0)
+    assert shap_unmatched["website"] == pytest.approx(0.0)
+    assert sum(shap_unmatched.values()) == pytest.approx(m_unmatched - 50.0)
+
+    # Boundary clipping still preserves efficiency (sum == m - 50.0).
+    m_clipped = combine_three_factors(40.0, 35.0, 40.0)
+    shap_clipped = three_factor_shapley(40.0, 35.0, 40.0)
+    assert m_clipped == pytest.approx(100.0)
+    assert sum(shap_clipped.values()) == pytest.approx(m_clipped - 50.0)

@@ -161,7 +161,7 @@ class Score(Model):
 
 
 class ReasonItem(Model):
-    factor: Literal["source", "content", "crowd"]
+    factor: Literal["source", "website", "content", "crowd"]
     effect: int
     label: str
 

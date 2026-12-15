@@ -346,15 +346,18 @@ export function relatedFactCheck(fc: FactCheck) {
 }
 
 /**
- * What moved it from 50: the factors' exact contributions, which come with the score (Pass 7.8), at most three rows.
- * An author's record removed at the author's request keeps its row, with "removed" and 0, so the reader sees that a
- * factor is missing (09e).
+ * What moved it from 50: the factors' exact contributions, which come with the score (Pass 7.8), at most four rows: the
+ * author's record, the website, the post text and the voters (system design 4.1.6.2). The Website row is there only when
+ * the result has a website item, which the design has no frame for yet. An author's record removed at the author's
+ * request keeps its row, with "removed" and 0, so the reader sees that a factor is missing (09e).
  */
 export function reasons(result: Result, nav: Nav, helpful: HelpfulOptions | null = null) {
   const items = result.reasons?.items ?? [];
   const by = (f: string) => items.find((i) => i.factor === f);
+  // One scale for every bar: the largest effect of the items, the website's included.
   const largest = Math.max(0, ...items.map((i) => Math.abs(i.effect)));
   const source = by('source');
+  const website = by('website');
   const content = by('content');
   const crowd = result.crowd;
   const fc = result.fact_check;
@@ -366,6 +369,7 @@ export function reasons(result: Result, nav: Nav, helpful: HelpfulOptions | null
       'div',
       { class: 'ct-reasons__grid' },
       authorRemoved(result) ? reasonRow(['Author’s record', sub('removed')], 0, largest) : source && reasonRow(['Author’s record'], source.effect, largest),
+      website && reasonRow(['Website'], website.effect, largest),
       content && reasonRow(['Post text'], content.effect, largest),
       crowd && votersRow(crowd, by('crowd')?.effect ?? null, largest),
     ),
@@ -494,9 +498,10 @@ export function recordLine(history: History | null, cls: string, ownLine: boolea
 }
 
 /**
- * How this score was built: every step from 50, in order. The Post text row ends with Which words mattered,
- * closed (07d, 09f, 11d, 16d) or, for the states 16e to 16h, open in `words`; live, js/ct.js opens it and the
- * controller fills it in place.
+ * How this score was built: every step from 50, in order. The Website row, between Author's record and Post text, is
+ * there only when the result has a website item, and its sentence is the item's label (system design 4.1.6.2). The Post
+ * text row ends with Which words mattered, closed (07d, 09f, 11d, 16d) or, for the states 16e to 16h, open in `words`;
+ * live, js/ct.js opens it and the controller fills it in place.
  */
 export function ledger(result: Result, history: History | null, words: WordsState | null = null) {
   const items = result.reasons?.items ?? [];
@@ -506,12 +511,14 @@ export function ledger(result: Result, history: History | null, words: WordsStat
   const crowd = result.crowd!;
   const fc = result.fact_check!;
   const source = by('source');
+  const website = by('website');
   const content = by('content');
   const crowdItem = by('crowd');
   const rows: Child[] = [ledgerRow('Starting point', result.reasons?.baseline ?? 50, null, 'sub')];
   if (authorRemoved(result)) rows.push(ledgerRow('Author’s record', 'removed', ['Removed at the author’s request, so it ', h('span', { class: 'ct-nowrap' }, 'isn’t scored.')], '', true));
   else if (source) rows.push(ledgerRow('Author’s record', signed(source.effect), source.label));
   else rows.push(ledgerRow('Author’s record', 'none', 'Pasted text has no author, so there is no record to score.', '', true));
+  if (website) rows.push(ledgerRow('Website', signed(website.effect), website.label));
   if (content) rows.push(ledgerRow('Post text', signed(content.effect), content.label, '', false, wordsParts(words)));
   rows.push(ledgerRow('Model score', machine.m, null, 'sub'));
   if (crowdItem) rows.push(ledgerRow('Voters', signed(crowdItem.effect), votersSentence(crowd)));

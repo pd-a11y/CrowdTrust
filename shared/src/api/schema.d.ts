@@ -639,14 +639,19 @@ export interface components {
             baseline: number;
             /**
              * @description Up to five main reasons (FR-MS-5). The crowd item appears only after the user has voted or
-             *     once a verdict is published (FR-VT-5). With every item present, the effects add up to
+             *     once a verdict is published (FR-VT-5). The website item appears exactly when the result has
+             *     a website rating (`machine.website_rating`). With every item present, the effects add up to
              *     `blended_index` minus `baseline`; the backend rounds them so they do.
              */
             items: components["schemas"]["ReasonItem"][];
         };
         ReasonItem: {
-            /** @enum {string} */
-            factor: "source" | "content" | "crowd";
+            /**
+             * @description The author's record (`source`), the website of the organisation behind the author's
+             *     account (`website`), the post text (`content`) or the voters (`crowd`).
+             * @enum {string}
+             */
+            factor: "source" | "website" | "content" | "crowd";
             /** @description Signed points this factor adds. */
             effect: number;
             /** @description One English sentence. */
@@ -658,11 +663,21 @@ export interface components {
             m: components["schemas"]["Score100"];
             /** @description Content score C from the hybrid quantum model. */
             c: components["schemas"]["Score100"];
-            /** @description Source score S. Null for pasted text (FR-RG-2). */
+            /**
+             * @description Source score S, from the author's reputation and, when the table of organisation accounts
+             *     lists the author, the website rating (system design 3.6.1, appendix B.1). Null when the
+             *     post has no author (pasted text, FR-RG-2, or a post read from its page text) and when the
+             *     author's record was removed (NFR-PR-4).
+             */
             s: number | null;
             /** @description Null for pasted text. Shown only inside a post's explanation, never as a ranking (FR-MS-6). */
             author: components["schemas"]["AuthorRecord"] | null;
-            /** @description Rating of the website the post links to. Null when the post has no link. */
+            /**
+             * @description Rating of the website of the organisation behind the author's account, from a table of
+             *     organisation accounts (system design appendix B.1); the links in the post are not used.
+             *     Null when the post has no author (pasted text, or a post read from its page text), when the
+             *     table does not list the author, and when the author's record was removed (NFR-PR-4).
+             */
             website_rating: number | null;
         };
         AuthorRecord: {

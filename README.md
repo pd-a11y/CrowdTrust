@@ -72,7 +72,7 @@ Something does not work: `docs/troubleshooting.md` says where to look.
 1. **Read the post.** A post checked before returns its stored result. Otherwise X links are read through the official API or oEmbed. If a link cannot be read, or the post comes from another platform, the user pastes the text. Pasted text has no author, so it gets no source score.
 2. **Relevance gate.** Only English posts that make a checkable factual claim go on. Other posts show "No checkable claim", with a "Check anyway" option.
 3. **Fact-check lookup.** Published fact-checks are searched with the Google Fact Check Tools API. A verdict applies only when the post supports the checked claim; a post that refutes the claim keeps its own score and shows the fact-check as related. Posts with no match are rechecked daily for 30 days.
-4. **Machine score M.** A source score (the author's reputation and the linked website's rating) and a content score (the retrained QTrust model) are combined and calibrated, so that about 7 in 10 posts scored 70 turn out true.
+4. **Machine score M.** A source score (the author's reputation and the rating of the website of the organisation behind the author's account, from a table of organisation accounts; the post's links are not used) and a content score (the retrained QTrust model) are combined and calibrated, so that about 7 in 10 posts scored 70 turn out true.
 5. **Crowd blend.** The dynamic entropy algorithm blends M with reputation-weighted votes into `blended_index`.
 6. **Final score.** If a fact-check applies, `trust_index` follows its rating through a keyword table that maps each rating to 10, 25, 50, 75 or 90 (for example False 10, Mostly false 25, True 90) and `blended_index` is kept for reference. Otherwise `trust_index` equals `blended_index`.
 7. **History and reputation.** Every score change is logged with its time, old and new values and cause, and recorded on Ethereum Sepolia in batches. When a fact-check is published, the Beta reputation engine updates the author's and the voters' reputation, counting only votes cast before the verdict.
@@ -87,7 +87,7 @@ reputation    = (r + 1) / (r + s + 2)
 
 ## Rules the code must follow
 
-- **Reasons add up.** The source, content (SHAP) and crowd effects start from a baseline of 50 and sum to `blended_index`.
+- **Reasons add up.** The source, website (when the author's organisation is rated), content (SHAP) and crowd effects start from a baseline of 50 and sum to `blended_index`.
 - **Hidden until you vote.** Before a user votes, the API returns only `crowd.weight_level` and, when low, `low_weight_reason`. `weight`, `real_share` and `n_eff` are returned only after the user votes or once voting has closed. Hiding them in the interface is not enough.
 - **Protected voting.** One vote per post. The server checks the Firebase ID token, caps the weight of new accounts, and rate-limits by account and IP. Once a fact-check is published, new votes no longer change the score.
 - **Personal data (PDPA).** Collect only what voting needs: email, account ID, votes, reputation, and IP addresses for rate limiting. IP addresses are deleted after 30 days. Deleting an account deletes its personal data and keeps its votes in anonymous form. Author reputation appears only in a post's explanation, never as a ranking, and is removed if the author asks. All personal data and author reputation are deleted when the project ends.

@@ -15,6 +15,15 @@ the golden samples (tests/golden/README.md), which check pasted texts only, so t
 is checked here. The C0 a scorer is given is the one of its own files, computed as for a release
 (B.10): with another, its reasons do not add up to M - 50. Every text and handle is invented
 (4.3.5).
+
+The website factor is checked here too (B.1). A scorer is built with its own table of
+organisation accounts (4.1.5.7), so the rules hold whichever accounts it lists: a rating from 0 to
+100 comes with a website item and the item with a rating, and neither comes with a post without
+an author or by a removed author. A rating moves S and M too (FR-MS-2), so the better record,
+KNOWN's, is compared with the worse, DOUBTED's, only when the two have the same rating. A test's
+table therefore lists both handles, sample_city_news and sample_rumours, at one rating, which has
+their website items checked as well, or neither of them: with one alone, or the two at different
+ratings, the comparison by record is skipped.
 """
 
 from __future__ import annotations
@@ -167,11 +176,9 @@ def result_problems(case: Case, result: object) -> list[str]:
     ]
     if result.s is not None and (problem := _score_problem("s", result.s)) is not None:
         problems.append(problem)
-    if result.website_rating is not None:
-        problems.append(
-            f"website_rating is {result.website_rating!r}: the contract has no factor for the "
-            "website yet (B.9), so it is None"
-        )
+    rating = result.website_rating
+    if rating is not None and (problem := _score_problem("website_rating", rating)) is not None:
+        problems.append(problem)
     if result.text_sha256 != text_hash(case.post.text):
         problems.append(
             "text_sha256 is not the SHA-256 of the text as it was passed in, before any cleaning "
@@ -221,17 +228,19 @@ def item_problems(case: Case, result: MachineResult) -> list[str]:
 
 
 def _factor_problems(case: Case, result: MachineResult, effects: dict) -> list[str]:
-    """Which factors a post has, by its author (4.1.5, interfaces.py: MachineScorer.score)."""
+    """Which factors a post has, by its author (4.1.5, B.1, interfaces.py: MachineScorer.score).
+    The website item has rules of its own (_website_problems), so the others are read without
+    it."""
     author = case.author
+    problems = _website_problems(case, result, effects)
+    others = [factor for factor in effects if factor != "website"]
     if author is None:
-        problems = []
         if result.s is not None:
             problems.append(f"s is {result.s}: a post without an author has no source score")
-        if list(effects) != ["content"]:
+        if others != ["content"]:
             problems.append(f"a post without an author has the content item alone, not {effects}")
         return problems
-    problems = []
-    if sorted(effects) != ["content", "source"]:
+    if sorted(others) != ["content", "source"]:
         problems.append(f"a post with an author has a source and a content item, not {effects}")
     if author.reputation is None:
         if result.s is not None:
@@ -251,10 +260,43 @@ def _factor_problems(case: Case, result: MachineResult, effects: dict) -> list[s
     return problems
 
 
+def _website_problems(case: Case, result: MachineResult, effects: dict) -> list[str]:
+    """The website factor (B.1): a website item exactly when the result has a website rating,
+    and neither for a post without an author or by a removed author. Whether an author is in the
+    table is the scorer's own to know, so an author with a record may have both or neither."""
+    rating, item = result.website_rating, "website" in effects
+    problems = []
+    if rating is not None and not item:
+        problems.append(
+            f"website_rating is {rating!r}, but the reasons have no website item: a result has a "
+            "website item exactly when it has a website rating"
+        )
+    if item and rating is None:
+        problems.append(
+            "the reasons have a website item, but website_rating is None: a result has a website "
+            "item exactly when it has a website rating"
+        )
+    if rating is None and not item:
+        return problems
+    found = f"website_rating is {rating!r} and the reasons are {list(effects)}"
+    if case.author is None:
+        problems.append(
+            f"{found}: a post without an author has no website rating and no website item (B.1)"
+        )
+    elif case.author.reputation is None:
+        problems.append(
+            f"{found}: a removed author is not scored (NFR-PR-4), so the post has no website "
+            "rating and no website item"
+        )
+    return problems
+
+
 def cross_problems(results: dict[str, MachineResult]) -> list[str]:
     """Rules between the results of one text: C does not depend on the author; the author at the
     reference, a removed author and no author give the same M; a better record gives a higher S,
-    and with it a higher M."""
+    and with it a higher M. A website rating moves S and M as well (FR-MS-2), so M is compared at
+    the reference between results without one, and two authors only when their ratings are the
+    same."""
     problems: list[str] = []
     same_text = [name for name in CASES_OF_TEXT if name in results]
     if same_text:
@@ -265,7 +307,9 @@ def cross_problems(results: dict[str, MachineResult]) -> list[str]:
                 f"the content score of one text changes with the author ({', '.join(moved)}): "
                 "C is the content model's alone"
             )
-    at_reference = [name for name in REFERENCE_CASES if name in results]
+    at_reference = [
+        name for name in REFERENCE_CASES if name in results and results[name].website_rating is None
+    ]
     if len(at_reference) > 1:
         first = results[at_reference[0]].m
         apart = [name for name in at_reference if abs(results[name].m - first) > TOLERANCE]
@@ -276,7 +320,7 @@ def cross_problems(results: dict[str, MachineResult]) -> list[str]:
                 "at its reference"
             )
     known, doubted = results.get("known author"), results.get("doubted author")
-    if known is not None and doubted is not None:
+    if known is not None and doubted is not None and known.website_rating == doubted.website_rating:
         if not known.s > doubted.s:
             problems.append(
                 f"S is {known.s} for the better record and {doubted.s} for the worse: S comes "

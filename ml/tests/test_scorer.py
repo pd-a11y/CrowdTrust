@@ -118,3 +118,20 @@ def test_three_factor_shapley_sums_to_m_minus_50_and_zeroes_reference_website():
     shap_clipped = three_factor_shapley(40.0, 35.0, 40.0)
     assert m_clipped == pytest.approx(100.0)
     assert sum(shap_clipped.values()) == pytest.approx(m_clipped - 50.0)
+
+def test_scorer_three_factor_lookup_and_reason_shapley_efficiency(tmp_path):
+    from backend.pipeline.interfaces import AuthorRecord, ReadPost
+
+    folder = tmp_path / "tiny-release-3f"
+    c0 = _write_tiny_release(folder)
+    cfg_path = folder / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["combining"]["website_weight"] = 0.15
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    scorer = QTrustScorer(folder, model_version="test-3f", reference_content_score=c0)
+    author = AuthorRecord("Reuters", 0.8, 10, 2)
+    res = scorer.score(ReadPost(text="evidence reports claim prices rose today"), author)
+    assert res.website_rating is None
+    assert "website" not in {item.factor for item in res.items}
+    assert sum(item.contribution for item in res.items) == pytest.approx(res.m - 50.0)

@@ -119,6 +119,7 @@ def test_three_factor_shapley_sums_to_m_minus_50_and_zeroes_reference_website():
     assert m_clipped == pytest.approx(100.0)
     assert sum(shap_clipped.values()) == pytest.approx(m_clipped - 50.0)
 
+
 def test_scorer_three_factor_lookup_and_reason_shapley_efficiency(tmp_path):
     from backend.pipeline.interfaces import AuthorRecord, ReadPost
 
@@ -144,6 +145,7 @@ def test_scorer_three_factor_lookup_and_reason_shapley_efficiency(tmp_path):
     assert "website" not in {item.factor for item in res.items}
     assert sum(item.effect for item in res.items) == pytest.approx(res.m - 50.0)
 
+
 def test_scorer_matched_institutional_handle_emits_website_reason_and_shapley_sum(tmp_path):
     from backend.pipeline.interfaces import AuthorRecord, ReadPost
     from ml.org_ratings import OrgRatingEntry
@@ -162,7 +164,7 @@ def test_scorer_matched_institutional_handle_emits_website_reason_and_shapley_su
         website_ratings={"reuters": OrgRatingEntry(domain="reuters.com", rating=85.0)},
     )
     author = AuthorRecord("Reuters", 0.8, 10, 2)
-    setattr(author, "handle", "@Reuters")
+    author.handle = "@Reuters"
     post = ReadPost(
         source="x",
         read_via="api",

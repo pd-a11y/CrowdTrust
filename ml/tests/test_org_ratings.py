@@ -1,4 +1,5 @@
 import json
+
 import pytest
 
 from ml.org_ratings import (
@@ -39,9 +40,7 @@ def test_lookup_org_rating_defaults_and_unknown_version(tmp_path):
 
 
 def test_validate_and_build_entries():
-    entries = validate_and_build_entries(
-        {" @Reuters ": {"domain": "Reuters.com", "rating": 80}}
-    )
+    entries = validate_and_build_entries({" @Reuters ": {"domain": "Reuters.com", "rating": 80}})
     assert entries == {"reuters": OrgRatingEntry(domain="reuters.com", rating=80.0)}
 
     with pytest.raises(ValueError, match="invalid domain"):
@@ -49,6 +48,7 @@ def test_validate_and_build_entries():
 
     with pytest.raises(ValueError, match="out of range"):
         validate_and_build_entries({"org": {"domain": "org.example", "rating": 150}})
+
 
 def test_org_ratings_params_version_matches_prod_env():
     from pathlib import Path

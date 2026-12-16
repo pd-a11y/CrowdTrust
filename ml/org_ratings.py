@@ -1,10 +1,10 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
 
 
 @dataclass(frozen=True)
@@ -75,7 +75,8 @@ def load_org_ratings_file(
     )
     if target_version and version != target_version:
         raise ValueError(
-            f"rating table params_version {version!r} does not match PARAMS_VERSION {target_version!r}"
+            f"rating table params_version {version!r} "
+            f"does not match PARAMS_VERSION {target_version!r}"
         )
     raw_entries = data.get("entries")
     if not isinstance(raw_entries, dict):

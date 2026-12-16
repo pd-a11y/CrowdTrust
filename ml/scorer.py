@@ -8,10 +8,10 @@ those values from an X handle or from the content model.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from itertools import permutations
 import json
 import math
+from collections.abc import Mapping
+from itertools import permutations
 from pathlib import Path
 
 import numpy as np
@@ -54,9 +54,7 @@ def three_factor_shapley(
     if include_website:
         active_terms["website"] = float(website_term)
 
-    factor_names = (
-        ("source", "website", "content") if include_website else ("source", "content")
-    )
+    factor_names = ("source", "website", "content") if include_website else ("source", "content")
     cache: dict[tuple[str, ...], float] = {}
 
     def eval_subset(subset: tuple[str, ...]) -> float:
@@ -212,9 +210,7 @@ class QTrustScorer:
         has_website = website_rating is not None and domain is not None
 
         source_term = 0.0 if s is None else self.source_weight * (s - 50.0)
-        website_term = (
-            self.website_weight * (float(website_rating) - 50.0) if has_website else 0.0
-        )
+        website_term = self.website_weight * (float(website_rating) - 50.0) if has_website else 0.0
         content_term = self.content_weight * (c - self.reference_content_score)
 
         m = combine_three_factors(source_term, website_term, content_term)

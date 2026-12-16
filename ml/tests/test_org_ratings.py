@@ -1,4 +1,4 @@
-﻿import json
+import json
 import pytest
 
 from ml.org_ratings import (
@@ -49,3 +49,22 @@ def test_validate_and_build_entries():
 
     with pytest.raises(ValueError, match="out of range"):
         validate_and_build_entries({"org": {"domain": "org.example", "rating": 150}})
+
+def test_org_ratings_params_version_matches_prod_env():
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    prod_env_path = repo_root / "config" / "prod.env"
+    prod_version = None
+    for line in prod_env_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("PARAMS_VERSION="):
+            prod_version = stripped.split("=", 1)[1].strip().strip('"').strip("'")
+            break
+
+    assert prod_version, "PARAMS_VERSION not found in config/prod.env"
+    table = load_org_ratings_file(
+        repo_root / "ml" / "org_ratings.json",
+        expected_params_version=prod_version,
+    )
+    assert table.params_version == prod_version

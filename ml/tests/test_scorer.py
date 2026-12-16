@@ -142,4 +142,4 @@ def test_scorer_three_factor_lookup_and_reason_shapley_efficiency(tmp_path):
     res = scorer.score(post, author)
     assert res.website_rating is None
     assert "website" not in {item.factor for item in res.items}
-    assert sum(item.contribution for item in res.items) == pytest.approx(res.m - 50.0)
+    assert sum(item.effect for item in res.items) == pytest.approx(res.m - 50.0)

@@ -131,7 +131,15 @@ def test_scorer_three_factor_lookup_and_reason_shapley_efficiency(tmp_path):
 
     scorer = QTrustScorer(folder, model_version="test-3f", reference_content_score=c0)
     author = AuthorRecord("Reuters", 0.8, 10, 2)
-    res = scorer.score(ReadPost(text="evidence reports claim prices rose today"), author)
+    post = ReadPost(
+        source="web",
+        read_via="paste",
+        url=None,
+        author_handle=None,
+        posted_at=None,
+        text="evidence reports claim prices rose today",
+    )
+    res = scorer.score(post, author)
     assert res.website_rating is None
     assert "website" not in {item.factor for item in res.items}
     assert sum(item.contribution for item in res.items) == pytest.approx(res.m - 50.0)

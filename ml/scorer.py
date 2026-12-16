@@ -1,4 +1,4 @@
-"""The CPU QTrust machine scorer used by the public CrowdTrust service.
+﻿"""The CPU QTrust machine scorer used by the public CrowdTrust service.
 
 The source signal uses only the author's settled fact-check record supplied by the service. The
 Beta reputation is a smoothed estimate, so an author with no record has a neutral 0.5 prior. The
@@ -201,3 +201,66 @@ class QTrustScorer:
 
     def explain_words(self, text: str, before_batch=None):
         raise NotImplementedError("word-level explanations are not included in this release")
+
+from collections.abc import Callable
+from itertools import permutations
+
+
+def combine_three_factors(
+    source_term: float,
+    website_term: float,
+    content_term: float,
+) -> float:
+    """Combine weighted source, website, and content offsets around 50.0, clipped to 0..100."""
+    return min(100.0, max(0.0, 50.0 + float(source_term) + float(website_term) + float(content_term)))
+
+
+def three_factor_shapley(
+    source_term: float,
+    website_term: float,
+    content_term: float,
+    *,
+    score_fn: Callable[[float, float, float], float] | None = None,
+    include_website: bool = True,
+) -> dict[str, float]:
+    """Exact permutation Shapley values over full score_fn (combine + calibrate), cached by subset."""
+    fn = score_fn if score_fn is not None else combine_three_factors
+    active_terms: dict[str, float] = {
+        "source": float(source_term),
+        "content": float(content_term),
+    }
+    if include_website:
+        active_terms["website"] = float(website_term)
+
+    factor_names = (
+        ("source", "website", "content") if include_website else ("source", "content")
+    )
+    cache: dict[tuple[str, ...], float] = {}
+
+    def eval_subset(subset: tuple[str, ...]) -> float:
+        key = tuple(sorted(subset))
+        if key not in cache:
+            active_set = set(key)
+            cache[key] = float(
+                fn(
+                    active_terms["source"] if "source" in active_set else 0.0,
+                    active_terms["website"] if "website" in active_set else 0.0,
+                    active_terms["content"] if "content" in active_set else 0.0,
+                )
+            )
+        return cache[key]
+
+    baseline = eval_subset(())
+    n_perms = 6 if len(factor_names) == 3 else 2
+    totals = {name: 0.0 for name in factor_names}
+
+    for perm in permutations(factor_names):
+        seen: list[str] = []
+        prev = baseline
+        for name in perm:
+            seen.append(name)
+            curr = eval_subset(tuple(seen))
+            totals[name] += curr - prev
+            prev = curr
+
+    return {name: totals[name] / n_perms for name in factor_names}

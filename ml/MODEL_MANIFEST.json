@@ -48,5 +48,5 @@
       "share_true": 0.9065553745928339
     }
   ],
-  "website_weight_note": "Manual website_weight=0.15 set because no verified institutional handle matches were available on the grouped validation split for logistic regression fitting (TruthSeeker matches=0)."
+  "website_weight_note": "Manual fallback setting (website_weight=0.15, non-fitted): no verified institutional handle matches were available on the grouped validation split for logistic regression fitting (TruthSeeker matches=0). 0.15 is ~3/8 of source_weight (0.40), capping a 100-rated site at +7.5 points on M, well below the ~20-point swing of an established author record."
 }

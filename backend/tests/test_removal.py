@@ -142,7 +142,7 @@ def test_removing_an_author_erases_their_posts_and_leaves_only_tombstones():
         pasted_before
     )
     # The voters keep their reputations (earned before the removal).
-    assert (store.get_user("alice").r, store.get_user("bob").r) == (1, 1)
+    assert (store.get_user("alice").r, store.get_user("bob").r) == (2, 2)
     assert check_invariants(store, SETTLED_BY_HAND) == []
 
 

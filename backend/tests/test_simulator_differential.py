@@ -47,8 +47,9 @@ new, with 3 votes judged right and 24 wrong, votes Fake on a post whose machine 
 blends 4/29 and gives 92.
 
 A new account is one with no settled vote, r = s = 0, however long ago it registered (FR-VT-3,
-C.2). The simulator's `Vote.is_new` is set by that rule, and the account's age is drawn apart
-from it, so that a service that capped by age would differ.
+C.2). The limit on a vote's weight depends on the right votes alone, so the simulator's `Vote`
+carries their number, and the account's age is drawn apart from it, so that a service that capped
+by age would differ.
 
 A voter who votes again with the other choice is refused with already_voted (one vote per account
 and post, FR-VT-2): the service keeps the first vote, so the simulator's list keeps it too, and
@@ -123,11 +124,6 @@ class MachineAt(FakeMachine):
 # ------------------------------------------------------------------ the voter's record
 
 
-def is_new(voter: Voter) -> bool:
-    """New while no vote of the account has settled, however old the account (C.2)."""
-    return voter.right == 0 and voter.wrong == 0
-
-
 def half_up(value) -> int:
     """`value` to the nearest whole number, an exact half going up (B.9). The test's own rule,
     on the exact value: the service's rounding is one of the things compared."""
@@ -198,14 +194,12 @@ def simulator_settings(client) -> SimulatorSettings:
 
 def simulator_vote(voter: Voter) -> Vote:
     """The voter as the simulator sees it, its reputation as the service keeps it."""
-    return Vote(voter.choice, kept_reputation(voter) / 1000, is_new(voter))
+    return Vote(voter.choice, kept_reputation(voter) / 1000, voter.right)
 
 
 def simulator_weight(vote: Vote, sim: SimulatorSettings) -> float:
-    """The weight `full_index` gives a vote: its reputation, at most the cap for a new account."""
-    if vote.is_new:
-        return min(vote.reputation, sim.new_account_cap)
-    return vote.reputation
+    """The weight `full_index` gives a vote: its reputation, at most the cap x (right votes + 1)."""
+    return min(vote.reputation, sim.new_account_cap * (vote.right + 1))
 
 
 def simulator_trust(m: float, votes: list[Vote], sim: SimulatorSettings) -> int:
@@ -360,7 +354,7 @@ def test_the_crowds_numbers_at_an_exact_half_go_up():
     """B.9: an n_eff of 1.035 is 1.04 and a Real share of 56.25 is 56.3, where rounding the float,
     or an exact half to the even neighbour, gives 1.03 and 56.2."""
     # 0.5 and 107/200, 0.535
-    answered = run_sequence(50.0, [Voter(1, 1, False, "real"), Voter(106, 92, False, "real")])
+    answered = run_sequence(50.0, [Voter(2, 2, False, "real"), Voter(106, 92, False, "real")])
     assert answered["n_eff"] == 1.04
     # 0.9 for Real and 0.7 for Fake: 9/16
     answered = run_sequence(50.0, [Voter(8, 0, False, "real"), Voter(6, 2, False, "fake")])

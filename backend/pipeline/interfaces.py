@@ -313,7 +313,7 @@ class Crowd(Protocol):
 
     def vote_weight(self, r: int, s: int, cap: float) -> float:
         """FR-VT-3: the weight of a vote from an account with these counts: its reputation, at
-        most `cap` while the account is new."""
+        most cap x (r + 1), so the limit rises by `cap` with each right vote."""
         ...
 
     def verdict(self, mapped_score: int | None) -> str | None:

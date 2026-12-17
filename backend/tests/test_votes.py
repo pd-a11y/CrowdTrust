@@ -78,9 +78,26 @@ def test_an_account_with_no_settled_vote_is_new_however_old_its_record(client):
     assert (vote.weight, vote.reputation_at_cast) == (200, 500)
 
 
-def test_one_settled_vote_ends_the_cap_and_the_vote_weighs_the_reputation(client):
-    """C.2: one settled vote (r = 1) and the account is no longer new; its vote weighs its
-    reputation, (1 + 1) / (1 + 0 + 2) = 2/3, kept as 667 thousandths (4.1.5)."""
+@pytest.mark.parametrize(
+    "right, wrong, weight",
+    [
+        (0, 0, 0.2),
+        (0, 1, 0.2),  # a wrong vote does not raise the weight
+        (1, 0, 0.4),
+        (1, 1, 0.4),
+        (2, 0, 0.6),
+        (3, 0, 0.8),  # from here the reputation is the smaller of the two
+        (10, 0, 11 / 12),
+    ],
+)
+def test_the_weight_limit_rises_by_the_cap_with_each_right_vote(right, wrong, weight):
+    """FR-VT-3: min(reputation, cap x (r + 1)), with the cap of 0.2."""
+    assert CrowdModule().vote_weight(right, wrong, 0.2) == pytest.approx(weight)
+
+
+def test_one_right_vote_raises_the_limit_to_twice_the_cap(client):
+    """C.2, FR-VT-3: one right vote (r = 1) and the account is no longer new; its reputation is
+    (1 + 1) / (1 + 0 + 2) = 2/3, kept as 667 thousandths (4.1.5), and its vote weighs 0.4."""
     store = client.app.state.service.store
     alice = store.get_user("alice")
     alice.r = 1
@@ -90,8 +107,8 @@ def test_one_settled_vote_ends_the_cap_and_the_vote_weighs_the_reputation(client
     post_id = checked(client)
     client.post(f"/posts/{post_id}/vote", json={"vote": "real"}, headers=auth("tok-alice"))
     vote = store.get_vote(post_id, "alice")
-    assert (vote.weight, vote.reputation_at_cast) == (667, 667)
-    assert store.get_post(post_id).real_weight == 667
+    assert (vote.weight, vote.reputation_at_cast) == (400, 667)
+    assert store.get_post(post_id).real_weight == 400
 
 
 def test_votes_change_the_score_and_log_one_entry_a_day(verifier):

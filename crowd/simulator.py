@@ -29,7 +29,7 @@ class Settings:
     """Every number the simulation uses, in one place."""
 
     k: float = 20  # F6: g = n_eff / (n_eff + k)
-    new_account_cap: float = 0.2  # F8: the most a new account's vote can weigh
+    new_account_cap: float = 0.2  # FR-VT-3: a vote weighs at most this x (right votes + 1)
     machine_real_mean: float = 65  # average machine score of a true post
     machine_fake_mean: float = 35  # average machine score of a false post
     machine_spread: float = 15  # how far the machine score wanders from its average
@@ -46,7 +46,7 @@ class Settings:
 class Vote:
     choice: str  # "real" or "fake"
     reputation: float  # the voter's Beta reputation (F7)
-    is_new: bool  # True for an account younger than 7 days
+    right: int  # the voter's settled votes that matched the fact-check
 
 
 def band(trust_index):
@@ -86,15 +86,14 @@ def honest_vote(truth, rng, settings):
     """Return one honest vote. A better voter is right more often and has a better record."""
     accuracy = rng.uniform(settings.min_accuracy, settings.max_accuracy)
     if rng.random() < settings.new_share:
-        right, wrong, is_new = 0, 0, True
+        right, wrong = 0, 0
     else:
         right, wrong = past_record(accuracy, rng, settings)
-        is_new = False
     if rng.random() < accuracy:
         choice = truth
     else:
         choice = opposite(truth)
-    return Vote(choice, reputation(right, wrong), is_new)
+    return Vote(choice, reputation(right, wrong), right)
 
 
 def attacker_votes(attack, wanted, rng, settings):
@@ -104,13 +103,14 @@ def attacker_votes(attack, wanted, rng, settings):
         if attack == "brigading":
             # Existing accounts that vote by guessing, so their record is about half right.
             right, wrong = past_record(0.5, rng, settings)
-            votes.append(Vote(wanted, reputation(right, wrong), False))
+            votes.append(Vote(wanted, reputation(right, wrong), right))
         elif attack == "build_then_attack":
             # Accounts that first voted right on build_votes fact-checked posts.
-            votes.append(Vote(wanted, reputation(settings.build_votes, 0), False))
+            right = settings.build_votes
+            votes.append(Vote(wanted, reputation(right, 0), right))
         elif attack == "new_accounts":
-            # Brand-new accounts: reputation 0.5, and the new-account cap applies.
-            votes.append(Vote(wanted, reputation(0, 0), True))
+            # Brand-new accounts: reputation 0.5, so the new-account cap sets their weight.
+            votes.append(Vote(wanted, reputation(0, 0), 0))
         else:
             raise ValueError(f"unknown attack: {attack}")
     return votes
@@ -138,9 +138,8 @@ def full_index(machine, votes, settings):
     """The full CrowdTrust algorithm: reputation-weighted votes, the new-account cap, smooth g."""
     weighted = []
     for v in votes:
-        weight = v.reputation
-        if v.is_new:
-            weight = min(weight, settings.new_account_cap)
+        # The limit starts at the cap and rises by the cap with each right vote.
+        weight = min(v.reputation, settings.new_account_cap * (v.right + 1))
         weighted.append((weight, v.choice))
     return blend(machine, weighted, k=settings.k)["trust_index"]
 

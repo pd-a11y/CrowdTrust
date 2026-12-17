@@ -23,9 +23,9 @@ class CrowdModule:
         return r == 0 and s == 0
 
     def vote_weight(self, r: int, s: int, cap: float) -> float:
-        """The account's reputation, at most `cap` while it is new (FR-VT-3)."""
-        standing = self.reputation(r, s)
-        return min(standing, cap) if self.is_new(r, s) else standing
+        """The account's reputation, at most cap x (r + 1): the limit is `cap` for a new account
+        and rises by `cap` with each right vote; a wrong vote does not raise it (FR-VT-3)."""
+        return min(self.reputation(r, s), cap * (r + 1))
 
     def verdict(self, mapped_score: int | None) -> str | None:
         return verdict_from_score(mapped_score)

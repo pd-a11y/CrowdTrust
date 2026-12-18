@@ -53,11 +53,12 @@ The record, for each dependency drilled: the time the failure began and ended, w
 
    For each, write down how long it took, what the script printed, whether the command returned before the database was written, and whether the check of the maintenance revision passed.
 3. A copy of `config/prod.env` outside the repository with `FIRESTORE_DATABASE=drill-20261201-m`, for the steps that read the restored database.
-4. A new contract, as step 5: `python chain/deploy.py`, with the address and the deployment block written in the drill's record only, not in `config/prod.env` or `docs/chain/README.md`.
+4. A new contract, as step 5: `python chain/deploy.py`, with the address and the deployment block written in the drill's record only, not in `config/prod.env`, `docs/chain/README.md` or the root `README.md`.
 5. The lost entries, as step 6, which also reads the restored database back, with the copy of step 3 as `--env`:
 
    ```bash
-   CHAIN_RPC_URL=<the RPC URL> python tools/lost_entries.py --env <the copy> --contract <the contract in use> --from-block <its deployment block> --since <YYYY-MM-DD>
+   read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL
+   python tools/lost_entries.py --env <the copy> --contract <the contract in use> --from-block <its deployment block> --since <YYYY-MM-DD>
    ```
 
 6. A read at a past minute, through the preview of section 11, which reads and writes nothing (no `--yes`), with the copy of step 3 as `--env` and a post the restored database holds. The restored database's earliest version is its restore (`gcloud firestore databases describe --database=drill-20261201-m` shows `earliestVersionTime`). Once at a whole minute after it, which point-in-time recovery keeps:

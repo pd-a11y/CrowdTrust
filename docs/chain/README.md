@@ -36,20 +36,23 @@ Sepolia's prices are others since the Glamsterdam upgrade, active there since 6 
 ## Deploying a contract
 
 1. A Sepolia account for the service, funded from a faucet. Its private key is the service's `CHAIN_PRIVATE_KEY` in Secret Manager (NFR-SC-6), and it deploys the contract too, so the recorder is the service's address.
-2. From the repository root, with the key only in the environment:
+2. From the repository root, with the key only in the environment. `read -rs` takes each value as it is pasted, and neither shows it nor keeps it in the shell's history:
 
    ```bash
-   CHAIN_RPC_URL=https://... CHAIN_PRIVATE_KEY=0x... python chain/deploy.py
+   read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL
+   read -rs CHAIN_PRIVATE_KEY && export CHAIN_PRIVATE_KEY
+   python chain/deploy.py
+   unset CHAIN_PRIVATE_KEY CHAIN_RPC_URL
    ```
 
-   It prints the address and the transaction. `--recorder 0x...` sets a different recorder. The transaction is in a block, which the explorer's page of that transaction shows: it is the contract's deployment block, from which every read of its events starts (no event is older).
+   It prints the address and the transaction. `--recorder 0x...` sets a different recorder. The transaction is in a block, which the explorer's page of that transaction shows: it is the contract's deployment block, from which every read of its events starts (no event is older). The script prints nothing before the receipt, which it waits five minutes for. If it stops with an error, the deploying account's page on the explorer shows whether the deployment was sent. A contract creation of that day there, pending, or mined and successful, is the deployment: the script is not run again, since a second run sends a second one, and its address and block are on that page once it is mined. A creation that failed (the script says "the deployment reverted") or was dropped made no contract, and the script is run again. With none listed, the page is reloaded a few minutes later first, since the explorer can list a pending transaction late.
 3. `CHAIN_CONTRACT_ADDRESS` takes the address in the service's configuration (`config/prod.env` when it exists, a local `.env` otherwise). With `CHAIN_RPC_URL` set the backend uses `EthereumChain`; without it nothing is sent and the entries stay pending.
 4. Verify the source on the explorer, so that readers see the code behind the events: Sepolia Etherscan, *Verify and publish* on the new address's page, *Compiler Type* Solidity (Standard-Json-Input), *Compiler Version* v0.8.26+commit.8a97fa7a, *License Type* MIT. The file uploaded is a standard JSON input, `{"language": "Solidity", "sources": {"CrowdTrustAudit.sol": {"content": ...}}, "settings": ...}`, with the source as the content and the artifact's settings. The constructor argument is the recorder's address, which the explorer reads from the transaction. The single-file form has no field for the metadata hash, so the bytes it compiles do not match. A contract deployed from the same artifact for the same recorder has the same creation code and accepts the same upload: check that the page is the new address's, and afterwards that its *Contract* tab shows the source.
-5. Add the contract's row to the table below. Its deployment block goes into `config/prod.env` as `CHAIN_FIRST_BLOCK`, in the same change as `CHAIN_CONTRACT_ADDRESS`: the nightly audit check reads the contract in use from that block. The check command in the root `README.md` names the same contract and block; `tests/deploy/test_contract_in_use.py` holds the three to one another.
+5. Add the contract's row to the table below, "in use" as its last day; the row of the contract it replaces says "replaced on" the day of the change until its last day is known (below). Its deployment block goes into `config/prod.env` as `CHAIN_FIRST_BLOCK`, in the same change as `CHAIN_CONTRACT_ADDRESS`: the nightly audit check reads the contract in use from that block. The root `README.md` links to the same contract, and its check command reads it from the same block. `tests/deploy/test_contract_in_use.py` holds the table, `README.md` and `config/prod.env` to one another, with one row in use.
 
 ## The contracts
 
-One contract at a time (4.2.5.4): the service records on the one `CHAIN_CONTRACT_ADDRESS` names. The recorder is immutable (table 4.14, R16), so a new signing key or a database restore means a new contract (below), and the old one's events stay valid for the days they cover. One row per contract, oldest first. A contract's first day is the day of its first `DayRecorded` event, and its last day the day before the next contract's first; the contract in use has no last day yet, and its row says "in use".
+One contract at a time (4.2.5.4): the service records on the one `CHAIN_CONTRACT_ADDRESS` names. The recorder is immutable (table 4.14, R16), so a new signing key or a database restore means a new contract (below), and the old one's events stay valid for the days they cover. One row per contract, oldest first. A contract's first day is the day of its first `DayRecorded` event, and its last day the day before the next contract's first; the contract in use has no last day yet, and its row says "in use". A replaced contract's row says "replaced on" the day of the change until the next contract's first `DayRecorded` is mined.
 
 | Environment | Contract | Recorder | Deployed | Deployment block | First day whose root it holds | Last day it served | Why it replaced the one before |
 |---|---|---|---|---|---|---|---|
@@ -83,8 +86,8 @@ A first block later than the deployment hides the events before it: the check th
 The recorder is immutable, so a new signing key means a new contract. So does a database restore (4.2.5.4): a restored database is older than the chain, its history sequence numbers go back, and what it records from then on would not connect to what the old contract holds. Verification does not join the two. The old contract's events stay valid for the days they cover, and each contract is checked on its own, for the days of its row. The whole procedure is in `docs/runbook.md`, sections 4 and 10; in short, in maintenance mode, so that nothing is recorded meanwhile:
 
 1. The new contract is deployed and its source verified, as above.
-2. One pull request changes `CHAIN_CONTRACT_ADDRESS` and `CHAIN_FIRST_BLOCK` in `config/prod.env` together, to the new contract's address and deployment block, and adds its row to the table, "in use" as its last day. Its merge deploys revisions that record on the new contract, and the nightly audit check reads the new contract alone from then on.
-3. The new contract's first day is the day of its first `DayRecorded` event, and the old contract's last day the day before it. Once that event is mined (the contract's page on the explorer lists its events), both days go into the table.
+2. One pull request changes `CHAIN_CONTRACT_ADDRESS` and `CHAIN_FIRST_BLOCK` in `config/prod.env` together, to the new contract's address and deployment block, adds its row to the table, "in use" as its last day, with the old row "replaced on" the day of the change, and points the root `README.md`'s link and check command at the new contract and its block. Its merge deploys revisions that record on the new contract, and the nightly audit check reads the new contract alone from then on.
+3. The new contract's first day is the day of its first `DayRecorded` event, and the old contract's last day the day before it. Once that event is mined (the contract's page on the explorer lists its events), both days go into the table, the old contract's in place of "replaced on".
 4. The old contract is checked on its own, from its own deployment block, with a day it holds (below).
 
 After a restore the jobs go on as before. The daily job anchors the days after the newest anchor the restored database holds, each from its own leaves, and their roots go to the new contract, with any root the backup held unsent, every entry pending in the backup and every entry written since. A transaction that was in flight in the backup is settled from its receipt, found by its hash on the old contract, so its entries carry the old contract's transaction. Nothing is sent twice to one contract. `backend/tests/test_restore.py` runs the whole sequence on an in-process chain with two contracts.
@@ -95,10 +98,11 @@ What a reader of the chain then sees:
 - on the old contract, the entries and the roots it recorded between the backup and the restore. The entries the restored database does not hold are lost: their scores and vote totals are in the events; who voted is not, and cannot be recovered. The new contract holds the restored database's roots of those days. A day with an entry the restore lost among its leaves gets another root there, and its root on the old contract is superseded: against the old contract that day fails step 4, since the old root counts what the restore lost. A day whose leaves the restore did not change gets the same root on both contracts, and passes step 4 on either;
 - an entry, or a day's root, recorded on the other contract than the one checked, which the check prints as recorded there, with that contract's address, and which fails nothing.
 
-After the restore the administrator lists the lost entries and the superseded days, with the RPC node the service uses in the environment (it reads only and needs no key):
+After the restore the administrator lists the lost entries and the superseded days, with the RPC node the service uses in the environment, pasted as above (it reads only and needs no signing key):
 
 ```bash
-CHAIN_RPC_URL=https://... python tools/lost_entries.py --env config/prod.env --contract 0x<old> --from-block <its deployment block> --since <the backup's day>
+read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL
+python tools/lost_entries.py --env config/prod.env --contract 0x<old> --from-block <its deployment block> --since <the backup's day>
 ```
 
 It prints each lost entry (day, time, the post's pseudonym, the Trust Index, the machine score, the Real and Fake counts, the cause and the transaction), then the days from `--since` on whose root the new contract will hold instead, each day compared with that day's anchor alone.

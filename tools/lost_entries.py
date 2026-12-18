@@ -2,7 +2,8 @@
 4.14 R16 and the runbook's restore): the entries the restore lost, read back from the contract the
 service recorded on before it.
 
-    CHAIN_RPC_URL=https://... python tools/lost_entries.py --env config/prod.env \\
+    read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL
+    python tools/lost_entries.py --env config/prod.env \\
         --contract 0xOld --from-block 7000000 --since 2026-12-01
 
 `--contract` is the contract the service used before the restore; `--from-block` the block it was

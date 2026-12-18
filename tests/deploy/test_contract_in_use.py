@@ -1,17 +1,19 @@
 """One contract at a time (system design 4.2.5.4): the service records on the contract that
 CHAIN_CONTRACT_ADDRESS names, and the nightly audit check reads it from CHAIN_FIRST_BLOCK
 (config/prod.env). The documents that tell a reader how to check the record name the same contract
-and block: the row of docs/chain/README.md's table that is in use, and the check command of the root
-README.md. A new contract changes the three together (docs/chain/README.md, "Deploying a
-contract"). The comparisons give a verdict only, so a failure does not print the configuration's
-values."""
+and block: the row of docs/chain/README.md's table that is in use, the only one, and the root
+README.md's link to the contract and its check command. A new contract changes the three together,
+and the row of the contract it replaces says "replaced on" until its last day is known
+(docs/chain/README.md, "Deploying a contract"). The comparisons give a verdict only, so a failure
+does not print the configuration's values."""
 
 import importlib.util
 import pathlib
 import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
+ADDRESS = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
+EXPLORER_LINK = re.compile(r"https://([a-z-]+\.)?etherscan\.io/address/(0x[0-9a-fA-F]{40})\b")
 
 
 def load(name: str, path: pathlib.Path):
@@ -74,3 +76,18 @@ def test_the_readmes_check_command_reads_the_contract_in_use_from_its_block():
             and start.group(1) == block
         )
         assert same, "README.md's check command does not name the contract in use and its block"
+
+
+def test_the_readmes_link_to_the_contract_is_the_contract_in_use():
+    """README.md links to one address on an explorer, the contract in use, on Sepolia's."""
+    address, _ = configured()
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    links = EXPLORER_LINK.findall(text)
+    lines = [line for line in text.splitlines() if "etherscan.io/address/" in line]
+    named = [found.lower() for line in lines for found in ADDRESS.findall(line)]
+    same = (
+        bool(links)
+        and all(host == "sepolia." and found.lower() == address for host, found in links)
+        and all(found == address for found in named)
+    )
+    assert same, "README.md's link to the contract is not the contract in use on Sepolia"

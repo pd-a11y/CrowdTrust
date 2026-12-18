@@ -30,6 +30,9 @@ guard = load("freeze_guard", SCRIPT)
 config = load("freeze_config", ROOT / "infra" / "config.py")
 PROD_ENV = (ROOT / "config" / "prod.env").read_text(encoding="utf-8")
 MANIFEST = '{"version": "qtrust-1", "bucket": "gs://crowdtrust-models", "files": []}\n'
+# A params_version that config/prod.env does not hold. PARAMS_VERSION moves on with every new set of
+# scoring parameters (system design B.1), so a fixed one would sooner or later be the file's own.
+OTHER_PARAMS_VERSION = config.read(config.PROD_ENV)["PARAMS_VERSION"] + "-other"
 
 
 def with_values(**changes: str) -> str:
@@ -85,7 +88,9 @@ def test_frozen_and_nothing_changed_passes(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    "key, value", [("PARAMS_VERSION", "params-1"), ("CROWD_K", "50"), ("NEW_ACCOUNT_CAP", "0.3")]
+    "key, value",
+    [("PARAMS_VERSION", OTHER_PARAMS_VERSION), ("CROWD_K", "50"), ("NEW_ACCOUNT_CAP", "0.3")],
+    ids=["PARAMS_VERSION", "CROWD_K", "NEW_ACCOUNT_CAP"],
 )
 def test_frozen_and_a_scoring_parameter_changed_fails_and_names_it(tmp_path, capsys, key, value):
     head = with_values(FREEZE="true", **{key: value})
@@ -113,7 +118,7 @@ def test_frozen_and_the_manifest_added_removed_or_changed_fails(tmp_path, base, 
 
 
 def test_every_change_is_named_at_once(tmp_path):
-    head = with_values(FREEZE="true", CROWD_K="50", PARAMS_VERSION="params-1")
+    head = with_values(FREEZE="true", CROWD_K="50", PARAMS_VERSION=OTHER_PARAMS_VERSION)
     found = PullRequest(tmp_path, FROZEN, head, None, MANIFEST).problems()
     assert [problem.split()[0] for problem in found] == [
         "PARAMS_VERSION",
@@ -123,7 +128,7 @@ def test_every_change_is_named_at_once(tmp_path):
 
 
 def test_not_frozen_passes_whatever_changed(tmp_path, capsys):
-    head = with_values(FREEZE="false", CROWD_K="50", PARAMS_VERSION="params-1")
+    head = with_values(FREEZE="false", CROWD_K="50", PARAMS_VERSION=OTHER_PARAMS_VERSION)
     request = PullRequest(tmp_path, PROD_ENV, head, None, MANIFEST)
     assert request.problems() == []
     assert guard.main(request.args()) == 0
@@ -132,7 +137,7 @@ def test_not_frozen_passes_whatever_changed(tmp_path, capsys):
 
 def test_a_pull_request_that_lifts_the_freeze_passes_with_its_change(tmp_path):
     """Lifting the freeze is then a line of the diff, where the new period of data starts."""
-    head = with_values(FREEZE="false", PARAMS_VERSION="params-1")
+    head = with_values(FREEZE="false", PARAMS_VERSION=OTHER_PARAMS_VERSION)
     request = PullRequest(tmp_path, FROZEN, head, MANIFEST, None)
     assert request.problems() == []
     assert guard.main(request.args()) == 0
@@ -144,7 +149,7 @@ def test_a_pull_request_that_sets_the_freeze_is_held_by_it(tmp_path):
 
 
 def test_freeze_is_a_known_key_off_by_default_and_never_reaches_a_revision(tmp_path, capsys):
-    assert config.read()["FREEZE"] == "false"
+    assert config.read(config.PROD_ENV)["FREEZE"] == "false"
     assert "FREEZE" in config.KNOWN and "FREEZE" not in config.RUNTIME
     bad = tmp_path / "prod.env"
     bad.write_text(with_values(FREEZE="yes"), encoding="utf-8")

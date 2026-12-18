@@ -138,13 +138,13 @@ def test_a_vote_on_an_open_post_comes_out_of_the_totals_and_the_days_entry():
     change accumulates on today's open votes entry; the vote is gone; the other vote is still
     counted to the thousandth (4.1.5)."""
     client, _, _ = make()
-    with_reputation(client, "alice", 1, 0)  # 2/3: 667 thousandths
+    with_reputation(client, "alice", 1, 0)  # 2/3, limited to 0.4: 400 thousandths
     post_id = client.post("/checks", json={"url": BUSES}).json()["post_id"]
     vote(client, post_id, "tok-bob")
     store = store_of(client)
     before = store.get_post(post_id)
     vote(client, post_id, "tok-alice")
-    assert store.get_post(post_id).real_weight == 500 + 667
+    assert store.get_post(post_id).real_weight == 500 + 400
 
     assert delete(client).status_code == 204
     after = store.get_post(post_id)
@@ -329,7 +329,7 @@ def test_a_verdict_settled_while_the_account_is_being_deleted_leaves_the_tombsto
     assert client.post("/internal/recheck", headers=SCHED).json()["processed"] == 1
     assert store.get_user("alice") == tombstone
     bob = store.get_user("bob")
-    assert (bob.r, bob.s) == (2, 1)  # settled() gave 1 and 1; the verdict agreed with the vote
+    assert (bob.r, bob.s) == (3, 2)  # settled() gave 2 and 2; the verdict agreed with the vote
 
     assert delete(client).status_code == 204
     kept = sorted((v.uid or "", v.anonymised) for v in store.votes_of_post(post_id))

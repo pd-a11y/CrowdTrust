@@ -1,0 +1,9 @@
+{
+  "version": "qtrust-2026.12.2",
+  "website_weight_mode": "manual_fallback",
+  "org_rating_matches": {
+    "truthseeker": 0,
+    "pheme": 0,
+    "validation_total": 0
+  }
+}

@@ -25,31 +25,39 @@ def test_band_edges():
 
 
 def test_qtrust_ignores_fewer_than_50_votes():
-    votes = [Vote("real", 0.5, False)] * 49
+    votes = [Vote("real", 0.5, 5)] * 49
     assert qtrust_index(20, votes) == 20
 
 
 def test_qtrust_with_50_votes_that_agree():
-    votes = [Vote("real", 0.5, False)] * 50
+    votes = [Vote("real", 0.5, 5)] * 50
     assert qtrust_index(20, votes) == pytest.approx(100)
 
 
 def test_qtrust_with_an_even_split_keeps_the_machine_score():
-    votes = [Vote("real", 0.5, False)] * 25 + [Vote("fake", 0.5, False)] * 25
+    votes = [Vote("real", 0.5, 5)] * 25 + [Vote("fake", 0.5, 5)] * 25
     assert qtrust_index(20, votes) == pytest.approx(20)
 
 
 def test_smooth_ignores_reputation():
-    low = [Vote("real", 0.1, False), Vote("fake", 0.1, False), Vote("real", 0.1, False)]
-    high = [Vote("real", 0.9, False), Vote("fake", 0.9, False), Vote("real", 0.9, False)]
+    low = [Vote("real", 0.1, 5), Vote("fake", 0.1, 5), Vote("real", 0.1, 5)]
+    high = [Vote("real", 0.9, 5), Vote("fake", 0.9, 5), Vote("real", 0.9, 5)]
     settings = Settings()
     assert smooth_index(40, low, settings) == smooth_index(40, high, settings)
 
 
 def test_full_caps_new_accounts():
     settings = Settings(new_account_cap=0.2)
-    votes = [Vote("real", 0.5, True), Vote("fake", 0.8, False)]
+    votes = [Vote("real", 0.5, 0), Vote("fake", 0.8, 3)]
     expected = blend(40, [(0.2, "real"), (0.8, "fake")], k=settings.k)["trust_index"]
+    assert full_index(40, votes, settings) == pytest.approx(expected)
+
+
+def test_full_raises_the_cap_with_each_right_vote():
+    settings = Settings(new_account_cap=0.2)
+    # One right vote: reputation 2/3, limit 0.4. One wrong vote: reputation 1/3, limit 0.2.
+    votes = [Vote("real", 2 / 3, 1), Vote("fake", 1 / 3, 0)]
+    expected = blend(40, [(0.4, "real"), (0.2, "fake")], k=settings.k)["trust_index"]
     assert full_index(40, votes, settings) == pytest.approx(expected)
 
 
@@ -59,8 +67,9 @@ def test_attackers():
     built = attacker_votes("build_then_attack", "real", rng, settings)
     assert len(built) == 7
     assert built[0].reputation == pytest.approx(21 / 22)
+    assert built[0].right == 20
     new = attacker_votes("new_accounts", "real", rng, settings)
-    assert all(v.is_new and v.reputation == 0.5 and v.choice == "real" for v in new)
+    assert all(v.right == 0 and v.reputation == 0.5 and v.choice == "real" for v in new)
     with pytest.raises(ValueError):
         attacker_votes("unknown", "real", rng, settings)
 

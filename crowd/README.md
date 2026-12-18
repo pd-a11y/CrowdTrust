@@ -27,7 +27,7 @@ votes = [(0.9, "real"), (0.5, "fake")]  # (vote weight, vote) for each vote
 result = blend(machine_score=62, votes=votes)
 ```
 
-- The vote weight is the voter's reputation, after any new-account cap (FR-VT-3, F8) that the backend applies.
+- The vote weight is min(reputation, cap × (right + 1)), where `right` is the voter's number of right votes (FR-VT-3). The backend works it out in `CrowdModule.vote_weight`.
 - `result` holds `trust_index` (0–100) and the fields of the API's `Crowd` object: `weight`, `real_share` (0–100), `n_eff`, `weight_level` and `low_weight_reason`.
 - Before a user votes, the API returns only `weight_level` and `low_weight_reason` (FR-VT-5).
 - The backend passes its own k from `CROWD_K` (`blend(..., k=settings.crowd_k)`), not `K` in `blend.py`. Both `config/prod.env` and the default in `backend/settings.py` are 40; change all three together.
@@ -64,13 +64,13 @@ It takes about 35 seconds, prints four tables and writes each one to `crowd/resu
 |---|---|---|
 | `qtrust` | 1 per vote | From 50 votes; before that, the machine score alone |
 | `smooth` | 1 per vote | From the first vote, through the smooth g |
-| `full` | Reputation; new accounts capped | From the first vote, through the smooth g |
+| `full` | min(reputation, cap × (right + 1)) | From the first vote, through the smooth g |
 
 | Attack | Attackers (50, all vote "real" on a false post) |
 |---|---|
 | `brigading` | Older accounts with a guessing record, reputation about 0.5 |
 | `build_then_attack` | Accounts that first voted right 20 times, reputation 21/22 ≈ 0.95 |
-| `new_accounts` | New accounts, reputation 0.5, weight capped by the new-account cap |
+| `new_accounts` | New accounts, reputation 0.5, weight 0.2 (the new-account cap) |
 
 ### The four tables
 
@@ -84,9 +84,9 @@ It takes about 35 seconds, prints four tables and writes each one to `crowd/resu
 ### Main results
 
 - A wrong machine score is corrected after a median of 20 honest votes with the full algorithm (k = 20), against 50 for QTrust.
-- The cap of 0.2 cuts the mass new-account attack's success from 15.6% (QTrust) to 10.7%.
-- Build-then-attack succeeds more often against the full algorithm (41.3%) than against QTrust (15.6%), because the attackers' reputation is high. It is costly, and the attackers lose reputation once the post is fact-checked.
-- **k = 40.** Correction takes 26 votes instead of 20, and every attack succeeds less often (build-then-attack 41.3% → 28.8%). k = 80 needs 44 votes, close to QTrust.
+- The cap of 0.2 cuts the mass new-account attack's success from 15.6% (QTrust) to 10.4%.
+- Build-then-attack succeeds more often against the full algorithm (42.6%) than against QTrust (15.6%), because the attackers' reputation is high. It is costly, and the attackers lose reputation once the post is fact-checked.
+- **k = 40.** Correction takes 27 votes instead of 20, and every attack succeeds less often (build-then-attack 42.6% → 29.6%). k = 80 needs 41 votes, close to QTrust.
 - **New-account cap = 0.2.** Lower caps save little and make a new user's vote almost worthless.
 
 ### Changing an assumption
@@ -97,7 +97,8 @@ Every assumption is a field of `Settings` in `simulator.py`: the machine score's
 
 ## Design choices
 
-- k is 40, set by the crowd simulation (F12), so g is 0.5 at 40 effective votes. Against k = 20, a wrong machine score takes 26 honest votes to correct instead of 20, and every simulated attack succeeds less often.
+- k is 40, set by the crowd simulation (F12), so g is 0.5 at 40 effective votes. Against k = 20, a wrong machine score takes 27 honest votes to correct instead of 20, and every simulated attack succeeds less often.
+- The limit on a vote's weight starts at the cap (0.2) and rises by the cap with each right vote. A wrong vote does not raise it. From three right votes and no wrong ones, the weight is the reputation.
 - With no votes, the Real share is 0.5. w is 0 then, so it does not change the score.
 - `low_weight_reason` names the smaller factor: `few_votes` when g is smaller, `split_votes` when 1 − e² is smaller. A tie, as with no votes, counts as `few_votes`.
 - A mapped score of 75 or 90 counts as true and 10 or 25 as false. A score of 50, or a rating outside the table, changes no one's reputation.
@@ -109,4 +110,4 @@ Every assumption is a field of `Settings` in `simulator.py`: the machine score's
 pytest crowd
 ```
 
-46 tests: F6 and F7, and for the simulator the bands, QTrust's formula, the new-account cap, the attackers and that the same seed gives the same results.
+47 tests: F6 and F7, and for the simulator the bands, QTrust's formula, the new-account cap, the attackers and that the same seed gives the same results.

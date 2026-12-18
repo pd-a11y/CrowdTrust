@@ -34,7 +34,7 @@ The texts are invented, like every text of the tests (4.3.5): no real user's or 
 
 ## The samples of the model in use
 
-The file holds twenty samples, `s01` to `s20`, for `qtrust-2026.12.1`, the version `ml/MODEL_MANIFEST.json` names. With no samples the script passes only while the model is the stand-in scorer (`stub-0`), which gives every text the same score, so no band can be expected of it: a real model does not ship without its twenty samples, and fewer than twenty fail.
+The file holds twenty samples, `s01` to `s20`, written for `qtrust-2026.12.1`. `qtrust-2026.12.2`, the version `ml/MODEL_MANIFEST.json` names now, has the same weights and tokenizer and passes the same samples. With no samples the script passes only while the model is the stand-in scorer (`stub-0`), which gives every text the same score, so no band can be expected of it: a real model does not ship without its twenty samples, and fewer than twenty fail.
 
 ## Not in the smoke test
 

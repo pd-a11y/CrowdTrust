@@ -39,7 +39,7 @@ It reads the public API and a public Sepolia node, and checks the home page's ex
 
 | Part | Today |
 |---|---|
-| Machine score (`ml/`) | works: the retrained content model, release `qtrust-2026.12.1` |
+| Machine score (`ml/`) | works: the retrained content model, release `qtrust-2026.12.2` |
 | Relevance gate and fact-checks (`factcheck/`) | a stretch goal (Section 1.5.2), not on the live check path: every post goes on, and no fact-check is found |
 | Reading a link to X (`factcheck/`) | a stretch goal (Section 1.5.2), not on the live check path: on the website, paste the post's text; the extension sends the text it sees on the page |
 | Votes and the score they move, reputation, accounts, history, the record on Ethereum | work |

@@ -93,6 +93,8 @@ gcloud run services update-traffic <service> --region asia-southeast1 --to-revis
 
 The CD run's summary prints both commands with the services' names. The next merge to `main` deploys again and takes the traffic; fix forward with a pull request. The database's rules and indexes are not rolled back by this (they are files in the repository: revert them in the same pull request).
 
+No rollback goes back across the change to one tree a day (4.1.8.7, API version 1.15.0): a revision from before it cannot read the day anchors that later revisions write, and it records on the contract it was deployed with. A fault after that change is fixed forward.
+
 ## 4. Key rotation
 
 Which service reads which key (4.1.7): `crowdtrust-api` reads `factcheck-api-key`; `crowdtrust-jobs` reads all three, so `chain-private-key` and `chain-rpc-url` never reach the public process. A post's pseudonym is random and kept with the post (4.1.8.5): no key stands behind it, and a service starts with none of the three.

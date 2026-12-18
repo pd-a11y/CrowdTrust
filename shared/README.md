@@ -45,7 +45,7 @@ Which words mattered is split as the package says (`ui/README.md`, Using it in t
 
 ## `mock/`
 
-`node shared/mock/server.ts` (or `npm run mock` in `web/`) serves the paths in `openapi.yaml` on `http://localhost:4010` from `fixtures.ts`, the package's sample data with one timeline per post. The fixtures follow the contract (v1.14) and validate against it (`web/src/contract/`). A feedback or report body the spec doesn't allow gets 400.
+`node shared/mock/server.ts` (or `npm run mock` in `web/`) serves the paths in `openapi.yaml` on `http://localhost:4010` from `fixtures.ts`, the package's sample data with one timeline per post. The fixtures follow the contract (v1.15) and validate against it (`web/src/contract/`). A feedback or report body the spec doesn't allow gets 400.
 
 `GET /posts/{post_id}/explanation` (B.6) answers with the words of the text that was scored, its score's `model_version` and the text's SHA-256. Sample B's wording, and so the pasted sample, gives 16f's words (22j on the website); Samples A, C (after Check anyway) and D have words made up the same way (`fixtures.words`); any other text is `unavailable`. A post with no result, or none with a score, is a 404. The first ask for a post since the scenario was picked takes `MOCK_DELAY_MS`, as a check does, so 16e and 22i can be seen; later asks read what was saved.
 

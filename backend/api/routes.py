@@ -110,7 +110,7 @@ def create_api(
     # the service does not serve, so it gets the 404 of any other and no redirect.
     app = FastAPI(
         title="CrowdTrust API",
-        version="1.14.0",
+        version="1.15.0",
         openapi_tags=[{"name": tag} for tag in document.TAGS],
         redirect_slashes=False,
     )

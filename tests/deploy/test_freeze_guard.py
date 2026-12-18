@@ -32,7 +32,7 @@ PROD_ENV = (ROOT / "config" / "prod.env").read_text(encoding="utf-8")
 MANIFEST = '{"version": "qtrust-1", "bucket": "gs://crowdtrust-models", "files": []}\n'
 # A params_version that config/prod.env does not hold. PARAMS_VERSION moves on with every new set of
 # scoring parameters (system design B.1), so a fixed one would sooner or later be the file's own.
-OTHER_PARAMS_VERSION = config.read()["PARAMS_VERSION"] + "-other"
+OTHER_PARAMS_VERSION = config.read(config.PROD_ENV)["PARAMS_VERSION"] + "-other"
 
 
 def with_values(**changes: str) -> str:
@@ -149,7 +149,7 @@ def test_a_pull_request_that_sets_the_freeze_is_held_by_it(tmp_path):
 
 
 def test_freeze_is_a_known_key_off_by_default_and_never_reaches_a_revision(tmp_path, capsys):
-    assert config.read()["FREEZE"] == "false"
+    assert config.read(config.PROD_ENV)["FREEZE"] == "false"
     assert "FREEZE" in config.KNOWN and "FREEZE" not in config.RUNTIME
     bad = tmp_path / "prod.env"
     bad.write_text(with_values(FREEZE="yes"), encoding="utf-8")

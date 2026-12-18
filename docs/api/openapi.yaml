@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CrowdTrust API
-  version: 1.14.0
+  version: 1.15.0
   summary: Check a post, read its Trust Index and history, and vote.
   description: |
     API v1: thirteen public paths for the Chrome extension and the web version, which both use this one
@@ -30,8 +30,12 @@ info:
     rating comes from a table of organisation accounts; its description had said it rated the
     website the post links to, and the links in a post are not used. The description of
     `machine.s` now says that the source score includes that rating (system design 3.6.1) and is
-    null for a removed author's post as well.
-    Version 1.14 added `params_version` to each history entry, the version of the scoring parameters
+    null for a removed author's post as well. Version 1.14 changed one rule and no schema: a vote
+    weighs, when it is cast, the voter's reputation, at most the new-account vote cap times one more
+    than the number of the account's votes a fact-check has settled as `matched` (FR-VT-3, system
+    design C.2). Before, the cap held only while the account was new, and the first settled vote,
+    on either side, removed it.
+    Version 1.15 added `params_version` to each history entry, the version of the scoring parameters
     its score was made with (system design 4.1.4.7), and deprecated `AuditDay.leaves_before`, now
     always 0: each day has a Merkle tree of its own, built from the closed entries whose `day` is that
     day, so a day's `entry_count` and `merkle_root` are that day's alone (system design 4.1.8.7,
@@ -275,7 +279,7 @@ paths:
         post's document when it was first created, so every entry of the post carries the same one
         (system design 4.1.8.5, 4.1.8.6). Anyone can recompute each hash and the chain of hashes from
         this response and the chain (v1.4). Each entry also gives `params_version`, which is not part
-        of the canonical form (v1.14).
+        of the canonical form (v1.15).
       x-requirements: [FR-HS-1, FR-HS-2, FR-HS-8]
       security:
         - {}
@@ -305,9 +309,12 @@ paths:
       description: |
         Needs a Firebase ID token from a verified account; the server checks it on every vote
         (FR-VT-1, NFR-SC-1). One vote per account per post (FR-VT-2). Voting closes when a fact-check
-        verdict is published. A new account's vote weight is capped until a fact-check has settled one
-        of its votes (FR-VT-3). The vote, the new
-        score and the day's history entry are saved in one transaction.
+        verdict is published. A vote weighs, when it is cast, the voter's reputation, at most the
+        new-account vote cap times one more than the number of the account's votes a fact-check has
+        settled as `matched` (`record.matched` of `GET /me`); a vote settled as `missed`
+        (`record.missed`), or one its fact-check did not count, does not raise that limit (FR-VT-3,
+        system design C.2). The vote, the new score and the day's history entry are saved in one
+        transaction.
 
         The response is the first point where this user sees the crowd's numbers and the crowd's
         reason item (FR-VT-5).
@@ -1558,7 +1565,12 @@ components:
           type: boolean
           description: >-
             True while no vote of the account has been settled by a fact-check, however long ago it
-            registered; until then its vote weight is capped (FR-VT-3).
+            registered (system design C.2). A new account's vote weighs at most the new-account vote
+            cap. Each of its votes that a fact-check then settles as `matched` raises that limit by the
+            cap for its later votes; one settled as `missed` ends the account's newness without
+            raising the limit, and one the fact-check does not count changes neither (FR-VT-3). The
+            correction of a fact-check takes back what its settlement counted: an account whose
+            `record.matched` and `record.missed` return to 0 is new again (system design 4.2.5, C.2).
         record:
           $ref: '#/components/schemas/PrivateRecord'
         created_at:

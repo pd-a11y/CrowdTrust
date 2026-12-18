@@ -123,7 +123,7 @@ export interface paths {
          *     post's document when it was first created, so every entry of the post carries the same one
          *     (system design 4.1.8.5, 4.1.8.6). Anyone can recompute each hash and the chain of hashes from
          *     this response and the chain (v1.4). Each entry also gives `params_version`, which is not part
-         *     of the canonical form (v1.14).
+         *     of the canonical form (v1.15).
          */
         get: operations["getPostHistory"];
         put?: never;
@@ -147,9 +147,12 @@ export interface paths {
          * Vote Real or Fake on a post
          * @description Needs a Firebase ID token from a verified account; the server checks it on every vote
          *     (FR-VT-1, NFR-SC-1). One vote per account per post (FR-VT-2). Voting closes when a fact-check
-         *     verdict is published. A new account's vote weight is capped until a fact-check has settled one
-         *     of its votes (FR-VT-3). The vote, the new
-         *     score and the day's history entry are saved in one transaction.
+         *     verdict is published. A vote weighs, when it is cast, the voter's reputation, at most the
+         *     new-account vote cap times one more than the number of the account's votes a fact-check has
+         *     settled as `matched` (`record.matched` of `GET /me`); a vote settled as `missed`
+         *     (`record.missed`), or one its fact-check did not count, does not raise that limit (FR-VT-3,
+         *     system design C.2). The vote, the new score and the day's history entry are saved in one
+         *     transaction.
          *
          *     The response is the first point where this user sees the crowd's numbers and the crowd's
          *     reason item (FR-VT-5).
@@ -899,7 +902,7 @@ export interface components {
             photo_url: string | null;
             /** @description The user's voter reputation. A new account starts at 0.5 (FR-CR-6). */
             reputation: number;
-            /** @description True while no vote of the account has been settled by a fact-check, however long ago it registered; until then its vote weight is capped (FR-VT-3). */
+            /** @description True while no vote of the account has been settled by a fact-check, however long ago it registered (system design C.2). A new account's vote weighs at most the new-account vote cap. Each of its votes that a fact-check then settles as `matched` raises that limit by the cap for its later votes; one settled as `missed` ends the account's newness without raising the limit, and one the fact-check does not count changes neither (FR-VT-3). The correction of a fact-check takes back what its settlement counted: an account whose `record.matched` and `record.missed` return to 0 is new again (system design 4.2.5, C.2). */
             is_new_account: boolean;
             record: components["schemas"]["PrivateRecord"];
             /**

@@ -31,8 +31,8 @@ from .conftest import USERS
 
 # The result a settlement keeps on a vote, and the count of the account it raised (table 4.3).
 COUNT_OF = {"right": "r", "wrong": "s"}
-# conftest's `settled` gives every test account one right and one wrong vote by hand.
-SETTLED_BY_HAND = {identity.uid: (1, 1) for identity in USERS.values()}
+# conftest's `settled` gives every test account two right and two wrong votes by hand.
+SETTLED_BY_HAND = {identity.uid: (2, 2) for identity in USERS.values()}
 
 
 def check_invariants(

@@ -100,3 +100,83 @@ def test_source_score_shrinks_sparse_reputation_toward_neutral_prior(tmp_path):
     assert scorer._source_score(one_correct) == pytest.approx(55.5555556)
     assert scorer._source_score(one_correct) < 100 * one_correct.reputation
     assert scorer._source_score(established) > scorer._source_score(one_correct)
+
+
+def test_three_factor_shapley_sums_to_m_minus_50_and_zeroes_reference_website():
+    import pytest
+
+    from ml.scorer import combine_three_factors, three_factor_shapley
+
+    # Unmatched institutional handle uses reference website rating (0.0 -> website_term = 0.0).
+    m_unmatched = combine_three_factors(4.0, 0.0, -3.0)
+    shap_unmatched = three_factor_shapley(4.0, 0.0, -3.0)
+    assert shap_unmatched["website"] == pytest.approx(0.0)
+    assert sum(shap_unmatched.values()) == pytest.approx(m_unmatched - 50.0)
+
+    # Boundary clipping still preserves efficiency (sum == m - 50.0).
+    m_clipped = combine_three_factors(40.0, 35.0, 40.0)
+    shap_clipped = three_factor_shapley(40.0, 35.0, 40.0)
+    assert m_clipped == pytest.approx(100.0)
+    assert sum(shap_clipped.values()) == pytest.approx(m_clipped - 50.0)
+
+
+def test_scorer_three_factor_lookup_and_reason_shapley_efficiency(tmp_path):
+    from backend.pipeline.interfaces import AuthorRecord, ReadPost
+
+    folder = tmp_path / "tiny-release-3f"
+    c0 = _write_tiny_release(folder)
+    cfg_path = folder / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["combining"]["website_weight"] = 0.15
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    scorer = QTrustScorer(folder, model_version="test-3f", reference_content_score=c0)
+    author = AuthorRecord("Reuters", 0.8, 10, 2)
+    post = ReadPost(
+        source="web",
+        read_via="paste",
+        url=None,
+        author_handle=None,
+        posted_at=None,
+        text="evidence reports claim prices rose today",
+    )
+    res = scorer.score(post, author)
+    assert res.website_rating is None
+    assert "website" not in {item.factor for item in res.items}
+    assert sum(item.effect for item in res.items) == pytest.approx(res.m - 50.0)
+
+
+def test_scorer_matched_institutional_handle_emits_website_reason_and_shapley_sum(tmp_path):
+    from backend.pipeline.interfaces import AuthorRecord, ReadPost
+    from ml.org_ratings import OrgRatingEntry
+
+    folder = tmp_path / "tiny-release-matched"
+    c0 = _write_tiny_release(folder)
+    cfg_path = folder / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["combining"]["website_weight"] = 0.15
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    scorer = QTrustScorer(
+        folder,
+        model_version="test-3f",
+        reference_content_score=c0,
+        website_ratings={"reuters": OrgRatingEntry(domain="reuters.com", rating=85.0)},
+    )
+    author = AuthorRecord("Reuters", 0.8, 10, 2)
+    author.handle = "@Reuters"
+    post = ReadPost(
+        source="x",
+        read_via="api",
+        url="https://x.com/Reuters/status/1",
+        author_handle="@Reuters",
+        posted_at="2026-12-16T00:00:00Z",
+        text="evidence reports claim prices rose today",
+    )
+    res = scorer.score(post, author)
+    assert res.website_rating == pytest.approx(85.0)
+    assert [item.factor for item in res.items] == ["source", "website", "content"]
+    website_item = res.items[1]
+    assert "reuters.com" in website_item.label
+    assert "85 out of 100" in website_item.label
+    assert sum(item.effect for item in res.items) == pytest.approx(res.m - 50.0)

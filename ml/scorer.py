@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
+from itertools import permutations
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +23,65 @@ from backend.pipeline.interfaces import (
     ReasonItem,
     text_hash,
 )
+from ml.org_ratings import OrgRatingEntry, lookup_org_rating
 from ml.text import clean_text
+
+
+def combine_three_factors(
+    source_term: float,
+    website_term: float,
+    content_term: float,
+) -> float:
+    """Combine weighted source, website, and content offsets around 50.0, clipped to 0..100."""
+    return min(
+        100.0,
+        max(0.0, 50.0 + float(source_term) + float(website_term) + float(content_term)),
+    )
+
+
+def three_factor_shapley(
+    source_term: float,
+    website_term: float,
+    content_term: float,
+    *,
+    include_website: bool = True,
+) -> dict[str, float]:
+    """Exact permutation Shapley values over linear three-factor combination, cached by subset."""
+    active_terms: dict[str, float] = {
+        "source": float(source_term),
+        "content": float(content_term),
+    }
+    if include_website:
+        active_terms["website"] = float(website_term)
+
+    factor_names = ("source", "website", "content") if include_website else ("source", "content")
+    cache: dict[tuple[str, ...], float] = {}
+
+    def eval_subset(subset: tuple[str, ...]) -> float:
+        key = tuple(sorted(subset))
+        if key not in cache:
+            active_set = set(key)
+            cache[key] = combine_three_factors(
+                active_terms["source"] if "source" in active_set else 0.0,
+                active_terms["website"] if "website" in active_set else 0.0,
+                active_terms["content"] if "content" in active_set else 0.0,
+            )
+        return cache[key]
+
+    baseline = eval_subset(())
+    n_perms = 6 if len(factor_names) == 3 else 2
+    totals = {name: 0.0 for name in factor_names}
+
+    for perm in permutations(factor_names):
+        seen: list[str] = []
+        prev = baseline
+        for name in perm:
+            seen.append(name)
+            curr = eval_subset(tuple(seen))
+            totals[name] += curr - prev
+            prev = curr
+
+    return {name: totals[name] / n_perms for name in factor_names}
 
 
 class QTrustScorer:
@@ -33,10 +93,12 @@ class QTrustScorer:
         *,
         model_version: str,
         reference_content_score: float,
+        website_ratings: Mapping[str, OrgRatingEntry] | None = None,
     ) -> None:
         self.folder = Path(folder)
         self.model_version = model_version
         self.reference_content_score = float(reference_content_score)
+        self.website_ratings: dict[str, OrgRatingEntry] = dict(website_ratings or {})
         if (
             not math.isfinite(self.reference_content_score)
             or not 0 < self.reference_content_score < 100
@@ -69,13 +131,11 @@ class QTrustScorer:
         self.vocabulary_size = int(self.config.get("vocabulary_size", 0))
         self.embedding_dimension = int(self.config.get("embedding_dimension", 0))
         self.temperature = float(self.config.get("calibration", {}).get("temperature", math.nan))
-        self.source_weight = float(self.config.get("combining", {}).get("source_weight", math.nan))
-        self.content_weight = float(
-            self.config.get("combining", {}).get("content_weight", math.nan)
-        )
-        self.source_prior_strength = float(
-            self.config.get("combining", {}).get("source_prior_strength", math.nan)
-        )
+        combining_cfg = self.config.get("combining", {})
+        self.source_weight = float(combining_cfg.get("source_weight", math.nan))
+        self.content_weight = float(combining_cfg.get("content_weight", math.nan))
+        self.source_prior_strength = float(combining_cfg.get("source_prior_strength", math.nan))
+        self.website_weight = float(combining_cfg.get("website_weight", 0.0))
         if self.sequence_length < 1 or self.vocabulary_size < 2 or self.embedding_dimension < 1:
             raise ValueError("invalid model dimensions in config.json")
         if not math.isfinite(self.temperature) or self.temperature <= 0:
@@ -86,6 +146,8 @@ class QTrustScorer:
             raise ValueError("combining weights must be positive")
         if not math.isfinite(self.source_prior_strength) or self.source_prior_strength <= 0:
             raise ValueError("source_prior_strength must be finite and positive")
+        if not math.isfinite(self.website_weight) or self.website_weight < 0:
+            raise ValueError("website_weight must be finite and non-negative")
 
         # Runtime ML dependencies are imported only with this public scorer module.
         import tensorflow as tf
@@ -139,17 +201,26 @@ class QTrustScorer:
             if author is None or removed
             else self._source_score(author, self.source_prior_strength)
         )
+        handle = getattr(author, "handle", None) if author is not None else None
+        domain, website_rating = (
+            (None, None)
+            if author is None or removed
+            else lookup_org_rating(handle, self.website_ratings)
+        )
+        has_website = website_rating is not None and domain is not None
+
         source_term = 0.0 if s is None else self.source_weight * (s - 50.0)
+        website_term = self.website_weight * (float(website_rating) - 50.0) if has_website else 0.0
         content_term = self.content_weight * (c - self.reference_content_score)
 
-        def combine(source: float, content: float) -> float:
-            return min(100.0, max(0.0, 50.0 + source + content))
+        m = combine_three_factors(source_term, website_term, content_term)
+        effects = three_factor_shapley(
+            source_term,
+            website_term,
+            content_term,
+            include_website=has_website,
+        )
 
-        # Clipping keeps M in its public 0..100 range. Attribute any boundary interaction with
-        # the exact two-factor Shapley values, rather than changing M after computing the reasons.
-        m = combine(source_term, content_term)
-        source_effect = 0.5 * (combine(source_term, 0.0) - 50.0 + m - combine(0.0, content_term))
-        content_effect = 0.5 * (combine(0.0, content_term) - 50.0 + m - combine(source_term, 0.0))
         items: list[ReasonItem] = []
         if author is not None:
             source_label = (
@@ -157,15 +228,25 @@ class QTrustScorer:
                 if removed
                 else self._source_reason(author)
             )
-            items.append(ReasonItem("source", float(source_effect), source_label))
+            items.append(ReasonItem("source", float(effects["source"]), source_label))
+        if has_website:
+            website_label = (
+                f"The account belongs to {domain}, whose rating is "
+                f"{float(website_rating):.0f} out of 100."
+            )
+            items.append(ReasonItem("website", float(effects["website"]), website_label))
         items.append(
-            ReasonItem("content", float(content_effect), "The words of the post moved the score.")
+            ReasonItem(
+                "content",
+                float(effects["content"]),
+                "The words of the post moved the score.",
+            )
         )
         return MachineResult(
             m=float(m),
             c=float(c),
             s=None if s is None else float(s),
-            website_rating=None,
+            website_rating=float(website_rating) if has_website else None,
             author=author,
             items=items,
             text_sha256=text_hash(post.text),

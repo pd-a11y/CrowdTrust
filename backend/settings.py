@@ -81,8 +81,9 @@ class Settings:
     )
     # 4.2.5: the level of the service's own log lines (libraries log from WARNING).
     log_level: str = field(default_factory=lambda: _text("LOG_LEVEL", "INFO").upper())
-    # FR-VT-3: a new account's vote weighs at most this much; who is new is the crowd module's
-    # rule (C.2: no vote of the account settled yet).
+    # FR-VT-3, C.2: the new-account vote cap. A vote weighs at most this much times one more than
+    # the number of the account's votes a fact-check settled as matched; the rule is the crowd
+    # module's (Crowd.vote_weight), and so is who is new (no vote of the account settled yet).
     new_account_cap: float = field(default_factory=lambda: _float("NEW_ACCOUNT_CAP", 0.2))
     # 4.1.7, C.2: the daily report of suspicious votes lists a post when at least
     # `report_min_votes` votes were cast on it that day and the share of them from new accounts,

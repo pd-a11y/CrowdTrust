@@ -14,9 +14,9 @@ from typing import Literal, Protocol, get_args
 
 from ..adapters.store import CacheEntry
 
-# The factors of the machine's reasons that the contract's ReasonItem (API v1.13) can carry: the
-# source, the website when its rating is included, and the content (4.1.5.4); the crowd's item is
-# the service's. Their order is the order of the reasons' lines (4.1.6.2) and the fixed order in
+# The factors of the machine's reasons that the contract's ReasonItem (since API v1.13) can carry:
+# the source, the website when its rating is included, and the content (4.1.5.4); the crowd's item
+# is the service's. Their order is the order of the reasons' lines (4.1.6.2) and the fixed order in
 # which equal fractional parts are served (B.9). B.10's item of its own, for the difference when
 # exactly 50 cannot be reached, has no factor here: the reference content score C0 makes the
 # reference input give exactly 50, and a model that could not reach it would change the contract

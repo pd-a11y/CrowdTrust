@@ -663,6 +663,73 @@ def test_a_transaction_sent_to_a_node_that_cannot_be_reached_fails_without_its_u
     check_without_the_url(failed.value)
 
 
+def test_the_http_librarys_own_warning_leaves_out_the_url_as_well(monkeypatch, caplog):
+    """urllib3 logs, at WARNING, the URL it asked when an answer's headers do not parse, and the
+    services write the record to their log as it is (backend/logs.py). Here the node answers a
+    read with a header line that has no colon, through a socket in memory."""
+    import io
+    import json
+    import logging
+    import socket
+
+    import urllib3.connection
+
+    from backend.adapters.ethereum import EthereumChain
+
+    class Answering:
+        """A connection's socket: it answers the JSON-RPC request it was sent."""
+
+        def __init__(self):
+            self.sent = b""
+
+        def sendall(self, data):
+            self.sent += bytes(data)
+
+        def makefile(self, *args, **kwargs):
+            request = json.loads(self.sent.split(b"\r\n\r\n", 1)[1])
+            body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": "0x10"}).encode()
+            head = (
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n"
+                "X-Broken header line without colon\r\n\r\n"
+            )
+            return io.BytesIO(head.encode("latin-1") + body)
+
+        def settimeout(self, timeout):
+            pass
+
+        def gettimeout(self):
+            return None
+
+        def setsockopt(self, *args):
+            pass
+
+        def shutdown(self, how):
+            pass
+
+        def close(self):
+            pass
+
+    def connect(self):
+        self.sock = Answering()
+        self.is_verified = True
+
+    def unreachable(*args, **kwargs):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unreachable)
+    monkeypatch.setattr(socket, "create_connection", unreachable)
+    for connection in (urllib3.connection.HTTPConnection, urllib3.connection.HTTPSConnection):
+        monkeypatch.setattr(connection, "connect", connect)
+    reader = EthereumChain(PROVIDERS_URL, 11155111, "0x" + "12" * 20, None, web3_retries=False)
+    with caplog.at_level(logging.WARNING):
+        assert reader.head() == 16
+    warned = [record.getMessage() for record in caplog.records if record.name.startswith("urllib3")]
+    assert len(warned) == 1 and warned[0].startswith("Failed to parse headers (url="), warned
+    assert "<CHAIN_RPC_URL>" in warned[0]
+    assert [key for key in PROVIDERS_KEYS if key in caplog.text] == []
+
+
 @pytest.mark.parametrize(
     ("value", "seconds"),
     [

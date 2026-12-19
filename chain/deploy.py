@@ -93,10 +93,10 @@ def main(argv=None) -> int:
     key = os.environ.get("CHAIN_PRIVATE_KEY")
     if not args.rpc or not key:
         sys.exit("CHAIN_RPC_URL and CHAIN_PRIVATE_KEY are needed in the environment")
-    from web3 import HTTPProvider, Web3
-
-    w3 = Web3(HTTPProvider(args.rpc, request_kwargs={"timeout": 60}))
     try:
+        from web3 import HTTPProvider, Web3  # its two seconds of import are covered too
+
+        w3 = Web3(HTTPProvider(args.rpc, request_kwargs={"timeout": 60}))
         address, tx_hash, block, gas = deploy(w3, key, args.recorder, args.chain_id)
     except KeyboardInterrupt:
         # Not its traceback: web3 pauses between its tries inside the handling of the last

@@ -4,8 +4,8 @@ was given, the block it prints is the one its transaction is in, a deployment th
 so and prints nothing else, and what it prints next names every place of the contract's address
 and block, by the steps of docs/chain/README.md, "Deploying a contract", that say so. The RPC URL
 and the key come from the environment, as its usage shows (NFR-SC-2), and neither is printed: an
-error on the way, the HTTP library's own with only the network replaced, and an interrupt while
-web3 pauses between its tries each end it in one line without them."""
+error on the way, the HTTP library's own with only the network replaced, and an interrupt, while
+web3 is imported or pauses between its tries, each end it in one line without them."""
 
 import importlib.util
 import json
@@ -72,8 +72,9 @@ def deployed(w3, out: str):
 
 
 def test_the_contract_it_prints_is_deployed_in_the_block_it_prints(tester, monkeypatch, capsys):
-    """Two blocks are mined before the transaction is sent and two after its receipt, so the block
-    it prints can only be the receipt's: neither the head nor the one after the latest it read."""
+    """Two blocks are mined before the transaction is sent, two right after it is sent (the test
+    chain mines it at once) and two after its receipt, so the block it prints can only be the
+    receipt's: not the head at any of those times, nor the one after the latest it read."""
     from web3 import Web3
     from web3.eth import Eth
 
@@ -83,7 +84,9 @@ def test_the_contract_it_prints_is_deployed_in_the_block_it_prints(tester, monke
 
     def sent_later(self, *args, **kwargs):
         mine(2)
-        return send(self, *args, **kwargs)
+        sent = send(self, *args, **kwargs)
+        mine(2)
+        return sent
 
     def mined_after(self, *args, **kwargs):
         receipt = wait(self, *args, **kwargs)
@@ -100,7 +103,7 @@ def test_the_contract_it_prints_is_deployed_in_the_block_it_prints(tester, monke
     receipt = w3.eth.get_transaction_receipt(tx_hash)
     assert receipt["status"] == 1 and receipt["from"] == deployer
     assert receipt["contractAddress"] == address and receipt["blockNumber"] == block
-    assert (block, w3.eth.block_number) == (before + 3, before + 5)
+    assert (block, w3.eth.block_number) == (before + 3, before + 7)
     assert w3.eth.get_code(address) and contract.functions.recorder().call() == recorder
     assert asked == [RPC_URL]
     for secret in (DEPLOYER_KEY[2:], RPC_URL, "not-a-real-provider-key"):
@@ -205,10 +208,11 @@ def test_without_the_url_or_the_key_in_the_environment_it_stops_before_connectin
 
 # The network under the HTTP library, in a script run before the deploy script: the node's name
 # does not resolve, or every request is answered with HTTP 401, as a provider answers a wrong key.
-# web3 asks again after a 401, pausing in between inside the handling of the last one; a pause
-# here is "pass", or the interrupt a person presses during it.
+# web3 asks again after a 401, pausing in between inside the handling of the last one. A person
+# can press Ctrl-C during that pause ("pause"), or while web3 is still being imported, the first
+# two seconds or so ("import"); with neither, the pause passes at once.
 NETWORK = """
-import io, socket, time, urllib3
+import io, socket, sys, time, urllib3
 
 def unresolved(*args, **kwargs):
     raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
@@ -219,22 +223,29 @@ def answered(self, method, url, *args, **kwargs):
         body=body, status=401, reason="Unauthorized", preload_content=False, headers={}
     )
 
-def interrupted(seconds):
+def interrupted(*args, **kwargs):
     raise KeyboardInterrupt
+
+class Importing:
+    def find_spec(self, name, path=None, target=None):
+        if name == "web3":
+            interrupted()
 
 if HOW == "unresolved":
     socket.getaddrinfo = unresolved
 else:
     urllib3.connectionpool.HTTPConnectionPool.urlopen = answered
-time.sleep = interrupted if PAUSE == "interrupt" else (lambda seconds: None)
+time.sleep = interrupted if INTERRUPT == "pause" else (lambda seconds: None)
+if INTERRUPT == "import":
+    sys.meta_path.insert(0, Importing())
 """
 
 
-def run_deploy(url: str, how: str, pause: str = "pass") -> subprocess.CompletedProcess:
+def run_deploy(url: str, how: str, interrupt: str | None = None) -> subprocess.CompletedProcess:
     """chain/deploy.py run as a person runs it, in its own interpreter, with the network replaced
     as `how` says: what it prints, its status and its exit code, as the terminal shows them."""
     script = (
-        f"HOW, PAUSE = {how!r}, {pause!r}\n{NETWORK}\n"
+        f"HOW, INTERRUPT = {how!r}, {interrupt!r}\n{NETWORK}\n"
         "import runpy, sys\n"
         "sys.argv = ['chain/deploy.py']\n"
         "runpy.run_path('chain/deploy.py', run_name='__main__')\n"
@@ -267,10 +278,17 @@ def test_an_error_on_the_way_ends_it_in_one_line_without_the_url(url, how):
 def test_an_interrupt_while_web3_pauses_between_its_tries_ends_it_in_one_line(url):
     """The pause comes inside the handling of the last 401, whose text quotes the URL whole: the
     run ends with the one line, not the traceback that would show both."""
-    done = run_deploy(url, "answered-401", pause="interrupt")
+    done = run_deploy(url, "answered-401", interrupt="pause")
     assert (done.returncode, done.stdout) == (1, "")
     assert done.stderr == load().INTERRUPTED + "\n"
     assert "explorer" in done.stderr and [s for s in SECRETS if s in done.stderr] == []
+
+
+def test_an_interrupt_while_web3_is_still_being_imported_ends_it_in_one_line_too():
+    """Nothing has been sent yet, and the line says what to look at before running it again."""
+    done = run_deploy(RPC_URL, "answered-401", interrupt="import")
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr == load().INTERRUPTED + "\n"
 
 
 def test_without_the_scripts_handling_the_same_failures_show_the_url():
@@ -281,14 +299,14 @@ def test_without_the_scripts_handling_the_same_failures_show_the_url():
         "from web3 import HTTPProvider, Web3\n"
         f"Web3(HTTPProvider({QUERY_URL!r})).eth.get_block('latest')\n"
     )
-    for how, pause in (
-        ("unresolved", "pass"),
-        ("answered-401", "pass"),
-        ("answered-401", "interrupt"),
+    for how, interrupt in (
+        ("unresolved", None),
+        ("answered-401", None),
+        ("answered-401", "pause"),
     ):
-        script = f"HOW, PAUSE = {how!r}, {pause!r}\n{NETWORK}\n{call}"
+        script = f"HOW, INTERRUPT = {how!r}, {interrupt!r}\n{NETWORK}\n{call}"
         done = subprocess.run(
             [sys.executable, "-c", script], capture_output=True, text=True, timeout=120
         )
-        assert done.returncode != 0 and "not-a-real-query-key" in done.stderr, (how, pause)
-        assert ("KeyboardInterrupt" in done.stderr) == (pause == "interrupt"), (how, pause)
+        assert done.returncode != 0 and "not-a-real-query-key" in done.stderr, (how, interrupt)
+        assert ("KeyboardInterrupt" in done.stderr) == (interrupt == "pause"), (how, interrupt)

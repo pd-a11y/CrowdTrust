@@ -24,7 +24,7 @@ from typing import Any
 
 from ..metrics import record_call
 from .chain import ChainError, NonceUsed, Receipt, Record, Signed, Underpriced
-from .rpc_url import without_url
+from .rpc_url import leave_out_of_logs, without_url
 
 ARTIFACT = pathlib.Path(__file__).resolve().parents[2] / "docs" / "chain" / "CrowdTrustAudit.json"
 FEE_BUMP = 1.25
@@ -132,7 +132,7 @@ class EthereumChain:
         `web3_retries` False, web3 does not ask a failed request again itself (five times within
         about two seconds, whatever the node's Retry-After): the tools' readers turn it off, since
         their reads ask again as `_read` says. The errors leave out `rpc_url`, which holds the
-        provider's key (rpc_url.py)."""
+        provider's key, and so do the HTTP library's own log records (rpc_url.py)."""
         from eth_account import Account
         from web3 import HTTPProvider, Web3
 
@@ -148,6 +148,7 @@ class EthereumChain:
         self._last_query: float | None = None
         self._events: tuple[list[dict], list[dict]] = ([], [])
         self._rpc_url = rpc_url
+        leave_out_of_logs(rpc_url)
         self._read_to: int | None = None  # the last block read so far
         retries = {} if web3_retries else {"exception_retry_configuration": None}
         self.w3 = w3 or Web3(

@@ -159,8 +159,8 @@ What remains, in order, each a decision (docs/runbook.md, "Restoring the databas
       read -rs CHAIN_PRIVATE_KEY && export CHAIN_PRIVATE_KEY
       python chain/deploy.py
       unset CHAIN_PRIVATE_KEY CHAIN_RPC_URL
-    In the same config/prod.env, its address as CHAIN_CONTRACT_ADDRESS and its deployment block
-    (the block of the transaction it prints, on the explorer) as CHAIN_FIRST_BLOCK.
+    In the same config/prod.env, its address as CHAIN_CONTRACT_ADDRESS and the deployment block
+    it prints as CHAIN_FIRST_BLOCK.
     Its source is then verified on the explorer; docs/chain/README.md, "Deploying a contract",
     says how (step 4) and what to do if the script ends with an error (step 2).
  4. The lost entries, with that file (the contract in use until now: ${CHAIN_CONTRACT_ADDRESS:-<its address>};

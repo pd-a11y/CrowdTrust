@@ -344,8 +344,8 @@ def test_the_steps_that_remain_are_printed_in_order(tmp_path):
         "      python chain/deploy.py\n"
         "      unset CHAIN_PRIVATE_KEY CHAIN_RPC_URL",
         "In the same config/prod.env, its address as CHAIN_CONTRACT_ADDRESS"
-        " and its deployment block\n"
-        "    (the block of the transaction it prints, on the explorer) as CHAIN_FIRST_BLOCK.",
+        " and the deployment block\n"
+        "    it prints as CHAIN_FIRST_BLOCK.",
         "Its source is then verified on the explorer;"
         ' docs/chain/README.md, "Deploying a contract",\n'
         "    says how (step 4) and what to do if the script ends with an error (step 2).",

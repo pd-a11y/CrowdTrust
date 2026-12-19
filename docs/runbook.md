@@ -262,7 +262,7 @@ What users see meanwhile: maintenance mode, every route 503 with `Retry-After: 3
    unset CHAIN_PRIVATE_KEY CHAIN_RPC_URL
    ```
 
-   In the same `config/prod.env`, `CHAIN_CONTRACT_ADDRESS` and `CHAIN_FIRST_BLOCK` together: its address, and the block of its deployment transaction, which the explorer's page of that transaction shows. The nightly audit check reads the contract in use from that block. The block goes into the table of step 7 too. The new contract's source is then verified on the explorer; `docs/chain/README.md`, "Deploying a contract", says how (step 4) and what to do if the script ends with an error (step 2).
+   In the same `config/prod.env`, `CHAIN_CONTRACT_ADDRESS` and `CHAIN_FIRST_BLOCK` together: its address, and the deployment block it prints. The nightly audit check reads the contract in use from that block. The block goes into the table of step 7 too. The new contract's source is then verified on the explorer; `docs/chain/README.md`, "Deploying a contract", says how (step 4) and what to do if the script ends with an error (step 2).
 6. The lost entries: the `ScoreRecorded` events of the old contract whose entry the restored database does not hold. Their scores and vote totals can be read back from the events; who voted cannot. `--since` is the Malaysian day of the backup, or of the minute, restored to; `--from-block` is the old contract's deployment block, from the table of contracts in `docs/chain/README.md`; the tool reads the chain with no key, through the RPC node the service uses, and writes nothing (`docs/chain/README.md`, "After a restore or a new signing key"):
 
    ```bash

@@ -1,7 +1,12 @@
 """Deploys CrowdTrustAudit, once per environment (system design 4.1.9), from the artifact in
-docs/chain/CrowdTrustAudit.json, and prints the address for CHAIN_CONTRACT_ADDRESS.
+docs/chain/CrowdTrustAudit.json, and prints its address and deployment block, for
+CHAIN_CONTRACT_ADDRESS and CHAIN_FIRST_BLOCK. The RPC URL and the key are pasted, neither shown
+nor kept in the shell's history (docs/chain/README.md, "Deploying a contract"):
 
-    CHAIN_RPC_URL=https://... CHAIN_PRIVATE_KEY=0x... python chain/deploy.py [--recorder 0x...]
+    read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL
+    read -rs CHAIN_PRIVATE_KEY && export CHAIN_PRIVATE_KEY
+    python chain/deploy.py [--recorder 0x...]
+    unset CHAIN_PRIVATE_KEY CHAIN_RPC_URL
 
 The deploying account pays the gas; the recorder, the only address the contract accepts writes
 from, is the service's signing address: the deployer's by default. The key comes from the
@@ -16,9 +21,17 @@ import sys
 
 ARTIFACT = pathlib.Path(__file__).resolve().parents[1] / "docs" / "chain" / "CrowdTrustAudit.json"
 
+NEXT = """\
+For the contract the service is to use, in one change (docs/chain/README.md, "Deploying a
+contract", steps 3 and 5): the address as CHAIN_CONTRACT_ADDRESS and the deployment block as
+CHAIN_FIRST_BLOCK in config/prod.env, the contract's row in the table of docs/chain/README.md, and
+the root README.md's link and check command. Then verify its source on the explorer (step 4).
+"""
+
 
 def deploy(w3, private_key: str, recorder: str | None = None, chain_id: int | None = None):
-    """Deploys from `private_key`'s account through `w3`; returns (address, tx hash, gas used)."""
+    """Deploys from `private_key`'s account through `w3`; returns (address, tx hash, block, gas
+    used), the block being the one the transaction is in: the contract's deployment block."""
     from eth_account import Account
     from web3 import Web3
 
@@ -45,12 +58,23 @@ def deploy(w3, private_key: str, recorder: str | None = None, chain_id: int | No
     receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=300)
     if receipt["status"] != 1:
         raise SystemExit("the deployment reverted")
-    return receipt["contractAddress"], "0x" + bytes(tx_hash).hex(), int(receipt["gasUsed"])
+    return (
+        receipt["contractAddress"],
+        "0x" + bytes(tx_hash).hex(),
+        int(receipt["blockNumber"]),
+        int(receipt["gasUsed"]),
+    )
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rpc", default=os.environ.get("CHAIN_RPC_URL"), help="JSON-RPC URL")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--rpc",
+        default=os.environ.get("CHAIN_RPC_URL"),
+        help="JSON-RPC URL; by default CHAIN_RPC_URL, which keeps its key out of the history",
+    )
     parser.add_argument("--recorder", help="the service's signing address; default the deployer")
     parser.add_argument("--chain-id", type=int, default=int(os.environ.get("CHAIN_ID", "11155111")))
     args = parser.parse_args(argv)
@@ -60,11 +84,12 @@ def main(argv=None) -> int:
     from web3 import HTTPProvider, Web3
 
     w3 = Web3(HTTPProvider(args.rpc, request_kwargs={"timeout": 60}))
-    address, tx_hash, gas = deploy(w3, key, args.recorder, args.chain_id)
-    sys.stdout.write(f"CrowdTrustAudit at {address}\n  transaction {tx_hash}\n  gas used {gas}\n")
+    address, tx_hash, block, gas = deploy(w3, key, args.recorder, args.chain_id)
     sys.stdout.write(
-        "Set CHAIN_CONTRACT_ADDRESS to the address, then verify the source on the explorer.\n"
+        f"CrowdTrustAudit at {address}\n  transaction {tx_hash}\n"
+        f"  deployment block {block}\n  gas used {gas}\n"
     )
+    sys.stdout.write(NEXT)
     return 0
 
 

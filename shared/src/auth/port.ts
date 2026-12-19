@@ -44,6 +44,7 @@ export interface AuthPort {
    */
   ready(): Promise<void>;
   current(): AuthUser | null;
+  /** Called when the reader, or what is known of them, changes: a sign-in or a sign-out, and the email's verification. */
   onChange(listener: (user: AuthUser | null) => void): () => void;
   /**
    * The state as it is, without waiting for `ready()`: null while it is not known. Firebase refreshes the ID token

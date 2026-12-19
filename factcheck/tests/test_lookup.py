@@ -309,10 +309,36 @@ def test_an_error_already_written_out_on_a_record_keeps_no_query():
     assert record.getMessage().endswith("HeaderParsingError: /v1alpha1/claims:search?<query>")
 
 
-def test_a_record_that_names_no_search_is_left_as_it_is(caplog):
+def test_a_marker_another_filter_put_in_the_query_does_not_end_it():
+    """Another filter on the same logger, one that leaves a chain node's address out, may run
+    first and put its marker where a word of the post was: the rest of the query is left out
+    all the same, and a second pass leaves the record as it is."""
+    import logging
+
+    asked = ASKED.replace("Zqxv", "She+<CHAIN_RPC_URL>+said+Zqxv")
+    record = logging.LogRecord(
+        "urllib3.connection",
+        logging.WARNING,
+        __file__,
+        1,
+        "Failed to parse headers (url=%s): %s",
+        (f"https://factchecktools.googleapis.com:443{asked}", "broken"),
+        None,
+    )
+    assert fact_check.LEFT_OUT.filter(record)
+    once = record.getMessage()
+    assert [word for word in ("She", "said", "Zqxv", "Monday") if word in once] == []
+    assert "claims:search?<query>): broken" in once
+    assert fact_check.LEFT_OUT.filter(record) and record.getMessage() == once
+
+
+def test_a_record_that_names_no_search_is_left_as_it_is(caplog, monkeypatch):
     import logging
 
     GoogleFactChecks(KEY, session_factory=over(Transport()))
+    # This filter alone: another module's filter on the same logger, such as one that leaves a
+    # chain node's address out, may rewrite every record, whatever it names.
+    monkeypatch.setattr(logging.getLogger("urllib3.connection"), "filters", [fact_check.LEFT_OUT])
     with caplog.at_level(logging.WARNING):
         try:
             raise ValueError("an error of another request")
@@ -429,6 +455,7 @@ def test_through_the_pipeline_a_supported_claim_is_a_related_fact_check():
     )
     found = pipeline.lookup(post(CLAIM), NOW)
     assert (found.found, found.applies, found.searched) == (True, False, True)
+    assert (found.stance, found.rating_text, found.mapped_score) == ("supports", "False", 10)
     assert found.last_searched_at == iso(NOW)
 
 
@@ -592,7 +619,14 @@ def kept(query=CLAIM, results=None, expires=NOW + timedelta(hours=1)):
 def test_a_fresh_entry_answers_without_asking_the_api():
     session, cache = Session(), Cache(kept())
     found = lookups(session, cache).lookup(post(CLAIM))
-    assert (found.claim_text, found.stance) == (CLAIM, "supports") and session.calls == []
+    assert session.calls == []
+    assert (found.claim_text, found.stance, found.rating_text, found.mapped_score) == (
+        CLAIM,
+        "supports",
+        "False",
+        10,
+    )
+    assert found == lookups(answering(claim())).lookup(post(CLAIM))
 
 
 @pytest.mark.parametrize(
@@ -692,9 +726,10 @@ def test_a_cache_that_fails_is_passed_by():
 def test_the_store_keeps_an_answer_for_the_next_first_check():
     store = MemoryStore()
     first = answering(claim(), headers={"Cache-Control": "max-age=600"})
-    assert lookups(first, store).lookup(post(CLAIM)).claim_text == CLAIM
+    asked = lookups(first, store).lookup(post(CLAIM))
+    assert asked.claim_text == CLAIM and asked.mapped_score == 10
     second = Session()
-    assert lookups(second, store).lookup(post(CLAIM + ".")).claim_text == CLAIM
+    assert lookups(second, store).lookup(post(CLAIM + ".")) == asked
     assert second.calls == []
 
 

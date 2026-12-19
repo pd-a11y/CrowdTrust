@@ -18,7 +18,8 @@ FactChecks (backend/pipeline/interfaces.py).
   numbers and the same polarity, and the post neither asks, quotes nor disputes the claim (stance
   `supports`, FR-FC-2); and only with a rating in the table (FR-FC-3). The thresholds are
   provisional until the module's evaluation sample sets them, and until then no verdict applies
-  (VERDICTS): every match is shown as a related fact-check, with its stance.
+  (VERDICTS): every match is returned with its stance and shown as a related fact-check that
+  changes no score.
 - An answer is kept in the cache only as long as its Cache-Control header lets a shared cache keep
   it (FR-FC-4; the Google APIs Terms of Service allow no cached copy longer than the cache header
   permits), and a day at most. A recheck asks the API without reading the cache (UC-09, table
@@ -65,9 +66,12 @@ APPLIES = 0.8
 # Whether a verdict applies at all. 4.2.3.6 sets the threshold for it on the module's annotated
 # evaluation sample, for precision, and that sample has not set it yet. Until it has, no verdict
 # applies, whatever the stance: a match is shown as a related fact-check and changes nothing
-# (state 08). A verdict applied to a post that mocks or warns against the claim it repeats would
-# give the post the claim's rating, settle its votes and its author's record on it, and be
-# recorded on the chain (FR-FC-2).
+# (the panel's related fact-check, state 08, which stays beside the status line after the
+# rechecks end). A verdict applied to a post that mocks or warns against the claim it repeats
+# would give the post the claim's rating, settle its votes and its author's record on it, and be
+# recorded on the chain (FR-FC-2). Turning it on changes the score the same post and votes get,
+# so it comes with a new PARAMS_VERSION (B.1), and not while FREEZE is on for the user test
+# (4.1.9.9).
 VERDICTS = False
 # FR-FC-4: an answer is kept at most this long, so a fact-check published since is found the
 # next day.
@@ -388,8 +392,10 @@ def keep_for(headers: Mapping[str, str]) -> timedelta:
 # The HTTP library's loggers that name the address a request asked. The services write a WARNING
 # of theirs as it is (backend/logs.py).
 LIBRARY_LOGGERS = ("urllib3.connection", "urllib3.connectionpool")
-# A search's query in an address as the HTTP library writes it, encoded: the post's text.
-QUERY = re.compile(re.escape(urllib.parse.urlsplit(API_URL).path) + r"\?[^\s'\"()<>]*")
+# A search's query in an address as the HTTP library writes it, encoded: the post's text. It runs
+# to the end of the address. A marker such as <...> that another filter on the same loggers put
+# in for a word it hides does not end it, since the HTTP library writes < and > encoded.
+QUERY = re.compile(re.escape(urllib.parse.urlsplit(API_URL).path) + r"\?[^\s'\"()]*")
 
 
 class WithoutQueries(logging.Filter):

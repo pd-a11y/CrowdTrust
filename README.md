@@ -72,11 +72,11 @@ Something does not work: `docs/troubleshooting.md` says where to look.
 
 1. **Read the post.** A post checked before returns its stored result. Otherwise X links are read through the official API or oEmbed. If a link cannot be read, or the post comes from another platform, the user pastes the text. Pasted text has no author, so it gets no source score.
 2. **Relevance gate.** Only English posts that make a checkable factual claim go on. Other posts show "No checkable claim", with a "Check anyway" option.
-3. **Fact-check lookup.** Published fact-checks are searched with the Google Fact Check Tools API. A verdict applies only when the post supports the checked claim; a post that refutes the claim keeps its own score and shows the fact-check as related. Posts with no match are rechecked daily for 30 days.
+3. **Fact-check lookup.** Published fact-checks are searched with the Google Fact Check Tools API. A verdict applies only when the post supports the checked claim; a post that refutes the claim keeps its own score and shows the fact-check as related. In this build no verdict applies until the module's evaluation sample has set its threshold (system design 4.2.3.6), so every match is shown as related and changes no score. Posts without a verdict are rechecked daily for 30 days.
 4. **Machine score M.** A source score (the author's reputation and the rating of the website of the organisation behind the author's account, from a table of organisation accounts; the post's links are not used) and a content score (the retrained QTrust model) are combined and calibrated, so that about 7 in 10 posts scored 70 turn out true.
 5. **Crowd blend.** The dynamic entropy algorithm blends M with reputation-weighted votes into `blended_index`.
 6. **Final score.** If a fact-check applies, `trust_index` follows its rating through a keyword table that maps each rating to 10, 25, 50, 75 or 90 (for example False 10, Mostly false 25, True 90) and `blended_index` is kept for reference. Otherwise `trust_index` equals `blended_index`.
-7. **History and reputation.** Every score change is logged with its time, old and new values and cause, and recorded on Ethereum Sepolia in batches. When a fact-check is published, the Beta reputation engine updates the author's and the voters' reputation, counting only votes cast before the verdict.
+7. **History and reputation.** Every score change is logged with its time, old and new values and cause, and recorded on Ethereum Sepolia in batches. When a fact-check's verdict applies (step 3), the Beta reputation engine updates the author's and the voters' reputation, counting only votes cast before the verdict.
 
 ```text
 blended_index = (1 − w) · M + w · crowd

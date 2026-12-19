@@ -73,8 +73,10 @@ class FactCheckResult:
     """What a fact-check search found for a post (figure 4.4, B.10), with the contract's
     `claim_text` beside the figure's fields.
 
-    - `found`: a fact-check of the post's claim was found; `applies`: it is about this claim, so
-      its rating becomes the Trust Index (FR-FC-3).
+    - `found`: a fact-check of the post's claim was found; `applies`: its verdict sets the Trust
+      Index: the post supports the claim (FR-FC-2) and the rating is in the table (FR-FC-3). A
+      module may hold every verdict back, as the fact-check module does until its evaluation
+      sample sets the threshold (VERDICTS, 4.2.3.6).
     - `stance`: supports, refutes or unclear, how the post stands to the claim reviewed.
     - `claim_hash`: the module's hash of the claim reviewed (`claim_text`); the same hash of the
       text searched keys its cache `factcheck_cache` (figure 4.3). The service keeps it on the

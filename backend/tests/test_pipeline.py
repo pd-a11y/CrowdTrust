@@ -250,23 +250,33 @@ def test_a_lookup_that_finds_nothing_is_a_record_searched_now():
     [
         replace(FOUND, applies=True, stance="supports", mapped_score=60),
         replace(FOUND, mapped_score=60),
+        replace(FOUND, applies=True, stance="supports", mapped_score=10.0),
+        replace(FOUND, mapped_score=True),
         replace(FOUND, stance="agree"),
         replace(FOUND, applies=True, stance="refutes", mapped_score=10),
+        replace(FOUND, applies=True, stance="unclear", mapped_score=10),
         replace(FOUND, applies=True, stance=None, mapped_score=10),
+        replace(FOUND, applies=True, stance="supports", mapped_score=None),
         replace(FOUND, claim_hash=None),
         replace(FOUND, found=False, applies=True, stance="supports", mapped_score=10),
         replace(FOUND, review_date="2026-10-11T08:00:00Z"),
+        replace(FOUND, review_date="2026-W42-3"),
         {"found": True, "applies": False},
     ],
     ids=[
         "score_outside_the_table",
         "score_outside_the_table_not_applying",
+        "score_not_an_integer",
+        "score_a_boolean",
         "stance_outside_its_values",
         "applies_to_a_post_that_refutes",
+        "applies_to_a_post_whose_stance_is_unclear",
         "applies_without_a_stance",
+        "applies_without_a_rating_in_the_table",
         "no_claim_hash",
         "applies_not_found",
         "review_time",
+        "review_week_date",
         "dict",
     ],
 )
@@ -274,7 +284,8 @@ def test_a_result_that_breaks_the_record_is_a_failed_lookup(broken):
     """B.10: a result the record's rules forbid counts as a failed lookup, at a first check and at
     a recheck alike, so nothing of it is stored. A score or a stance the API's record does not
     have would make the post unreadable; a verdict that applies to a post that does not support
-    the claim would give a debunking post the claim's rating (FR-FC-2)."""
+    the claim would give a debunking post the claim's rating (FR-FC-2), and one without a rating
+    in the table would read as a verdict that sets no score (FR-FC-3)."""
 
     class Broken(FactChecks):
         def lookup(self, post):
@@ -287,13 +298,31 @@ def test_a_result_that_breaks_the_record_is_a_failed_lookup(broken):
 
 
 def test_a_rating_outside_the_table_or_a_mixed_one_is_a_valid_result():
-    for mapped_score in (None, 50):
+    """A rating outside the table is a fact-check found that applies no verdict (FR-FC-3); a
+    mixed one, 50, is a verdict like any other."""
+    for applies, mapped_score in ((False, None), (True, 50)):
 
         class Rated(FactChecks):
-            def lookup(self, post, mapped_score=mapped_score):
-                return replace(FOUND, applies=True, stance="supports", mapped_score=mapped_score)
+            def lookup(self, post, applies=applies, mapped_score=mapped_score):
+                return replace(FOUND, applies=applies, stance="supports", mapped_score=mapped_score)
 
         assert make(facts=Rated()).lookup(POST, NOW).searched is True
+
+
+def test_the_seam_keeps_the_scores_and_stances_the_api_answers():
+    """The seam's lists are the API record's (B.10): a value the seam lets through is one the
+    API can answer, and every one the API can answer gets through."""
+    import typing
+
+    from backend.api.models import FactCheck
+    from backend.pipeline.interfaces import MAPPED_SCORES, STANCES
+
+    def values(field):
+        [literal] = [arg for arg in typing.get_args(field.annotation) if arg is not type(None)]
+        return set(typing.get_args(literal))
+
+    assert values(FactCheck.model_fields["mapped_score"]) == set(MAPPED_SCORES)
+    assert values(FactCheck.model_fields["stance"]) == set(STANCES)
 
 
 # ------------------------------------------------------------------ read

@@ -1,4 +1,4 @@
-﻿import os
+import os
 import re
 from collections import Counter
 from pathlib import Path
@@ -38,11 +38,7 @@ def check_numbers(post_claim, fact_check_claim):
 
 def match_claim(post_claim, fact_check_claim):
     if not post_claim or not fact_check_claim:
-        return {
-            "Similarity": 0,
-            "Numbers Match": False,
-            "Match": False
-        }
+        return {"Similarity": 0, "Numbers Match": False, "Match": False}
 
     post_words = re.findall(r"\b\w+\b", post_claim.lower())
     fact_words = re.findall(r"\b\w+\b", fact_check_claim.lower())
@@ -52,10 +48,7 @@ def match_claim(post_claim, fact_check_claim):
 
     common_words = set(post_count) & set(fact_count)
 
-    common = sum(
-        min(post_count[word], fact_count[word])
-        for word in common_words
-    )
+    common = sum(min(post_count[word], fact_count[word]) for word in common_words)
 
     total = sum(post_count.values()) + sum(fact_count.values())
 
@@ -64,11 +57,7 @@ def match_claim(post_claim, fact_check_claim):
     numbers_match = check_numbers(post_claim, fact_check_claim)
     is_match = similarity >= 0.5 and numbers_match
 
-    return {
-        "Similarity": round(similarity, 3),
-        "Numbers Match": numbers_match,
-        "Match": is_match
-    }
+    return {"Similarity": round(similarity, 3), "Numbers Match": numbers_match, "Match": is_match}
 
 
 def extract_fact_check_results(data):
@@ -80,13 +69,15 @@ def extract_fact_check_results(data):
         claim_text = claim.get("text", "")
 
         for review in claim.get("claimReview", []):
-            results.append({
-                "Claim": claim_text,
-                "Publisher": review.get("publisher", {}).get("name"),
-                "Rating": review.get("textualRating"),
-                "URL": review.get("url"),
-                "Review Date": review.get("reviewDate")
-            })
+            results.append(
+                {
+                    "Claim": claim_text,
+                    "Publisher": review.get("publisher", {}).get("name"),
+                    "Rating": review.get("textualRating"),
+                    "URL": review.get("url"),
+                    "Review Date": review.get("reviewDate"),
+                }
+            )
 
     return results
 
@@ -96,11 +87,7 @@ def search_fact_checks(query, page_size=10):
     if not query or not query.strip():
         raise ValueError("Query cannot be empty.")
 
-    params = {
-        "query": query,
-        "key": get_api_key(),
-        "pageSize": page_size
-    }
+    params = {"query": query, "key": get_api_key(), "pageSize": page_size}
 
     response = requests.get(API_URL, params=params, timeout=30)
     response.raise_for_status()
@@ -115,10 +102,7 @@ def main():
 
     print("===== FACT CHECK API RESULTS =====")
 
-    results = search_fact_checks(
-        query="COVID-19 vaccines cause infertility",
-        page_size=10
-    )
+    results = search_fact_checks(query="COVID-19 vaccines cause infertility", page_size=10)
 
     print("Number of results:", len(results))
 
@@ -129,10 +113,7 @@ def main():
         print("Review Date:", result["Review Date"])
         print("URL:", result["URL"])
 
-        matching_result = match_claim(
-            post_claim,
-            result["Claim"]
-        )
+        matching_result = match_claim(post_claim, result["Claim"])
 
         print("Similarity:", matching_result["Similarity"])
         print("Numbers Match:", matching_result["Numbers Match"])

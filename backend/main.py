@@ -151,8 +151,10 @@ def default_machine(
     return QTrustScorer(artifacts / version, model_version=version, reference_content_score=c0)
 
 
-# 4.2.3: the share of the time limit N that the fact-check request itself may take. The rest is for
-# the cache's read and write, and the pipeline's budget stays the backstop.
+# 4.2.3: the share of the time limit N given to the fact-check request's waits, to connect and for
+# each read, so that an answer that stalls fails before N. It is a limit on each wait, not on the
+# whole request: the pipeline's budget N is what bounds the lookup, the cache's read and write
+# included.
 FACT_CHECK_SHARE = 0.75
 
 
@@ -167,20 +169,32 @@ def default_fact_checks(
     table 4.9). Without the key it is the stub, which finds nothing: a laptop and the tests. A
     deployment without it is a revision whose secret binding was dropped, and its posts would read
     "no fact-check found", so the start says so in the log.
+
+    The key goes in a request header, which carries printable ASCII only (an API key is that). A
+    byte order mark that an editor on Windows put before it is dropped; a key with another
+    character a header cannot carry would fail every lookup, so it is the stub, and the start
+    says so, without the key.
     """
-    if not keys.fact_check_api_key:
+    key = keys.fact_check_api_key.removeprefix("\ufeff")
+    if not key:
         if settings.store == "firestore":
             logging.getLogger(logs.LOGGER).warning(
                 "FACTCHECK_API_KEY is empty: no fact-check is searched until a revision is given "
                 "the secret factcheck-api-key"
             )
         return StubFactChecks(), None
+    if not (key.isascii() and key.isprintable()):
+        logging.getLogger(logs.LOGGER).warning(
+            "FACTCHECK_API_KEY has a character a request header cannot carry: no fact-check is "
+            "searched until the secret factcheck-api-key has a version without it"
+        )
+        return StubFactChecks(), None
     from factcheck.fact_check import GoogleFactChecks
 
     timeout_s = FACT_CHECK_SHARE * settings.external_timeout_s
     return (
-        GoogleFactChecks(keys.fact_check_api_key, cache, timeout_s=timeout_s),
-        GoogleFactChecks(keys.fact_check_api_key, cache, read_cache=False, timeout_s=timeout_s),
+        GoogleFactChecks(key, cache, timeout_s=timeout_s),
+        GoogleFactChecks(key, cache, read_cache=False, timeout_s=timeout_s),
     )
 
 

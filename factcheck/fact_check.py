@@ -431,8 +431,10 @@ class GoogleFactChecks:
     factcheck_cache when it is given one. `read_cache` False is a recheck's lookup, which asks
     the API every time (UC-09) and still keeps what it may.
 
-    `timeout_s` is the module's own limit for the request, shorter than the pipeline's budget N
-    (4.2.3), shared between connecting and reading. One HTTP session a worker thread."""
+    `timeout_s` is shared between the wait to connect and the wait for each read (0.3 and 0.7
+    of it), so that an answer that stalls fails before the pipeline's budget N (4.2.3). It limits
+    each wait, not the whole request, and not the name lookup: the budget N bounds the whole
+    lookup. One HTTP session a worker thread."""
 
     def __init__(
         self,

@@ -56,7 +56,26 @@ def test_a_deployment_without_the_key_says_so_at_the_start(caplog):
     assert "FACTCHECK_API_KEY is empty" in caplog.text
 
 
-def test_the_app_builds_its_pipeline_with_the_lookups():
+def test_a_byte_order_mark_before_the_key_is_dropped():
+    first, recheck = default_fact_checks(
+        settings(), Keys(fact_check_api_key="\ufeff" + KEY), MemoryStore()
+    )
+    assert first._api_key == KEY and recheck._api_key == KEY
+
+
+@pytest.mark.parametrize("unseen", ["\u200b", "\u00a0", "\x00", "é"])
+def test_a_key_a_header_cannot_carry_is_the_stub_and_the_start_says_so(caplog, unseen):
+    caplog.set_level(logging.WARNING)
+    first, recheck = default_fact_checks(
+        settings(), Keys(fact_check_api_key=KEY[:4] + unseen + KEY[4:]), MemoryStore()
+    )
+    assert isinstance(first, StubFactChecks) and recheck is None
+    assert "FACTCHECK_API_KEY has a character a request header cannot carry" in caplog.text
+    assert KEY[4:] not in caplog.text
+
+
+def test_the_app_builds_its_pipeline_with_the_lookups(monkeypatch):
+    monkeypatch.delenv("FACTCHECK_API_KEY", raising=False)
     store = MemoryStore()
     keys = Keys(fact_check_api_key=KEY)
     app = create_app(settings(), FakeVerifier(), store, scheduler=FakeScheduler(), keys=keys)

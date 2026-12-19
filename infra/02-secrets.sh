@@ -64,6 +64,6 @@ of a value in any case.
   chain-rpc-url      the JSON-RPC URL of the Sepolia provider, which embeds the provider's key
   factcheck-api-key  the Google Fact Check Tools API key, restricted to that API
 
-The services start without the last three: no RPC URL means nothing is sent to the chain, and the
-fact-check lookup is a stub until its module arrives. CD binds a secret only once it has a version.
+The services start without the last three: no RPC URL means nothing is sent to the chain, and no
+fact-check key means no fact-check is searched. CD binds a secret only once it has a version.
 EOF

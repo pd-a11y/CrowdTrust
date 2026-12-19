@@ -259,7 +259,7 @@ export function verdict(result: Result, change: Change | null, heading: 'h1' | '
       ),
     ),
     applied
-      ? h('p', { class: 'ct-verdict__line' }, 'Rated ', quote(fc.rating_text ?? ''), ` by ${fc.publisher}.`)
+      ? h('p', { class: 'ct-verdict__line' }, 'Rated ', quote(fc.rating_text ?? ''), fc.publisher ? ` by ${fc.publisher}.` : '.')
       : h('p', { class: 'ct-verdict__line' }, bandLine[score.band]),
     !applied && result.crowd?.low_weight_reason === 'no_votes' && h('p', { class: 'ct-verdict__calib' }, calibrationNote(score.trust_index)),
     applied && fc.review_url && h('p', { class: 'ct-verdict__link' }, link('Read the fact-check', fc.review_url)),
@@ -331,17 +331,18 @@ function votersRow(crowd: Crowd, effect: number | null, largest: number) {
 /** 09e, 09f: the author asked for the record to be removed (NFR-PR-4, UC-12), so the post is scored without it. */
 export const authorRemoved = (result: Result): boolean => !!result.machine?.author && result.machine.author.reputation === null;
 
+/** 08. The API may give a review without a publisher or a rating (both may be null): what is missing is left out. */
 export function relatedFactCheck(fc: FactCheck) {
   return h(
     'div',
     { class: 'ct-factcheck ct-factcheck--related', role: 'group', 'aria-label': 'Related fact-check' },
-    h('p', { class: 'ct-factcheck__meta' }, h('span', null, 'Related fact-check'), h('span', null, fc.publisher), fc.review_date && time(fc.review_date)),
+    h('p', { class: 'ct-factcheck__meta' }, h('span', null, 'Related fact-check'), fc.publisher && h('span', null, fc.publisher), fc.review_date && time(fc.review_date)),
     h(
       'p',
       { class: 'ct-factcheck__claim' },
       fc.review_url ? link([fc.claim_text, h('span', { class: 'ct-sr' }, ', read the fact-check')], fc.review_url) : fc.claim_text,
     ),
-    h('p', { class: 'ct-factcheck__note' }, 'Rated ', quote(fc.rating_text ?? ''), '. It doesn’t change this score.'),
+    h('p', { class: 'ct-factcheck__note' }, ...(fc.rating_text ? ['Rated ', quote(fc.rating_text), '. It doesn’t change this score.'] : ['It doesn’t change this score.'])),
   );
 }
 
@@ -527,7 +528,7 @@ export function ledger(result: Result, history: History | null, words: WordsStat
   else rows.push(ledgerRow('Voters', weightLevel(crowd), 'Shown after you vote.', '', true));
   if (score.basis === 'fact_check' && fc.applies) {
     rows.push(ledgerRow('Without the fact-check', score.blended_index, null, 'sub'));
-    rows.push(ledgerRow('Fact-check', score.trust_index, ['Rated ', quote(fc.rating_text ?? ''), ` by ${fc.publisher}${fc.review_date ? ` on ${day(fc.review_date).text}` : ''}.`]));
+    rows.push(ledgerRow('Fact-check', score.trust_index, ['Rated ', quote(fc.rating_text ?? ''), `${fc.publisher ? ` by ${fc.publisher}` : ''}${fc.review_date ? ` on ${day(fc.review_date).text}` : ''}.`]));
   } else if (fc.searched === false && fc.next_recheck_at) {
     rows.push(ledgerRow('Fact-check', 'not searched yet', `Searched again on ${day(fc.next_recheck_at).text}.`, '', true));
   } else {

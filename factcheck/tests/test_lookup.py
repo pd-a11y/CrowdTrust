@@ -401,7 +401,38 @@ def test_a_post_with_nothing_to_search_finds_nothing_without_asking():
 # What the answer becomes.
 
 
-def test_a_post_that_repeats_a_false_claim_takes_its_verdict():
+@pytest.fixture
+def verdicts(monkeypatch):
+    """Verdicts on, as once the evaluation sample has set their threshold (4.2.3.6)."""
+    monkeypatch.setattr(fact_check, "VERDICTS", True)
+
+
+def test_no_verdict_applies_until_the_evaluation_sample_sets_the_threshold():
+    """A post that repeats a false claim supports it, and the fact-check is shown as related only:
+    its rating, mapped, changes no score (state 08)."""
+    assert fact_check.VERDICTS is False
+    found = lookups(answering(claim())).lookup(post("COVID-19 vaccines cause infertility."))
+    assert (found.found, found.applies, found.stance, found.mapped_score) == (
+        True,
+        False,
+        "supports",
+        10,
+    )
+    check_fact_check(found)
+
+
+def test_through_the_pipeline_a_supported_claim_is_a_related_fact_check():
+    pipeline = Pipeline(
+        fact_checks=lookups(answering(claim())),
+        settings=Settings(firebase_project_id="test", external_timeout_s=1.0),
+        metrics=Metrics(),
+    )
+    found = pipeline.lookup(post(CLAIM), NOW)
+    assert (found.found, found.applies, found.searched) == (True, False, True)
+    assert found.last_searched_at == iso(NOW)
+
+
+def test_a_post_that_repeats_a_false_claim_takes_its_verdict(verdicts):
     found = lookups(answering(claim())).lookup(post("COVID-19 vaccines cause infertility."))
     assert found is not None
     assert (found.found, found.applies, found.stance) == (True, True, "supports")
@@ -426,7 +457,7 @@ def test_a_post_that_repeats_a_false_claim_takes_its_verdict():
         "No, COVID-19 vaccines don't cause infertility",
     ],
 )
-def test_a_post_that_denies_the_claim_refutes_it_and_takes_no_verdict(text):
+def test_a_post_that_denies_the_claim_refutes_it_and_takes_no_verdict(verdicts, text):
     found = lookups(answering(claim())).lookup(post(text))
     assert (found.found, found.applies, found.stance) == (True, False, "refutes")
     check_fact_check(found)
@@ -443,34 +474,37 @@ def test_a_post_that_denies_the_claim_refutes_it_and_takes_no_verdict(text):
         "COVID-19 vaccines cause infertility, rashes and headaches in older patients",
     ],
 )
-def test_a_post_that_asks_quotes_disputes_or_differs_is_unclear_and_takes_no_verdict(text):
+def test_a_post_that_asks_quotes_disputes_or_differs_is_unclear_and_takes_no_verdict(
+    verdicts, text
+):
     found = lookups(answering(claim())).lookup(post(text))
     assert (found.found, found.applies, found.stance) == (True, False, "unclear")
     check_fact_check(found)
 
 
-def test_a_double_negation_is_not_taken_for_support():
+def test_a_double_negation_is_not_taken_for_support(verdicts):
     session = answering(claim(text="Vaccines are not safe"))
     found = lookups(session).lookup(post("It is not true that vaccines are not safe"))
     assert (found.found, found.applies, found.stance) == (True, False, "unclear")
 
 
-def test_a_verdict_applies_from_the_threshold_up():
+def test_a_verdict_applies_from_the_threshold_up(verdicts):
     """Six words of the post against the claim's four: 2 * 4 / 10 is 0.8, the threshold."""
     found = lookups(answering(claim())).lookup(
         post("COVID-19 vaccines cause infertility among women")
     )
     assert (found.stance, found.applies) == ("supports", True)
+    check_fact_check(found)
 
 
-def test_a_rating_outside_the_table_is_shown_and_changes_nothing():
+def test_a_rating_outside_the_table_is_shown_and_changes_nothing(verdicts):
     found = lookups(answering(claim(rating="Missing context"))).lookup(post(CLAIM))
     assert (found.stance, found.applies) == ("supports", False)
     assert (found.rating_text, found.mapped_score) == ("Missing context", None)
     check_fact_check(found)
 
 
-def test_a_review_without_a_rating_is_shown_and_changes_nothing():
+def test_a_review_without_a_rating_is_shown_and_changes_nothing(verdicts):
     found = lookups(answering(claim(rating=None))).lookup(post(CLAIM))
     assert (found.rating_text, found.mapped_score, found.applies) == (None, None, False)
 
@@ -558,7 +592,7 @@ def kept(query=CLAIM, results=None, expires=NOW + timedelta(hours=1)):
 def test_a_fresh_entry_answers_without_asking_the_api():
     session, cache = Session(), Cache(kept())
     found = lookups(session, cache).lookup(post(CLAIM))
-    assert found.applies is True and session.calls == []
+    assert (found.claim_text, found.stance) == (CLAIM, "supports") and session.calls == []
 
 
 @pytest.mark.parametrize(
@@ -601,7 +635,7 @@ def test_a_recheck_never_reads_the_cache_but_keeps_what_it_may():
     session = answering(claim(), headers={"Cache-Control": "max-age=600"})
     cache = Cache(kept())
     found = lookups(session, cache, read_cache=False).lookup(post(CLAIM))
-    assert found.applies is True
+    assert (found.claim_text, found.stance) == (CLAIM, "supports")
     assert cache.gets == [] and len(session.calls) == 1
     [entry] = cache.puts
     assert entry.expires_at == iso(NOW + timedelta(seconds=600))
@@ -652,15 +686,15 @@ def test_a_cache_that_fails_is_passed_by():
     session = answering(claim(), headers={"Cache-Control": "max-age=600"})
     cache = Cache(fail_get=True, fail_put=True)
     found = lookups(session, cache).lookup(post(CLAIM))
-    assert found.applies is True and len(cache.puts) == 1
+    assert (found.claim_text, found.stance) == (CLAIM, "supports") and len(cache.puts) == 1
 
 
 def test_the_store_keeps_an_answer_for_the_next_first_check():
     store = MemoryStore()
     first = answering(claim(), headers={"Cache-Control": "max-age=600"})
-    assert lookups(first, store).lookup(post(CLAIM)).applies is True
+    assert lookups(first, store).lookup(post(CLAIM)).claim_text == CLAIM
     second = Session()
-    assert lookups(second, store).lookup(post(CLAIM + ".")).applies is True
+    assert lookups(second, store).lookup(post(CLAIM + ".")).claim_text == CLAIM
     assert second.calls == []
 
 
@@ -673,7 +707,7 @@ def test_main_prints_the_best_match_and_never_the_key(capsys):
     assert main([CLAIM], environ, over(transport)) == 0
     shown = capsys.readouterr()
     assert "claim_text: COVID-19 vaccines cause infertility" in shown.out
-    assert "applies: True" in shown.out
+    assert "stance: supports" in shown.out and "applies: False" in shown.out
     assert KEY not in shown.out + shown.err
     [(request, _)] = transport.sent
     assert request.headers["X-Goog-Api-Key"] == KEY

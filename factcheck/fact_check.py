@@ -17,7 +17,8 @@ FactChecks (backend/pipeline/interfaces.py).
   precision (4.2.3.6): the post and the claim share most of the words that carry a claim, the same
   numbers and the same polarity, and the post neither asks, quotes nor disputes the claim (stance
   `supports`, FR-FC-2); and only with a rating in the table (FR-FC-3). The thresholds are
-  provisional until the module's evaluation sample sets them.
+  provisional until the module's evaluation sample sets them, and until then no verdict applies
+  (VERDICTS): every match is shown as a related fact-check, with its stance.
 - An answer is kept in the cache only as long as its Cache-Control header lets a shared cache keep
   it (FR-FC-4; the Google APIs Terms of Service allow no cached copy longer than the cache header
   permits), and a day at most. A recheck asks the API without reading the cache (UC-09, table
@@ -61,6 +62,13 @@ MAX_QUERY = 500
 # may apply from APPLIES up.
 RELATED = 0.5
 APPLIES = 0.8
+# Whether a verdict applies at all. 4.2.3.6 sets the threshold for it on the module's annotated
+# evaluation sample, for precision, and that sample has not set it yet. Until it has, no verdict
+# applies, whatever the stance: a match is shown as a related fact-check and changes nothing
+# (state 08). A verdict applied to a post that mocks or warns against the claim it repeats would
+# give the post the claim's rating, settle its votes and its author's record on it, and be
+# recorded on the chain (FR-FC-2).
+VERDICTS = False
 # FR-FC-4: an answer is kept at most this long, so a fact-check published since is found the
 # next day.
 KEEP_AT_MOST = timedelta(days=1)
@@ -347,7 +355,7 @@ def best_match(query: str, reviews: Iterable[Mapping]) -> FactCheckResult | None
     position = stance(query, post, claim, match)
     return FactCheckResult(
         found=True,
-        applies=position == "supports" and mapped is not None,
+        applies=VERDICTS and position == "supports" and mapped is not None,
         stance=position,
         claim_hash=claim_hash(review["claim_text"]),
         claim_text=review["claim_text"],

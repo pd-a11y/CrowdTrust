@@ -22,6 +22,7 @@ from .inference import Inference, Ticket
 from .interfaces import (
     FACTORS,
     MAPPED_SCORES,
+    STANCES,
     AuthorRecord,
     CheckRequest,
     Crowd,
@@ -89,8 +90,11 @@ def check_fact_check(result: FactCheckResult) -> None:
     """Raises ValueError when a module's result breaks the record's rules (B.10), so that it
     counts as a failed lookup, as a broken machine result fails the check:
 
-    - a verdict that applies with a mapped score outside the rating table (10, 25, 50, 75, 90,
-      or None for a rating outside it), or one that applies though nothing was found;
+    - a mapped score outside the rating table (10, 25, 50, 75, 90, or None for a rating outside
+      it), or a stance other than supports, refutes or unclear (or None): the API's record has
+      no other, so a post that stored one could not be read;
+    - a verdict that applies though nothing was found, or to a post that does not support the
+      claim (FR-FC-2): a debunking post would take the claim's rating;
     - a result found without its claim's hash: the hash is what marks a settled verdict on the
       post (I7), so without it a verdict could be settled twice;
     - a review date that is not a YYYY-MM-DD date: the settlement counts the votes cast before
@@ -98,10 +102,14 @@ def check_fact_check(result: FactCheckResult) -> None:
     """
     if not isinstance(result, FactCheckResult):
         raise ValueError(f"a lookup returned {type(result).__name__}, not a FactCheckResult")
+    if result.mapped_score not in (*MAPPED_SCORES, None):
+        raise ValueError(f"a mapped score of {result.mapped_score} is not in the rating table")
+    if result.stance not in (*STANCES, None):
+        raise ValueError(f"the stance {result.stance!r} is not one of {', '.join(STANCES)}")
     if result.applies and not result.found:
         raise ValueError("a fact-check that applies must have been found")
-    if result.applies and result.mapped_score not in (*MAPPED_SCORES, None):
-        raise ValueError(f"a mapped score of {result.mapped_score} is not in the rating table")
+    if result.applies and result.stance != "supports":
+        raise ValueError("a verdict applies only to a post that supports the claim (FR-FC-2)")
     if result.found and not result.claim_hash:
         raise ValueError("a fact-check found without its claim's hash")
     if result.review_date is not None and not _is_day(result.review_date):

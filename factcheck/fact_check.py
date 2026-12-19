@@ -9,7 +9,9 @@ FactChecks (backend/pipeline/interfaces.py).
 
 - The key is sent in the X-Goog-Api-Key header, never in the address: the HTTP library quotes an
   address whole in its errors and log lines. A redirect is not followed, so the header never
-  reaches another host, and an error of the lookup names no address.
+  reaches another host, and an error of the lookup names no address. The search's query is the
+  post's text, which the services' log never keeps, so the HTTP library's own log records leave
+  it out.
 - One result a post, its best match (B.10). A related fact-check is found from RELATED up and
   changes nothing (state 08). A verdict applies only when the match clears a threshold chosen for
   precision (4.2.3.6): the post and the claim share most of the words that carry a claim, the same
@@ -30,11 +32,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import logging
 import os
 import re
 import sys
 import threading
 import unicodedata
+import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -373,6 +377,47 @@ def keep_for(headers: Mapping[str, str]) -> timedelta:
     return max(timedelta(0), min(timedelta(seconds=seconds), KEEP_AT_MOST))
 
 
+# The HTTP library's loggers that name the address a request asked. The services write a WARNING
+# of theirs as it is (backend/logs.py).
+LIBRARY_LOGGERS = ("urllib3.connection", "urllib3.connectionpool")
+# A search's query in an address as the HTTP library writes it, encoded: the post's text.
+QUERY = re.compile(re.escape(urllib.parse.urlsplit(API_URL).path) + r"\?[^\s'\"()<>]*")
+
+
+class WithoutQueries(logging.Filter):
+    """Takes the query out of each address of a search in the HTTP library's log records. urllib3
+    logs, at WARNING, the address it asked when an answer's header lines do not parse, query and
+    all, with the error, whose text quotes those lines. The error's text, cleaned, joins the
+    message and the error is dropped from the record, as the services' handler writes a record's
+    error as it is."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+            if record.exc_info:
+                message += "\n" + logging.Formatter().formatException(record.exc_info)
+            elif record.exc_text:
+                message += "\n" + record.exc_text
+        except Exception:  # noqa: BLE001 - a record that does not format is logging's to report
+            return True
+        if QUERY.search(message):
+            record.msg = QUERY.sub(lambda found: found[0].partition("?")[0] + "?<query>", message)
+            record.args = ()
+            record.exc_info = record.exc_text = None
+        return True
+
+
+LEFT_OUT = WithoutQueries()
+
+
+def leave_queries_out_of_logs() -> None:
+    """From now on, in this process, the HTTP library's log records name no search's query."""
+    for name in LIBRARY_LOGGERS:
+        logger = logging.getLogger(name)
+        if LEFT_OUT not in logger.filters:
+            logger.addFilter(LEFT_OUT)
+
+
 class GoogleFactChecks:
     """The lookup (FactChecks, B.10) over the Fact Check Tools API, with the store's
     factcheck_cache when it is given one. `read_cache` False is a recheck's lookup, which asks
@@ -400,6 +445,7 @@ class GoogleFactChecks:
         self._session_factory = session_factory
         self._sessions = threading.local()
         self._clock = clock or (lambda: datetime.now(UTC))
+        leave_queries_out_of_logs()
 
     def __repr__(self) -> str:
         # Never the key: a pipeline's repr shows the modules it holds.

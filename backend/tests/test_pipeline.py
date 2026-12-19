@@ -248,17 +248,33 @@ def test_a_lookup_that_finds_nothing_is_a_record_searched_now():
 @pytest.mark.parametrize(
     "broken",
     [
-        replace(FOUND, applies=True, mapped_score=60),
+        replace(FOUND, applies=True, stance="supports", mapped_score=60),
+        replace(FOUND, mapped_score=60),
+        replace(FOUND, stance="agree"),
+        replace(FOUND, applies=True, stance="refutes", mapped_score=10),
+        replace(FOUND, applies=True, stance=None, mapped_score=10),
         replace(FOUND, claim_hash=None),
-        replace(FOUND, found=False, applies=True, mapped_score=10),
+        replace(FOUND, found=False, applies=True, stance="supports", mapped_score=10),
         replace(FOUND, review_date="2026-10-11T08:00:00Z"),
         {"found": True, "applies": False},
     ],
-    ids=["score_outside_the_table", "no_claim_hash", "applies_not_found", "review_time", "dict"],
+    ids=[
+        "score_outside_the_table",
+        "score_outside_the_table_not_applying",
+        "stance_outside_its_values",
+        "applies_to_a_post_that_refutes",
+        "applies_without_a_stance",
+        "no_claim_hash",
+        "applies_not_found",
+        "review_time",
+        "dict",
+    ],
 )
 def test_a_result_that_breaks_the_record_is_a_failed_lookup(broken):
     """B.10: a result the record's rules forbid counts as a failed lookup, at a first check and at
-    a recheck alike, so nothing of it is stored."""
+    a recheck alike, so nothing of it is stored. A score or a stance the API's record does not
+    have would make the post unreadable; a verdict that applies to a post that does not support
+    the claim would give a debunking post the claim's rating (FR-FC-2)."""
 
     class Broken(FactChecks):
         def lookup(self, post):
@@ -275,7 +291,7 @@ def test_a_rating_outside_the_table_or_a_mixed_one_is_a_valid_result():
 
         class Rated(FactChecks):
             def lookup(self, post, mapped_score=mapped_score):
-                return replace(FOUND, applies=True, mapped_score=mapped_score)
+                return replace(FOUND, applies=True, stance="supports", mapped_score=mapped_score)
 
         assert make(facts=Rated()).lookup(POST, NOW).searched is True
 

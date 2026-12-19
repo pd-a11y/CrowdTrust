@@ -187,6 +187,149 @@ def test_a_key_the_http_library_refuses_is_not_quoted_either():
     assert KEY not in f"{raised.value!s} {raised.value!r}"
 
 
+# What the HTTP library logs. The services write its WARNINGs to their log as they are
+# (backend/logs.py), and their log keeps no post text.
+
+ASKED = "/v1alpha1/claims:search?query=Zqxv+ferries+are+free+from+Monday&languageCode=en"
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "",
+        # The error the record carries quotes the header lines from the one that does not parse,
+        # and an answer can name the address asked in one of them.
+        f"Content-Location: {ASKED}\r\n",
+    ],
+)
+def test_the_http_librarys_warning_leaves_out_the_query_which_is_the_posts_text(
+    monkeypatch, caplog, after
+):
+    """urllib3 logs, at WARNING, the address it asked, query and all, when an answer's header
+    lines do not parse, with the error. Here the API answers with a header line that has no colon,
+    through a socket in memory."""
+    import io
+    import logging
+    import socket
+
+    import urllib3.connection
+
+    from backend.logs import JsonLines
+
+    class Answering:
+        """A connection's socket: it answers what it is sent with an empty search."""
+
+        def __init__(self):
+            self.sent = b""
+
+        def sendall(self, data):
+            self.sent += bytes(data)
+
+        def makefile(self, *args, **kwargs):
+            body = b'{"claims": []}'
+            head = (
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n"
+                f"X-Broken header line without colon\r\n{after}\r\n"
+            )
+            return io.BytesIO(head.encode("latin-1") + body)
+
+        def settimeout(self, timeout):
+            pass
+
+        def gettimeout(self):
+            return None
+
+        def setsockopt(self, *args):
+            pass
+
+        def shutdown(self, how):
+            pass
+
+        def close(self):
+            pass
+
+    def connect(self):
+        self.sock = Answering()
+        self.is_verified = True
+
+    def unreachable(*args, **kwargs):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    def session():
+        made = requests.Session()
+        made.trust_env = False
+        return made
+
+    monkeypatch.setattr(socket, "getaddrinfo", unreachable)
+    monkeypatch.setattr(socket, "create_connection", unreachable)
+    for connection in (urllib3.connection.HTTPConnection, urllib3.connection.HTTPSConnection):
+        monkeypatch.setattr(connection, "connect", connect)
+    found = GoogleFactChecks(KEY, session_factory=session)
+    with caplog.at_level(logging.WARNING):
+        assert found.lookup(post("Zqxv ferries are free from Monday")) is None
+    records = [record for record in caplog.records if record.name.startswith("urllib3")]
+    warned = [record.getMessage() for record in records]
+    assert len(warned) == 1 and warned[0].startswith("Failed to parse headers (url="), warned
+    assert "factchecktools.googleapis.com:443/v1alpha1/claims:search?<query>)" in warned[0]
+    # The error's text stays, without the query, in the message.
+    assert "HeaderParsingError" in warned[0] and "X-Broken header line" in warned[0]
+    logged = json.dumps(JsonLines().payload(records[0]))
+    assert [part for part in ("Zqxv", "ferries", KEY) if part in caplog.text + logged] == []
+
+
+def test_the_connection_pools_warning_leaves_out_the_query_too(caplog):
+    """urllib3's pool logs, at WARNING, a retry after a broken connection with the path and query
+    it asked, on a logger of its own."""
+    import logging
+
+    GoogleFactChecks(KEY, session_factory=over(Transport()))
+    with caplog.at_level(logging.WARNING):
+        logging.getLogger("urllib3.connectionpool").warning(
+            "Retrying (%r) after connection broken by '%r': %s",
+            "Retry(total=1, connect=None, read=False, redirect=None, status=None)",
+            "ProtocolError('Connection aborted.')",
+            ASKED,
+        )
+    assert "after connection broken by" in caplog.text
+    assert "/v1alpha1/claims:search?<query>" in caplog.text and "Zqxv" not in caplog.text
+
+
+def test_an_error_already_written_out_on_a_record_keeps_no_query():
+    """A record whose error was written out already (`exc_text`, which a formatter adds to the
+    message) keeps none of the query."""
+    import logging
+
+    record = logging.LogRecord(
+        "urllib3.connection", logging.WARNING, __file__, 1, "warned", (), None
+    )
+    record.exc_text = f"Traceback (most recent call last):\nHeaderParsingError: {ASKED}"
+    assert fact_check.LEFT_OUT.filter(record)
+    assert "Zqxv" not in logging.Formatter().format(record)
+    assert record.getMessage().endswith("HeaderParsingError: /v1alpha1/claims:search?<query>")
+
+
+def test_a_record_that_names_no_search_is_left_as_it_is(caplog):
+    import logging
+
+    GoogleFactChecks(KEY, session_factory=over(Transport()))
+    with caplog.at_level(logging.WARNING):
+        try:
+            raise ValueError("an error of another request")
+        except ValueError:
+            logging.getLogger("urllib3.connection").warning(
+                "Failed to parse headers (url=%s): %s",
+                "https://other.invalid/v1/items?page=2",
+                "an error of another request",
+                exc_info=True,
+            )
+    [record] = [record for record in caplog.records if record.name == "urllib3.connection"]
+    assert record.args and record.exc_info is not None
+    assert record.getMessage().endswith(
+        "(url=https://other.invalid/v1/items?page=2): an error of another request"
+    )
+
+
 @pytest.mark.parametrize(
     "answer",
     [

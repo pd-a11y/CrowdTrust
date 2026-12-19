@@ -107,6 +107,9 @@ class FactCheckResult:
 
 # The five scores of the rating table (B.10); a rating outside it maps to None.
 MAPPED_SCORES = (10, 25, 50, 75, 90)
+# How a post can stand to the claim reviewed (B.10); a verdict applies only to one that supports
+# it (FR-FC-2).
+STANCES = ("supports", "refutes", "unclear")
 
 
 @dataclass

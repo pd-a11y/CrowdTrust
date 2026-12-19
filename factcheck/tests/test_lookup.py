@@ -275,8 +275,16 @@ def test_a_post_that_repeats_a_false_claim_takes_its_verdict():
     check_fact_check(found)
 
 
-def test_a_post_that_denies_the_claim_refutes_it_and_takes_no_verdict():
-    found = lookups(answering(claim())).lookup(post("COVID-19 vaccines do not cause infertility"))
+@pytest.mark.parametrize(
+    "text",
+    [
+        "COVID-19 vaccines do not cause infertility",
+        # Two negations against none: an even count is still a denial, not a repeat.
+        "No, COVID-19 vaccines don't cause infertility",
+    ],
+)
+def test_a_post_that_denies_the_claim_refutes_it_and_takes_no_verdict(text):
+    found = lookups(answering(claim())).lookup(post(text))
     assert (found.found, found.applies, found.stance) == (True, False, "refutes")
     check_fact_check(found)
 

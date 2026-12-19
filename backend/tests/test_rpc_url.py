@@ -2,8 +2,9 @@
 quotes it in its errors. Here the errors are the libraries' own, from one JSON-RPC call through
 web3's HTTP provider with only the network replaced (the name does not resolve, or the node
 answers 401), for keys in the path, the query, the password and the host, for URLs the library
-rewrites before it sends them or cannot parse at all, and for a node that redirects the call with
-the key in another place: none of the keys is left once the URL is taken out (rpc_url.py)."""
+rewrites before it sends them or cannot parse at all, and for a node that redirects the call, the
+key moved elsewhere or kept in the user and password: none of the keys is left once the URL is
+taken out (rpc_url.py)."""
 
 import io
 import socket
@@ -115,12 +116,29 @@ def test_no_key_of_the_url_is_left_in_the_libraries_errors(network, name):
 
 
 # A node that redirects: the library asks the URL it was sent on to, and its error quotes that
-# URL, the key in another place: another path, a query on another host, out of the query, or in
-# the user and password the library keeps on the same host.
+# URL. The key moves to another path, into a query on another host or out of the query; a key in
+# a label of the host moves to another domain or into a path; a key with escapes comes back with
+# them in the other case, which the library keeps for a reserved character, or decoded; or, on
+# the same host, the path changes and the query goes while the library keeps the user and the
+# password.
 REDIRECTS = {
     "another-path": (SENT["path"], "/v3/not-a-real-path-key"),
     "into-a-query": (SENT["path"], "https://moved.invalid/?apikey=not-a-real-path-key"),
     "out-of-a-query": (SENT["password-and-query"], "/v3/not-a-real-query-key"),
+    "another-domain": (SENT["host"], "https://notarealhostkey.moved.invalid/"),
+    "out-of-the-host": (SENT["host"], "https://moved.invalid/v3/notarealhostkey"),
+    "escapes-in-lower-case": (
+        "https://rpc.invalid/?apikey=not-a-real-query-key%2Bx%2F0",
+        "/v3/?apikey=not-a-real-query-key%2bx%2f0",
+    ),
+    "escapes-in-upper-case": (
+        "https://rpc.invalid/?apikey=not-a-real-query-key%2bx",
+        "/v3/?apikey=not-a-real-query-key%2Bx",
+    ),
+    "escapes-decoded": (
+        "https://rpc.invalid/?apikey=not-a-real-query-key%2Bx",
+        "/v3/?apikey=not-a-real-query-key+x",
+    ),
     "with-the-password": (SENT["no-path"], "/elsewhere"),
 }
 
@@ -160,8 +178,69 @@ def test_the_pieces_go_from_the_longest_and_none_is_a_slash_or_one_character():
 
 
 def test_a_part_of_eight_characters_or_more_is_a_piece_of_its_own():
-    """A path segment, a name or value of the query, a user or a password: a key is longer, and
-    "v2" or a seven-letter word is not taken out wherever it stands."""
-    found = pieces("https://abcdefgh:12345678@ab.invalid/v2/abcdefg/segments?k=values12&longname")
-    assert {"abcdefgh", "12345678", "segments", "values12", "longname"} <= set(found)
-    assert not {"v2", "abcdefg", "k"} & set(found)
+    """A path segment, a name or value of the query, a user, a password or a label of the host: a
+    key is longer, and "v2" or a seven-letter word is not taken out wherever it stands. The path
+    is split at "/" and ";", the query at "&", "=" and ";"."""
+    found = pieces(
+        "https://abcdefgh:12345678@hostlabel.ab.invalid/v2/abcdefg/segments;paramet8"
+        "?k=values12&longname;semicol8"
+    )
+    expected = {"abcdefgh", "12345678", "hostlabel", "segments", "paramet8", "values12"}
+    assert expected | {"longname", "semicol8"} <= set(found)
+    assert not {"v2", "abcdefg", "k", "invalid"} & set(found)
+    short = pieces("https://userabc:passabc@ab.invalid/v2?nameabc=valueab;semiabc")
+    assert not {"userabc", "passabc", "nameabc", "valueab", "semiabc"} & set(short)
+
+
+def test_the_filter_takes_out_the_urls_it_holds_in_one_pass():
+    """When the host of one URL ends the host of another, taking out the first URL before the
+    second would cut the second's host short and leave a key too short to be a piece of its own
+    in its first label."""
+    import logging
+
+    from backend.adapters.rpc_url import WithoutUrls
+
+    left_out = WithoutUrls()
+    left_out.urls += [SENT["path"], "https://kq7zx.rpc.invalid/v3/x"]
+    record = logging.LogRecord(
+        "urllib3.connection", logging.WARNING, __file__, 1, "host=%r", ("kq7zx.rpc.invalid",), None
+    )
+    assert left_out.filter(record)
+    assert record.getMessage() == f"host='{HIDDEN}'"
+
+
+def test_the_longest_piece_of_any_url_goes_first():
+    """Where pieces of two URLs start at the same place, the shorter one taken out first would
+    leave the rest of the longer, here a key too short to be a piece of its own."""
+    text = "HTTPError: 404 Client Error: Not Found for url: https://rpc.invalid/v3/kq7zx"
+    said = without_url(text, "https://rpc.invalid/", "https://rpc.invalid/v3/kq7zx")
+    assert said == f"HTTPError: 404 Client Error: Not Found for url: {HIDDEN}"
+
+
+def test_the_filter_leaves_no_error_text_on_a_record():
+    """A record whose error was written out already (`exc_text`, which a formatter adds to the
+    message) keeps none of it."""
+    import logging
+
+    from backend.adapters.rpc_url import WithoutUrls
+
+    left_out = WithoutUrls()
+    left_out.urls.append(SENT["path"])
+    record = logging.LogRecord(
+        "urllib3.connection", logging.WARNING, __file__, 1, "warned", (), None
+    )
+    record.exc_text = f"Traceback (most recent call last): ... for url: {SENT['path']}"
+    assert left_out.filter(record)
+    assert [key for key in KEYS if key in logging.Formatter().format(record)] == []
+
+
+def test_an_escaped_part_is_taken_out_in_each_spelling_a_redirect_can_give_it():
+    from backend.adapters.rpc_url import spellings
+
+    assert spellings("not-a-real-key%2bx%2F0") == {
+        "not-a-real-key%2bx%2F0",
+        "not-a-real-key%2Bx%2F0",
+        "not-a-real-key%2bx%2f0",
+        "not-a-real-key+x/0",
+    }
+    assert spellings("not-a-real-key") == {"not-a-real-key"}

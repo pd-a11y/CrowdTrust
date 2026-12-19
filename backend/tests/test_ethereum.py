@@ -663,10 +663,21 @@ def test_a_transaction_sent_to_a_node_that_cannot_be_reached_fails_without_its_u
     check_without_the_url(failed.value)
 
 
-def test_the_http_librarys_own_warning_leaves_out_the_url_as_well(monkeypatch, caplog):
-    """urllib3 logs, at WARNING, the URL it asked when an answer's headers do not parse, and the
-    services write the record to their log as it is (backend/logs.py). Here the node answers a
-    read with a header line that has no colon, through a socket in memory."""
+@pytest.mark.parametrize(
+    "after",
+    [
+        "",
+        # The error the record carries quotes the header lines from the one that does not parse,
+        # and a node can name the URL, or move its key elsewhere, in one of them.
+        f"Content-Location: {PROVIDERS_URL}\r\n",
+        "Location: https://moved.invalid/v3/not-a-real-path-key?apikey=not-a-real-query-key\r\n",
+    ],
+)
+def test_the_http_librarys_own_warning_leaves_out_the_url_as_well(monkeypatch, caplog, after):
+    """urllib3 logs, at WARNING, the URL it asked when an answer's headers do not parse, with the
+    error, and the services write the record and its error to their log as they are
+    (backend/logs.py). Here the node answers a read with a header line that has no colon, through
+    a socket in memory."""
     import io
     import json
     import logging
@@ -675,6 +686,7 @@ def test_the_http_librarys_own_warning_leaves_out_the_url_as_well(monkeypatch, c
     import urllib3.connection
 
     from backend.adapters.ethereum import EthereumChain
+    from backend.logs import JsonLines
 
     class Answering:
         """A connection's socket: it answers the JSON-RPC request it was sent."""
@@ -691,7 +703,7 @@ def test_the_http_librarys_own_warning_leaves_out_the_url_as_well(monkeypatch, c
             head = (
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                 f"Content-Length: {len(body)}\r\nConnection: close\r\n"
-                "X-Broken header line without colon\r\n\r\n"
+                f"X-Broken header line without colon\r\n{after}\r\n"
             )
             return io.BytesIO(head.encode("latin-1") + body)
 
@@ -724,9 +736,32 @@ def test_the_http_librarys_own_warning_leaves_out_the_url_as_well(monkeypatch, c
     reader = EthereumChain(PROVIDERS_URL, 11155111, "0x" + "12" * 20, None, web3_retries=False)
     with caplog.at_level(logging.WARNING):
         assert reader.head() == 16
-    warned = [record.getMessage() for record in caplog.records if record.name.startswith("urllib3")]
+    records = [record for record in caplog.records if record.name.startswith("urllib3")]
+    warned = [record.getMessage() for record in records]
     assert len(warned) == 1 and warned[0].startswith("Failed to parse headers (url="), warned
     assert "<CHAIN_RPC_URL>" in warned[0]
+    # The error's text stays, without the URL, in the message.
+    assert "HeaderParsingError" in warned[0] and "X-Broken header line" in warned[0]
+    logged = json.dumps(JsonLines().payload(records[0]))
+    assert [key for key in PROVIDERS_KEYS if key in caplog.text or key in logged] == []
+
+
+def test_the_connection_pools_own_warning_leaves_out_the_url_too(caplog):
+    """urllib3's pool logs, at WARNING, a retry after a broken connection with the path and query
+    it asked, on a logger of its own, which the filter is on as well."""
+    import logging
+
+    from backend.adapters.ethereum import EthereumChain
+
+    EthereumChain(PROVIDERS_URL, 11155111, "0x" + "12" * 20, None, web3_retries=False)
+    with caplog.at_level(logging.WARNING):
+        logging.getLogger("urllib3.connectionpool").warning(
+            "Retrying (%r) after connection broken by '%r': %s",
+            "Retry(total=0, connect=None, read=False, redirect=None, status=None)",
+            "ProtocolError('Connection aborted.')",
+            "/v2/not-a-real-path-key?apikey=not-a-real-query-key",
+        )
+    assert "<CHAIN_RPC_URL>" in caplog.text
     assert [key for key in PROVIDERS_KEYS if key in caplog.text] == []
 
 
@@ -742,6 +777,12 @@ def test_the_http_librarys_own_warning_leaves_out_the_url_as_well(monkeypatch, c
         ("inf", None),
         ("Sat, 12 Dec 2026 02:00:30 GMT", 30.0),
         ("Sat, 12 Dec 2026 01:59:00 GMT", 0.0),
+        # Out of range: a year, an hour, a zone too long for the parser's integers, a year past
+        # 9999.
+        ("Sat, 12 Dec 99999999999 02:00:30 GMT", None),
+        ("Sat, 12 Dec 2026 9999999999:00:30 GMT", None),
+        ("Sat, 12 Dec 2026 02:00:30 +9999999999999", None),
+        ("Sat, 12 Dec 10000 02:00:30 GMT", None),
     ],
 )
 def test_a_retry_after_is_seconds_or_an_http_date(value, seconds):

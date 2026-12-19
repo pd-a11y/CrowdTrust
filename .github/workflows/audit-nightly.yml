@@ -4,11 +4,14 @@ name: Nightly audit check
 # readiness list asks that it pass seven nights in a row before the user test (item 10). Every
 # night at 01:30 Malaysian time (17:30 UTC), well after the daily job anchors the day at 00:10
 # (SCHEDULE_CHAIN_DAILY), the outsider's check (tools/verify_audit.py, 4.1.8) runs as anyone
-# could: steps 1 to 3 on the example post the website shows, step 4 on the whole log up to
-# yesterday, against the public API and a Sepolia node.
+# could, against the public API and a Sepolia node, on the contract in use: steps 1 to 3 on the
+# example post the website shows, step 4 on yesterday's own tree (figure 4.13) against every
+# DayRecorded event the contract holds for that day. More than one fails it: the service records
+# a day's root once on a contract.
 #
 # The node's address holds the provider's key, so it is the GitHub Actions secret SEPOLIA_RPC_URL,
-# never a line of config/prod.env. Nothing is checked while GCP_PROJECT_ID, VITE_API_BASE_URL,
+# never a line of config/prod.env, and its parts are masked in the log as well as the whole of it
+# (the check's step). Nothing is checked while GCP_PROJECT_ID, VITE_API_BASE_URL,
 # CHAIN_CONTRACT_ADDRESS, CHAIN_FIRST_BLOCK or VITE_EXAMPLE_POST_ID is empty. A failing check fails
 # the run, and that is the notification; the script's output goes to the run's summary, and
 # nothing else is kept.
@@ -46,7 +49,7 @@ jobs:
       - name: The backend's packages, which the check's script imports
         if: steps.config.outputs.configured == 'true'
         run: python -m pip install -r backend/requirements.txt
-      - name: Steps 1 to 4 of figure 4.14, for yesterday in Malaysia
+      - name: Steps 1 to 4 of figure 4.9, for yesterday in Malaysia
         if: steps.config.outputs.configured == 'true'
         env:
           SEPOLIA_RPC_URL: ${{ secrets.SEPOLIA_RPC_URL }}
@@ -55,31 +58,36 @@ jobs:
             echo "::error::the secret SEPOLIA_RPC_URL is not set: add a Sepolia node's address to the repository's secrets"
             exit 1
           fi
-          # One --contract per contract of the record, oldest first (CHAIN_AUDIT_CONTRACTS, or
-          # the one in use while that is empty).
-          contracts=()
-          while read -r contract; do
-            contracts+=(--contract "$contract")
-          done < <(python infra/config.py audit-contracts | tr -d '\r')
-          # The events are read from the first contract's deployment block, a span of blocks a
-          # query: CHAIN_LOG_SPAN, the most the node in use takes, or the script's default span
-          # while that is empty.
+          # GitHub masks a secret only whole, and the HTTP library's errors quote the node's host,
+          # path and query apart when a connection fails: each part, as given and as the library
+          # sends it (backend/adapters/rpc_url.py), is masked as well before anything else prints.
+          python - <<'MASKS'
+          import os
+          from backend.adapters.rpc_url import pieces
+          for piece in pieces(os.environ["SEPOLIA_RPC_URL"]):
+              piece = piece.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::add-mask::{piece}")
+          MASKS
+          # One contract a run (4.2.5.4): the one in use, whose events are read from its deployment
+          # block, CHAIN_FIRST_BLOCK, a span of blocks a query: CHAIN_LOG_SPAN, the most the node in
+          # use takes, or the script's default span while that is empty. An entry of the example
+          # post recorded on an earlier contract is printed as recorded there and fails no step.
           reads=(--from-block "$CHAIN_FIRST_BLOCK")
           if [ -n "${CHAIN_LOG_SPAN:-}" ]; then
             reads+=(--span "$CHAIN_LOG_SPAN")
           fi
           status=0
           python tools/verify_audit.py --api "$VITE_API_BASE_URL" --rpc "$SEPOLIA_RPC_URL" \
-            "${contracts[@]}" "${reads[@]}" "$VITE_EXAMPLE_POST_ID" \
+            --contract "$CHAIN_CONTRACT_ADDRESS" "${reads[@]}" "$VITE_EXAMPLE_POST_ID" \
             > "$RUNNER_TEMP/audit.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/audit.txt"
-          # The summary takes the script's own lines only: an error's text could hold the node's
-          # address, which the log masks as a secret.
+          # The summary takes the script's own lines only, never an error's text, which could
+          # quote the node's address or its parts.
           {
             echo "## Nightly audit check"
             echo ""
             echo '```'
-            grep -E '^(step [0-9]|late:|restore:|PASS|FAIL)' "$RUNNER_TEMP/audit.txt" \
+            grep -E '^(step [0-9]|late:|PASS|FAIL)' "$RUNNER_TEMP/audit.txt" \
               || echo "The check stopped before its steps: see the run's log."
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

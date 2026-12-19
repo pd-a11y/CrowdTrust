@@ -86,7 +86,7 @@ def post(post_id="x:1", **extra):
             "model_version": "stub-0",
         },
         "crowd": {"n_eff": 0.0, "weight_level": "low"},
-        "k_post": "ab" * 32,
+        "post_key": "ab" * 32,
     }
     return PostRecord(**{**base, **extra})
 
@@ -399,13 +399,7 @@ def test_the_days_queries_and_the_anchors(store):
     assert store.history_closed_on("2026-10-13") == []
     assert store.first_history_day() == "2026-10-11"
 
-    anchor = DayAnchor(
-        day="2026-10-11",
-        leaves_before=0,
-        entry_count=2,
-        merkle_root="f" * 64,
-        subtree_hashes=["e" * 64],
-    )
+    anchor = DayAnchor(day="2026-10-11", entry_count=2, merkle_root="f" * 64)
     store.put_anchor(anchor)
     store.put_anchor(replace(anchor, day="2026-10-13"))
     store.put_anchor(replace(anchor, day="2026-10-12", tx_hash="0xab"))
@@ -418,8 +412,9 @@ def test_the_days_queries_and_the_anchors(store):
 
 
 def test_an_older_anchor_and_entry_still_read(store):
-    """4.1.4: an anchor written with `days`, `computed_at` and `batch_id`, and an entry with
-    `closed_day`, read without them."""
+    """4.1.4: an anchor written with `days`, `computed_at` and `batch_id`, and with the
+    `leaves_before` and `subtree_hashes` of the log that one tree a day replaced (figure 4.13),
+    and an entry with `closed_day`, read without them."""
     old = {
         "day": "2026-10-11",
         "days": ["2026-10-11"],
@@ -433,10 +428,41 @@ def test_an_older_anchor_and_entry_still_read(store):
         "recorded_at": None,
     }
     put_document(store, "day_anchors", "2026-10-11", old)
-    assert store.get_anchor("2026-10-11") == DayAnchor("2026-10-11", 0, 1, "f" * 64, ["f" * 64])
+    assert store.get_anchor("2026-10-11") == DayAnchor("2026-10-11", 1, "f" * 64)
     closed = replace(entry("x:1", 1), entry_hash="1" * 64)
     put_document(store, "history", "x:1__1", {**asdict(closed), "closed_day": "2026-10-11"})
     assert store.get_entry("x:1", 1) == closed
+
+
+def test_a_posts_pseudonym_is_kept_in_its_document_and_none_is_made_on_reading(store):
+    """4.1.8.5: the pseudonym is a field of the post document. A document stored without it, as
+    before it was kept there, reads "" and not a key made on reading, so no entry of that post
+    is ever closed under a pseudonym the post never had."""
+    store.put_post(post(post_key="cd" * 32))
+    assert store.get_post("x:1").post_key == "cd" * 32
+    older = asdict(post("x:2"))
+    del older["post_key"]
+    put_document(store, "posts", "x:2", {**older, "k_post": "ef" * 32})
+    record = store.get_post("x:2")
+    assert record.post_key == "" and not hasattr(record, "k_post")
+    assert record.post == post("x:2").post
+
+
+def test_an_entry_keeps_the_parameters_version_of_its_blend(store):
+    """4.1.4.7: the version of the parameters behind an entry's score is stored with the entry;
+    the day's open votes entry, written again at each vote merged into it, keeps the version of
+    the last write; an entry stored before the version was kept reads None."""
+    first = replace(entry("x:1", 1, "first_check"), params_version="params-1", entry_hash="1" * 64)
+    store.append_history(first)
+    opened = replace(entry("x:1", 2, "votes", "open"), params_version="params-1")
+    store.append_history(opened)
+    store.put_entry(replace(opened, after=55, real_votes=1, params_version="params-2"))
+    assert store.get_entry("x:1", 1) == first
+    assert [e.params_version for e in store.entries_of("x:1")] == ["params-1", "params-2"]
+    older = asdict(replace(entry("x:2", 1, "first_check"), entry_hash="2" * 64))
+    del older["params_version"]
+    put_document(store, "history", "x:2__1", older)
+    assert store.get_entry("x:2", 1).params_version is None
 
 
 def put_document(store, collection, key, data):
@@ -835,8 +861,8 @@ def erasable(store):
 
 def test_erasing_a_post_leaves_five_field_tombstones_under_random_keys(store):
     """C.3: each entry becomes {day, post_key, seq, entry_hash, erased} under 32 random hex
-    characters, the open one closed first; the post, its k_post and its votes are gone; the
-    other post keeps everything."""
+    characters, the open one closed first; the post, with its post_key, and its votes are gone;
+    the other post keeps everything."""
     erasable(store)
     leaves_before = [(e.post_key, e.seq) for e in store.history_closed_on("2026-10-11")]
     assert store.erase_post("x:1", closing) == 2

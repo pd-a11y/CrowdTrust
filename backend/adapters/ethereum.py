@@ -7,7 +7,8 @@ are EIP-1559; a replacement raises both fees by a quarter per bump, above the te
 The same client reads the events back for the outsider's check, with no key at all, from the block
 the contract was deployed in to the latest one, a fixed span of blocks a query (`pages`): one
 read of the range for both events, its queries spaced out, and a query the node refuses for its
-rate (HTTP 429) or fails (HTTP 5xx) asked again a bounded number of times (`_read`).
+rate (HTTP 429) or fails (HTTP 5xx) asked again a bounded number of times (`_read`). The check
+also asks, the same way, which contract a transaction went to (`sent_to`).
 """
 
 import email.utils
@@ -23,6 +24,7 @@ from typing import Any
 
 from ..metrics import record_call
 from .chain import ChainError, NonceUsed, Receipt, Record, Signed, Underpriced
+from .rpc_url import leave_out_of_logs, without_url
 
 ARTIFACT = pathlib.Path(__file__).resolve().parents[2] / "docs" / "chain" / "CrowdTrustAudit.json"
 FEE_BUMP = 1.25
@@ -31,7 +33,8 @@ GWEI = 10**9
 # The blocks one query for event logs covers. Most hosted nodes take this many blocks in one query;
 # some free plans take far fewer, and the tools that read the logs take a smaller number (--span).
 LOG_SPAN = 2_000
-# The reads of the event logs only, not the recorder's calls. A query starts READ_INTERVAL_S at
+# The reads only (`_read`: the event logs, the head they are read up to, and where a transaction
+# went), not the recorder's calls. A query starts READ_INTERVAL_S at
 # least after the start of the one before: a node's limit is the whole account's, which the
 # service shares. A query the node refuses for its rate (HTTP 429) or fails (HTTP 5xx) is asked
 # again, READ_ATTEMPTS queries in all, after pauses drawn between half and one and a half times a
@@ -58,7 +61,7 @@ def retry_after_s(value: str | None, now: datetime | None = None) -> float | Non
     except ValueError:
         try:
             when = email.utils.parsedate_to_datetime(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # a year, an hour or a zone out of range
             return None
         when = when if when.tzinfo else when.replace(tzinfo=UTC)
         seconds = (when - (now or datetime.now(UTC))).total_seconds()
@@ -122,12 +125,14 @@ class EthereumChain:
         read_attempts: int = READ_ATTEMPTS,
         web3_retries: bool = True,
     ):
-        """`first_block`, `log_span`, `read_interval_s` and `read_attempts` serve only the reads
-        of the events: the block the contract was deployed in (no event is older), the blocks of
-        one query, the least time from the start of one query to the next, and the queries one
-        span may take (`_read`). With `web3_retries` False, web3 does not ask a failed request
-        again itself (five times within about two seconds, whatever the node's Retry-After): the
-        tools' readers turn it off, since their reads ask again as `_read` says."""
+        """`first_block` and `log_span` serve only the reads of the events: the block the
+        contract was deployed in (no event is older) and the blocks of one query.
+        `read_interval_s` and `read_attempts` serve those reads and `sent_to`: the least time from
+        the start of one query to the next, and the times one query may be asked (`_read`). With
+        `web3_retries` False, web3 does not ask a failed request again itself (five times within
+        about two seconds, whatever the node's Retry-After): the tools' readers turn it off, since
+        their reads ask again as `_read` says. The errors leave out `rpc_url`, which holds the
+        provider's key, and so do the HTTP library's own log records (rpc_url.py)."""
         from eth_account import Account
         from web3 import HTTPProvider, Web3
 
@@ -142,6 +147,8 @@ class EthereumChain:
         self.sleep, self.clock = time.sleep, time.monotonic
         self._last_query: float | None = None
         self._events: tuple[list[dict], list[dict]] = ([], [])
+        self._rpc_url = rpc_url
+        leave_out_of_logs(rpc_url)
         self._read_to: int | None = None  # the last block read so far
         retries = {} if web3_retries else {"exception_retry_configuration": None}
         self.w3 = w3 or Web3(
@@ -166,9 +173,13 @@ class EthereumChain:
             raise
         except Exception as error:  # web3, requests, the node: table 4.9's one answer
             record_call("chain", started, "error")
-            raise ChainError(f"{type(error).__name__}: {error}") from error
+            raise ChainError(self._said(error)) from error
         record_call("chain", started)
         return result
+
+    def _said(self, error: BaseException) -> str:
+        """An error's type and text, without the node's URL."""
+        return without_url(f"{type(error).__name__}: {error}", self._rpc_url)
 
     def _signer(self):
         if self.account is None:
@@ -245,7 +256,7 @@ class EthereumChain:
                 record_call("chain", started, "nonce_used")
                 raise NonceUsed(str(error)) from error
             record_call("chain", started, "error")
-            raise ChainError(f"{type(error).__name__}: {error}") from error
+            raise ChainError(self._said(error)) from error
         record_call("chain", started)
 
     def receipt(self, tx_hash: str) -> Receipt | None:
@@ -288,6 +299,25 @@ class EthereumChain:
         """Every DayRecorded event, in block order."""
         return list(self._read_events()[1])
 
+    def sent_to(self, tx_hash: str) -> str | None:
+        """The address the transaction `tx_hash` was sent to, in lowercase hex, or None when the
+        node does not know the transaction (or it created a contract, and went to no address).
+        The outsider's check reads one contract at a time (4.2.5.4): it asks this for an entry,
+        or a day's root, whose event the contract does not hold, to tell one recorded on another
+        contract from one that is missing. One query of the reads, spaced and asked again as
+        `_read` says."""
+        from web3.exceptions import TransactionNotFound
+
+        def get():
+            try:
+                found = self.w3.eth.get_transaction(tx_hash)
+            except TransactionNotFound:
+                return None
+            to = found.get("to") if found is not None else None
+            return str(to).lower() if to else None
+
+        return self._read(lambda: self._guard(get), "eth_getTransactionByHash")
+
     def _read_events(self) -> tuple[list[dict], list[dict]]:
         """Every ScoreRecorded event, of every post, and every DayRecorded event, each in block
         order, both from the same queries. The client keeps what it has read: a later read asks
@@ -296,7 +326,7 @@ class EthereumChain:
         that fails adds nothing, so the next one reads those blocks again."""
         kinds = (self.contract.events.ScoreRecorded(), self.contract.events.DayRecorded())
         by_topic = {kind.topic.lower(): kind for kind in kinds}
-        head = self._read(self.head)
+        head = self._read(self.head, "eth_blockNumber")
         first = (
             self.first_block if self._read_to is None else max(self.first_block, self._read_to + 1)
         )
@@ -326,7 +356,9 @@ class EthereumChain:
         the events."""
         logs = []
         for first, last in pages(first_block, head, self.log_span):
-            logs += self._read(lambda first=first, last=last: self._query(topics, first, last))
+            logs += self._read(
+                lambda first=first, last=last: self._query(topics, first, last), "eth_getLogs"
+            )
         return logs
 
     def _query(self, topics: list[str], first: int, last: int) -> list:
@@ -340,14 +372,17 @@ class EthereumChain:
         }
         return self._guard(lambda: self.w3.eth.get_logs(params))
 
-    def _read(self, call: Callable[[], Any]) -> Any:
-        """One query of a read of the events, `call`, started `read_interval_s` at least after
-        the one before. A query the node refuses for its rate or fails (`refusal`) is asked again
-        after a pause, as READ_ATTEMPTS's comment says, `read_attempts` queries at most. Any other
-        failure, the last refusal, or a Retry-After over RETRY_AFTER_MAX_S is the ChainError at
-        once, so a node that keeps refusing still fails the read. The refusals of a query that is
-        answered in the end are logged, so a run's log tells a node that refuses at random from
-        one that does not answer at all."""
+    def _read(self, call: Callable[[], Any], method: str) -> Any:
+        """One query of the reads, `call`, the JSON-RPC `method` it sends: a span of the event
+        logs (eth_getLogs), the head they are read up to (eth_blockNumber), or the transaction
+        whose contract `sent_to` asks for (eth_getTransactionByHash). It starts `read_interval_s`
+        at least after the one before. A query the node refuses for its rate or fails
+        (`refusal`) is asked again after a pause, as READ_ATTEMPTS's comment says,
+        `read_attempts` queries at most. Any other failure, the last refusal, or a Retry-After
+        over RETRY_AFTER_MAX_S is the ChainError at once, so a node that keeps refusing still
+        fails the read. The refusals of a query that is answered in the end are logged with its
+        method, so a run's log tells a node that refuses at random from one that does not answer
+        at all, and which of its queries the node refused."""
         refusals, status = 0, None
         while True:
             self._pace()
@@ -365,15 +400,19 @@ class EthereumChain:
                     message = f"{error} (the node asks for a pause of {asked:g} s)"
                     raise ChainError(message) from error
                 backoff = min(READ_BACKOFF_S * 2 ** (refusals - 1), READ_PAUSE_MAX_S)
-                self.sleep(max(random.uniform(0.5 * backoff, 1.5 * backoff), asked or 0.0))
+                pause = max(random.uniform(0.5 * backoff, 1.5 * backoff), asked or 0.0)
             else:
                 if refusals:
                     log.warning(
-                        "refused before it was answered, one log query: HTTP %d, times: %d",
+                        "refused before it was answered, one %s query: HTTP %d, times: %d",
+                        method,
                         status,
                         refusals,
                     )
                 return answer
+            # Out of the except block: an interrupt during the pause would carry the refusal, whose
+            # cause quotes the node's URL whole, into its traceback.
+            self.sleep(pause)
 
     def _pace(self) -> None:
         """Waits until `read_interval_s` has passed since the start of the read's last query."""

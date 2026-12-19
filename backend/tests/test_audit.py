@@ -1,8 +1,8 @@
-"""4.1.8 and 4.3.6: the canonical form, the hash chain and the Merkle log, against RFC 6962's test
-vectors and as properties over random logs."""
+"""4.1.8 and 4.3.6: the canonical form and the hash chain, as properties over random objects, and
+a day's Merkle tree against RFC 6962's test vectors (each day's tree against an independent
+implementation is in test_daily_roots)."""
 
 import hashlib
-import hmac
 import json
 
 from hypothesis import given, settings
@@ -11,15 +11,11 @@ from hypothesis import strategies as st
 from backend.pipeline.audit import (
     EMPTY_ROOT,
     ZERO,
-    MerkleLog,
     audit_fields,
     canonical,
-    consistency_proof,
     entry_hash,
     merkle_root,
-    post_key,
     unix_seconds,
-    verify_consistency,
 )
 
 # The inputs and roots of RFC 6962's reference implementation (certificate-transparency's
@@ -60,49 +56,15 @@ ENTRY = {
 }
 KEY = "cd" * 32
 
-leaves = st.lists(st.binary(min_size=32, max_size=32), min_size=1, max_size=2000)
 property_settings = settings(max_examples=60, deadline=None, derandomize=True)
 
 
 def test_the_roots_of_rfc_6962s_test_vectors():
+    """A day without entries has the empty tree's root, SHA-256 of the empty string (4.1.8.7)."""
     assert merkle_root([]) == EMPTY_ROOT
     assert EMPTY_ROOT.hex() == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    log = MerkleLog()
     for n, root in enumerate(ROOTS, start=1):
         assert merkle_root(LEAVES[:n]).hex() == root
-        log.append(LEAVES[n - 1])
-        assert log.root().hex() == root and log.count == n
-
-
-@given(leaves, st.data())
-@property_settings
-def test_the_incremental_root_equals_the_full_rebuild_for_any_split_into_days(all_leaves, data):
-    cuts = sorted(set(data.draw(st.lists(st.integers(1, len(all_leaves)), max_size=12))))
-    log = MerkleLog()
-    previous_count, previous_root = 0, EMPTY_ROOT
-    for end in cuts + [len(all_leaves)]:
-        for leaf in all_leaves[log.count : end]:
-            log.append(leaf)
-        assert log.root() == merkle_root(all_leaves[:end])
-        restored = MerkleLog.from_hex(log.count, log.to_hex())
-        assert restored.root() == log.root() and restored.count == log.count
-        # Each day's log extends the previous day's: RFC 6962's consistency proof checks out.
-        if previous_count and previous_count < end:
-            proof = consistency_proof(previous_count, all_leaves[:end])
-            assert verify_consistency(previous_count, end, previous_root, log.root(), proof)
-            assert not verify_consistency(previous_count, end, log.root(), log.root(), proof)
-        previous_count, previous_root = end, log.root()
-
-
-def test_a_consistency_proof_rejects_a_rewritten_earlier_log():
-    first, second = LEAVES[:3], LEAVES[:5]
-    proof = consistency_proof(3, second)
-    assert verify_consistency(3, 5, merkle_root(first), merkle_root(second), proof)
-    rewritten = merkle_root([LEAVES[0], LEAVES[1], LEAVES[7]])
-    assert not verify_consistency(3, 5, rewritten, merkle_root(second), proof)
-    assert not verify_consistency(3, 5, merkle_root(first), merkle_root(second), proof[:-1])
-    assert verify_consistency(3, 3, merkle_root(first), merkle_root(first), [])
-    assert verify_consistency(0, 3, EMPTY_ROOT, merkle_root(first), [])
 
 
 def test_the_canonical_form_is_a_fixed_point_and_every_field_changes_the_hash():
@@ -138,12 +100,14 @@ def test_canonicalising_any_flat_object_is_a_fixed_point(obj):
     assert canonical(json.loads(text)) == text
 
 
-def test_the_post_key_needs_both_the_post_and_its_key():
-    key = post_key("hmac-secret", "x:1845000000000000000", "ab" * 32)
-    expected = hmac.new(b"hmac-secret", b"x:1845000000000000000" + b"ab" * 32, "sha256").hexdigest()
-    assert key == expected and len(key) == 64
-    assert post_key("hmac-secret", "x:1845000000000000000", "cd" * 32) != key
-    assert post_key("another", "x:1845000000000000000", "ab" * 32) != key
+def test_the_parameters_version_of_an_entry_is_no_part_of_its_hash():
+    """4.1.4.7: an entry keeps the params_version of its blend beside the canonical form, which
+    stays at version 1 with its twelve fields."""
+    fields = audit_fields(ENTRY, KEY)
+    for version in ("params-0", "params-1", None):
+        kept = audit_fields({**ENTRY, "params_version": version}, KEY)
+        assert kept == fields and entry_hash(kept) == entry_hash(fields)
+    assert "params_version" not in fields and fields["v"] == 1 and len(fields) == 12
 
 
 def test_at_goes_on_the_chain_as_whole_utc_seconds():

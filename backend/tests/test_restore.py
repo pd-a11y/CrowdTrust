@@ -2,16 +2,19 @@
 on the in-process chain and the memory store: the restore drill as far as it runs without a cloud.
 
 The database is put back to an earlier copy and the service records on a new contract from then
-on. The Merkle log is not restarted: it goes on from the last anchor the restored database holds.
-The new contract's first day is the day after the last one on which the old contract's root and
-the database's anchor agree. Checked here: what each contract
-receives; the outsider's check (4.1.8) across both contracts, and its failure with either alone;
-tools/lost_entries.py, which lists the entries the restore lost from the old contract's events;
-and the invariants a restore must not break (I1, I2, I6).
+on. Each day has a tree of its own (figure 4.13), so the restored database anchors the days after
+its last anchor from their own leaves, and nothing joins the two contracts (4.2.5.4): the
+outsider's check reads one contract a run, the days before the backup against the old contract and
+the new one from its first day. Checked here: what each contract receives; the outsider's check on
+each contract, where an entry or a day's root recorded on the other is reported and fails nothing,
+and an event missing from the contract its transaction went to fails; tools/lost_entries.py, which
+lists the entries the restore lost from the old contract's events and the days whose root it
+superseded; and the invariants a restore must not break (I1, I2, I6).
 
 One fake node carries both contracts, so the wallet's nonces and the receipts are shared, as on
-Sepolia: a transaction signed for a contract names it, and each event keeps the contract it came
-from. The memory store's collections are plain dictionaries, so a copy of them is the backup.
+Sepolia: a transaction signed for a contract names it, each event keeps the contract it came from,
+and the node says which contract a transaction went to. The memory store's collections are plain
+dictionaries, so a copy of them is the backup.
 """
 
 import contextlib
@@ -26,15 +29,8 @@ import pytest
 
 from backend.adapters.chain import ChainError, FakeChain
 from backend.adapters.memory_store import MemoryStore
-from backend.pipeline.audit import ZERO
-from backend.pipeline.verify import (
-    Segment,
-    lost_after_restore,
-    malaysian_day,
-    roots_by_segment,
-    segment_of,
-    superseded_roots,
-)
+from backend.pipeline.audit import ZERO, leaf_hash, merkle_root
+from backend.pipeline.verify import malaysian_day
 from tools import admin, lost_entries
 from tools import verify_audit as script
 
@@ -43,7 +39,7 @@ from .invariants import SETTLED_BY_HAND, check_invariants
 from .test_chain import Clock, checked, confirm, in_flight, make, run
 from .test_removal import Reader
 
-OLD, NEW = "0xA", "0xB"
+OLD, NEW = "0x" + "0a" * 20, "0x" + "0b" * 20
 DAY_1, DAY_2, DAY_3, DAY_4 = "2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"
 
 
@@ -52,11 +48,13 @@ DAY_1, DAY_2, DAY_3, DAY_4 = "2026-11-07", "2026-11-08", "2026-11-09", "2026-11-
 
 class Node(FakeChain):
     """A fake node that knows which contract each transaction was signed for: every broadcast is
-    logged with its contract, and every event it mines keeps it under `to`."""
+    logged with its contract, every event it mines keeps it under `to`, and `sent_to` gives it
+    for every transaction mined."""
 
     def __init__(self):
         super().__init__()
         self.sent: list[tuple[str, str]] = []
+        self.to: dict[str, str] = {}
 
     def broadcast(self, raw: str) -> None:
         super().broadcast(raw)
@@ -66,8 +64,13 @@ class Node(FakeChain):
         contract_of = {tx_hash: payload["to"] for tx_hash, payload in self.mempool.values()}
         first = len(self.events)
         super().mine(at)
+        self.to.update(contract_of)
         for event in self.events[first:]:
             event["to"] = contract_of[event["tx_hash"]]
+
+    def sent_to(self, tx_hash: str) -> str | None:
+        self._fail()
+        return self.to.get(tx_hash)
 
 
 class Contract:
@@ -90,7 +93,8 @@ class Contract:
 
 
 class ContractEvents:
-    """What a reader of one contract sees on the node: only that contract's events."""
+    """What a reader of one contract sees on the node: only that contract's events, and where
+    any transaction went."""
 
     def __init__(self, node: Node, address: str):
         self.node, self.address = node, address
@@ -99,9 +103,18 @@ class ContractEvents:
     def events(self) -> list[dict]:
         return [e for e in self.node.events if e["to"] == self.address]
 
+    def sent_to(self, tx_hash: str) -> str | None:
+        return self.node.sent_to(tx_hash)
+
 
 def reader_of(node: Node, address: str) -> Reader:
     return Reader(ContractEvents(node, address))
+
+
+def roots_on(node: Node, address: str) -> list[tuple]:
+    """Each DayRecorded event of one contract as (day, count, root), in the contract's order."""
+    events = reader_of(node, address).day_events()
+    return [(e["day"], e["entryCount"], e["merkleRoot"]) for e in events]
 
 
 # ---- the backup and the restore of the memory store
@@ -219,13 +232,11 @@ def fetcher(client):
     return fetch
 
 
-def verify(client, node, post_id, contracts, day=DAY_4):
-    """tools/verify_audit.py for one post up to `day`, with these --contract values."""
-    argv = [post_id, "--day", day]
-    for contract in contracts:
-        argv += ["--contract", contract]
-    readers = {address: reader_of(node, address) for address in (OLD, NEW)}
-    return scripted(script, argv, fetch=fetcher(client), readers=readers, now=None)
+def verify(client, node, post_id, contract, day):
+    """tools/verify_audit.py for one post and one day, against one contract."""
+    argv = [post_id, "--day", day, "--contract", contract]
+    reader = reader_of(node, contract)
+    return scripted(script, argv, fetch=fetcher(client), reader=reader, now=None)
 
 
 def failed_steps(output: str) -> set[int]:
@@ -265,10 +276,9 @@ def test_after_a_restore_the_new_contract_takes_every_entry_and_root_the_databas
 ):
     """4.2.5: nothing new goes to the old contract after the restore, except that the
     transaction in flight in the backup is settled from its receipt there; every entry pending in
-    the backup and every entry written after the restore goes to the new contract; the days from
-    the new contract's first day on have their roots there, the log's count going on from the
-    backup's last anchor."""
-    client, node, clock, store, copied, posts = drill(in_flight_at_backup)
+    the backup and every entry written after the restore goes to the new contract; the days the
+    restored database anchors have their roots there, each the tree of the day's own leaves."""
+    client, node, clock, store, _, posts = drill(in_flight_at_backup)
     flight = in_flight(client)  # the backup's
     flight_keys = {(k["post_id"], k["seq"]) for k in flight.entries} if flight else set()
     pending = {(e.post_id, e.seq) for e in store.pending_entries(100)}
@@ -290,11 +300,14 @@ def test_after_a_restore_the_new_contract_takes_every_entry_and_root_the_databas
         assert settled.entry_hash not in new_hashes
 
     roots = reader_of(node, NEW).day_events()
-    assert [(e["day"], e["entryCount"]) for e in roots] == [
-        (20261109, store.get_anchor(DAY_3).entry_count),
-        (20261110, store.get_anchor(DAY_4).entry_count),
+    assert [(e["day"], e["entryCount"], e["merkleRoot"]) for e in roots] == [
+        (20261109, len(CHECKS_OF_DAY_3), store.get_anchor(DAY_3).merkle_root),
+        (20261110, store.get_anchor(DAY_4).entry_count, store.get_anchor(DAY_4).merkle_root),
     ]
-    assert store.get_anchor(DAY_3).leaves_before == copied["day_anchors"][DAY_2]["entry_count"]
+    for day in (DAY_3, DAY_4):
+        leaves = [leaf_hash(entry.entry_hash) for entry in store.history_closed_on(day)]
+        anchor = store.get_anchor(day)
+        assert (anchor.entry_count, anchor.merkle_root) == (len(leaves), merkle_root(leaves).hex())
     assert all(entry["chain_status"] == "on_chain" for entry in store.history.values())
     for post_id in (posts["buses"], posts["pasted"], *posts["day_3"], posts["schools"]):
         invariants_hold(store, post_id)
@@ -303,36 +316,92 @@ def test_after_a_restore_the_new_contract_takes_every_entry_and_root_the_databas
 
 
 @pytest.mark.parametrize("in_flight_at_backup", [False, True])
-def test_the_outsiders_check_passes_with_both_contracts_and_fails_with_either_alone(
-    in_flight_at_backup,
-):
-    """4.1.8 after a restore: with the old contract and the new one from its first day, the four
-    steps pass for each post, and what the old contract holds from that day on is printed (the
-    lost entry, the superseded root) without failing anything; with one contract, the entries
-    and days the other holds fail steps 2 and 4."""
+def test_the_outsiders_check_passes_on_each_contract_for_the_days_it_holds(in_flight_at_backup):
+    """4.2.5.4: the check reads one contract a run. Against the old contract for the days before
+    the backup and against the new one from its first day, the four steps pass for every post; an
+    entry or a day's root recorded on the other contract is reported with that contract's
+    address and fails nothing. Nothing joins the two contracts: the day the restore superseded
+    fails against the old contract, whose root for it counts the entry the restore lost."""
     client, node, clock, store, _, posts = drill(in_flight_at_backup)
     go_on(client, node, clock, posts)
-    both = [OLD, f"{NEW}@{DAY_3}"]
-    for post_id in (posts["buses"], posts["pasted"], posts["schools"]):
-        code, output = verify(client, node, post_id, both)
-        assert code == 0, output
-    code, output = verify(client, node, posts["buses"], both)
-    notes = [line for line in output.splitlines() if line.startswith("restore: ")]
-    assert len(notes) == 2, output
-    assert "no longer in the history" in notes[0] and notes[0].startswith(f"restore: {DAY_3}")
-    assert notes[1] == f"restore: {DAY_3}: the root on {OLD} was superseded by the restore"
-    assert output.endswith("PASS: every step checks out\n")
+    for post_id in (posts["buses"], posts["pasted"], *posts["day_3"], posts["schools"]):
+        for contract, day in ((OLD, DAY_1), (OLD, DAY_2), (NEW, DAY_3), (NEW, DAY_4)):
+            code, output = verify(client, node, post_id, contract, day)
+            assert code == 0, output
 
-    for alone in ([OLD], [NEW]):
-        code, output = verify(client, node, posts["buses"], alone)
-        assert code == 1 and failed_steps(output) == {2, 4}, output
+    code, output = verify(client, node, posts["buses"], OLD, DAY_2)
+    last = store.entries_of(posts["buses"])[-1]
+    assert f"step 2 ok   seq {last.seq}: recorded on another contract, {NEW}" in output
+    assert "restore" not in output and output.endswith("PASS: every step checks out\n")
+    code, output = verify(client, node, posts["buses"], NEW, DAY_2)
+    assert code == 0, output
+    assert f"step 2 ok   seq 1: recorded on another contract, {OLD}" in output
+    assert f"step 4 ok   {DAY_2}: recorded on another contract, {OLD}" in output
+
+    code, output = verify(client, node, posts["buses"], OLD, DAY_3)
+    assert code == 1 and failed_steps(output) == {4}, output
+    assert f"step 4 FAIL {DAY_3}: the chain's root differs" in output
+
+
+def test_an_event_missing_from_the_contract_its_transaction_went_to_fails():
+    """4.2.5.4: for an entry or a day's root whose event the contract does not hold, the script
+    asks the node where its transaction went. Only a transaction the node places on another
+    contract is reported and passes: one the node does not know, or one sent to this contract
+    without its event, fails step 2 for an entry and step 4 for a day."""
+    client, node, clock, store, _, posts = drill(in_flight_at_backup=False)
+    go_on(client, node, clock, posts)
+    buses = posts["buses"]
+    last = store.entries_of(buses)[-1]
+    assert node.sent_to(last.tx_hash) == NEW
+    missing = f"step 2 FAIL seq {last.seq}: no ScoreRecorded event on this contract"
+
+    # A transaction the node does not know.
+    key = f"{buses}__{last.seq}"
+    store.history[key]["tx_hash"] = "0x" + "99" * 32
+    code, output = verify(client, node, buses, OLD, DAY_2)
+    assert code == 1 and failed_steps(output) == {2} and missing in output, output
+    store.history[key]["tx_hash"] = last.tx_hash
+    assert verify(client, node, buses, OLD, DAY_2)[0] == 0
+
+    # Sent to this contract, without its event there.
+    node.events = [e for e in node.events if e.get("entryHash") != last.entry_hash]
+    code, output = verify(client, node, buses, NEW, DAY_3)
+    assert code == 1 and failed_steps(output) == {2} and missing in output, output
+
+    # A day's root sent to this contract, without its DayRecorded there.
+    assert verify(client, node, posts["schools"], NEW, DAY_4)[0] == 0
+    node.events = [e for e in node.events if (e["to"], e.get("day")) != (NEW, 20261110)]
+    code, output = verify(client, node, posts["schools"], NEW, DAY_4)
+    assert code == 1 and failed_steps(output) == {4}, output
+    assert f"step 4 FAIL {DAY_4}: no DayRecorded event on this contract" in output
+
+
+def test_a_second_root_for_the_day_on_the_contract_fails_step_four():
+    """The script reads every DayRecorded the contract holds for the day: the service records a
+    day's root once on a contract, so a second one fails step 4 even after the day's own root."""
+    client, node, clock, store, _, posts = drill(in_flight_at_backup=False)
+    go_on(client, node, clock, posts)
+    assert verify(client, node, posts["schools"], NEW, DAY_4)[0] == 0
+    [own] = [e for e in node.events if (e["to"], e.get("day")) == (NEW, 20261110)]
+    node.events.append({**own, "merkleRoot": "0x" + "ee" * 32})
+    code, output = verify(client, node, posts["schools"], NEW, DAY_4)
+    assert code == 1 and failed_steps(output) == {4}, output
+    assert (
+        f"step 4 FAIL {DAY_4}: this contract holds 2 roots for the day, and the service records one"
+        in output
+    )
+    assert f"step 4 ok   {DAY_4}: the chain's root matches" in output
+    assert f"step 4 FAIL {DAY_4}: the chain's root differs" in output
 
 
 def test_lost_entries_lists_what_the_old_contract_holds_and_the_database_lost():
     """4.2.5, the third layer: the tool lists exactly the entries recorded on the old contract
-    after the backup, with the totals their events carry; the day whose root the new contract
-    holds instead; and the new contract's first day, here the day after the backup's last
-    anchor. Run before the jobs go on or after, it says the same."""
+    after the backup, with the totals their events carry, and the day whose root the new contract
+    holds instead, each day compared with that day's anchor alone. Here every entry the backup
+    holds is closed and day 3 lost an entry, so the run before the jobs go on and the run after
+    list the same entries and the same day: the database has no anchor of day 3 at first, and
+    then one with the day's leaves without the lost entry. It names no first day: the new
+    contract is checked from its first DayRecorded."""
     client, node, clock, store, copied, posts = drill(in_flight_at_backup=False)
     service = client.app.state.service
     argv = ["--contract", OLD, "--since", DAY_3]
@@ -351,9 +420,9 @@ def test_lost_entries_lists_what_the_old_contract_holds_and_the_database_lost():
     assert "real 3  fake 0  votes" in votes
     assert parks.startswith(f"{DAY_4}  ") and "real 0  fake 0  first_check" in parks
     superseded = lines[lines.index("Days whose root the new contract will hold instead:") + 1]
-    assert superseded.startswith(f"{DAY_3}  count ") and "no anchor of the day" in superseded
+    assert superseded.startswith(f"{DAY_3}  count 4,") and "no anchor of the day" in superseded
     assert "1 days superseded." in lines
-    assert f"The new contract's first day: {DAY_3}" in lines
+    assert lines[-1] == "(nothing written)" and not [line for line in lines if "first day" in line]
 
     # An earlier --since: the entries of the days after it that the database still holds are
     # found under their own days, and are not losses.
@@ -361,13 +430,57 @@ def test_lost_entries_lists_what_the_old_contract_holds_and_the_database_lost():
     code, output = scripted(lost_entries, earlier, service=service, reader=reader_of(node, OLD))
     assert code == 0 and output.splitlines()[1:3] == lost and "2 entries lost." in output
 
-    # The jobs have run again and the new contract holds days 3 and 4: the same answers.
+    # The jobs have run again and the new contract holds days 3 and 4: the same entries and day.
     go_on(client, node, clock, posts)
     code, output = scripted(lost_entries, argv, service=service, reader=reader_of(node, OLD))
     again = output.splitlines()
     assert code == 0 and again[1 : again.index("2 entries lost.")] == lost
+    superseded = again[again.index("Days whose root the new contract will hold instead:") + 1]
+    count = len(CHECKS_OF_DAY_3)
+    assert superseded.startswith(f"{DAY_3}  count 4,")
+    assert superseded.endswith(f"(the database's anchor: count {count})")
     assert "1 days superseded." in again
-    assert f"The new contract's first day: {DAY_3}" in again
+
+
+def test_before_the_jobs_run_again_the_lists_can_hold_more_and_then_only_shrink():
+    """The backup holds day 1's votes entry open, and no anchor. Before the jobs go on, the tool
+    lists that entry, whose closed hash the old contract holds, and both days the old contract
+    anchored after the backup, day 2 a day without entries. The restored daily job closes the
+    entry to the same hash, since the closing time is not hashed, and anchors both days from the
+    same leaves: the run after lists nothing, and the old contract's roots of both days still
+    pass step 4, since a day the restore did not change has the same root on both contracts."""
+    node, clock, store = Node(), Clock(), MemoryStore()
+    client = make(Contract(node, OLD), clock, store)
+    buses = checked(client)
+    vote(client, buses, "real", "tok-alice")  # day 1's votes entry, open in the backup
+    copied = backup(store)
+    drain(client, node, clock)
+    clock.advance(days=1)
+    daily(client, node, clock)  # day 1: the votes entry closed, recorded on the old contract
+    clock.advance(days=1)
+    daily(client, node, clock)  # day 2: no entry, 0 and the empty tree's root
+    assert [(day, count) for day, count, _ in roots_on(node, OLD)] == [(20261107, 2), (20261108, 0)]
+    restore(store, copied)
+    client.app.state.service.recorder.chain = Contract(node, NEW)
+    service = client.app.state.service
+    argv = ["--contract", OLD, "--since", DAY_1]
+
+    code, output = scripted(lost_entries, argv, service=service, reader=reader_of(node, OLD))
+    lines = output.splitlines()
+    assert code == 0 and "1 entries lost." in lines and "2 days superseded." in lines
+    [lost] = lines[1 : lines.index("1 entries lost.")]
+    assert lost.startswith(f"{DAY_1}  ") and "real 1  fake 0  votes" in lost
+    days = lines[lines.index("Days whose root the new contract will hold instead:") + 1 : -2]
+    assert [line.split("  ")[0] for line in days] == [DAY_1, DAY_2]
+    assert all(line.endswith("(the database has no anchor of the day)") for line in days)
+
+    daily(client, node, clock)  # the restored service anchors days 1 and 2, on the new contract
+    assert roots_on(node, NEW) == roots_on(node, OLD)
+    code, output = scripted(lost_entries, argv, service=service, reader=reader_of(node, OLD))
+    assert code == 0 and "0 entries lost." in output and "0 days superseded." in output
+    for day in (DAY_1, DAY_2):
+        code, output = verify(client, node, buses, OLD, day)
+        assert code == 0, output
 
 
 def test_lost_entries_reports_none_for_a_restore_without_loss():
@@ -384,15 +497,14 @@ def test_lost_entries_reports_none_for_a_restore_without_loss():
     code, output = scripted(lost_entries, argv, service=service, reader=reader_of(node, OLD))
     assert code == 0
     assert "0 entries lost." in output and "0 days superseded." in output
-    assert f"The new contract's first day: {DAY_2}" in output
 
 
-def test_a_root_the_backup_held_unsent_goes_to_the_new_contract_and_moves_its_first_day():
+def test_a_root_the_backup_held_unsent_goes_to_the_new_contract_which_is_checked_from_it():
     """The chain could not be reached when day 2 ended: the day was anchored, its root was not
-    sent, and the backup holds it so. After the restore that root goes to the new contract,
-    whose first day is therefore day 2, not the day after the backup's last anchor. The tool
-    says day 2; the outsider's check passes with it, and with the day after it fails on day 2,
-    whose root the old contract never held."""
+    sent, and the backup holds it so. After the restore that root goes to the new contract, which
+    therefore holds day 2 and is checked from it; the old contract holds day 1 alone. The tool
+    finds nothing lost and no day superseded, and the check passes on each contract, a day the
+    other one holds reported as recorded there."""
     node, clock, store = Node(), Clock(), MemoryStore()
     client = make(Contract(node, OLD), clock, store)
     buses = checked(client)
@@ -416,17 +528,17 @@ def test_a_root_the_backup_held_unsent_goes_to_the_new_contract_and_moves_its_fi
     service = client.app.state.service
     argv = ["--contract", OLD, "--since", DAY_2]
     code, output = scripted(lost_entries, argv, service=service, reader=reader_of(node, OLD))
-    assert code == 0 and f"The new contract's first day: {DAY_2}" in output.splitlines()
-    assert "0 entries lost." in output and "0 days superseded." in output
-    code, output = verify(client, node, buses, [OLD, f"{NEW}@{DAY_2}"], day=DAY_3)
-    assert code == 0, output
-    code, output = verify(client, node, buses, [OLD, f"{NEW}@{DAY_3}"], day=DAY_3)
-    assert code == 1 and failed_steps(output) == {4}, output
+    assert code == 0 and "0 entries lost." in output and "0 days superseded." in output
+    for contract, day in ((OLD, DAY_1), (NEW, DAY_2), (NEW, DAY_3)):
+        code, output = verify(client, node, buses, contract, day)
+        assert code == 0, output
+    code, output = verify(client, node, buses, OLD, DAY_2)
+    assert code == 0 and f"step 4 ok   {DAY_2}: recorded on another contract, {NEW}" in output
 
 
-def test_with_no_days_root_in_common_the_new_contract_takes_the_old_ones_place():
-    """A backup from before the first day was anchored: the old contract's one root is of a
-    day the restored database has not anchored, so no day is the old contract's own."""
+def test_a_day_the_restored_database_has_not_anchored_is_superseded():
+    """A backup from before the first day was anchored: the old contract's one root is of a day
+    the restored database has no anchor of, so the new contract will hold that day instead."""
     node, clock, store = Node(), Clock(), MemoryStore()
     client = make(Contract(node, OLD), clock, store)
     checked(client)
@@ -440,7 +552,8 @@ def test_with_no_days_root_in_common_the_new_contract_takes_the_old_ones_place()
     code, output = scripted(lost_entries, argv, service=service, reader=reader_of(node, OLD))
     lines = output.splitlines()
     assert code == 0 and "0 entries lost." in lines and "1 days superseded." in lines
-    assert "The new contract takes the old one's place: they agree on no day's root." in lines
+    [superseded] = [line for line in lines if line.startswith(f"{DAY_1}  count 1,")]
+    assert superseded.endswith("(the database has no anchor of the day)")
 
 
 class Anchors:
@@ -453,20 +566,22 @@ class Anchors:
         return self.anchors.get(day)
 
 
-def test_a_day_is_the_old_contracts_only_when_count_and_root_are_both_the_same():
+def test_a_day_is_superseded_when_its_root_differs_even_with_the_same_count():
     """After a restore a day can close with as many leaves as it had and other ones: the count
-    is the old contract's, the root is not, and the day is the new contract's."""
+    is the old contract's, the root is not, and the day is superseded. Each day is compared with
+    its own anchor, whatever the days around it hold."""
     store = Anchors(
         **{
             DAY_1: SimpleNamespace(entry_count=2, merkle_root="aa" * 32),
             DAY_2: SimpleNamespace(entry_count=5, merkle_root="bb" * 32),
+            DAY_3: SimpleNamespace(entry_count=1, merkle_root="dd" * 32),
         }
     )
     on_the_contract = [
         {"day": 20261107, "entryCount": 2, "merkleRoot": "aa" * 32},
         {"day": 20261108, "entryCount": 5, "merkleRoot": "cc" * 32},
+        {"day": 20261109, "entryCount": 1, "merkleRoot": "dd" * 32},
     ]
-    assert lost_entries.first_new_day(store, on_the_contract) == DAY_2
     [superseded] = lost_entries.superseded_days(store, on_the_contract, DAY_1)
     assert superseded.startswith(f"{DAY_2}  count 5")
 
@@ -551,99 +666,35 @@ def test_an_events_day_is_the_malaysian_day_of_its_time():
     assert malaysian_day(last_second + 1) == DAY_2
 
 
-# ---- the outsider's check with more than one contract (B)
-
-
-def test_one_contract_or_several_with_their_first_days_are_the_arguments():
-    assert script.contract_argument(OLD) == Segment(OLD)
-    assert script.contract_argument(f"{NEW}@{DAY_3}") == Segment(NEW, DAY_3)
-    assert script.order_problem([Segment(OLD)]) is None
-    assert script.order_problem([Segment(OLD), Segment(NEW, DAY_3), Segment("0xC", DAY_4)]) is None
+# ---- the outsider's check takes one contract (B)
 
 
 @pytest.mark.parametrize(
     "contracts",
     [
-        [OLD, NEW],  # a later contract without its first day
-        [f"{OLD}@{DAY_1}", f"{NEW}@{DAY_3}"],  # the first contract with a day
-        [OLD, f"{NEW}@{DAY_3}", f"0xC@{DAY_2}"],  # days out of order
-        [OLD, f"{NEW}@{DAY_3}", f"0xC@{DAY_3}"],  # the same day twice
-        [OLD, f"{NEW}@2026-11-9"],  # a malformed day
-        [OLD, f"{NEW}@20261109"],
-        [OLD, f"{NEW}@"],
-        [OLD, f"@{DAY_3}"],  # no address
-        [OLD, f"{OLD}@{DAY_3}"],  # one contract named twice
-        [OLD, f"{NEW}@{DAY_2}", f"0xb@{DAY_3}"],  # the same, in another case
+        [],  # no contract
+        [OLD, NEW],  # two contracts: one a run
+        [OLD, OLD],  # the same one twice
+        [f"{NEW}@{DAY_3}"],  # a contract with its first day, as the script once took it
+        ["0xA"],  # not an address
+        [OLD[:-1]],  # a digit short
+        ["0x" + "0g" * 20],  # not hex
     ],
 )
-def test_contracts_out_of_order_or_a_malformed_day_are_usage_errors(contracts, capsys):
+def test_no_contract_more_than_one_or_one_that_is_no_address_is_a_usage_error(contracts, capsys):
     argv = ["x:1845000000000000000"]
     for contract in contracts:
         argv += ["--contract", contract]
     with pytest.raises(SystemExit) as stopped:
-        script.main(argv, fetch=lambda path: None, readers={})
+        script.main(argv, fetch=lambda path: None, reader=reader_of(Node(), OLD))
     assert stopped.value.code == 2
     assert "error:" in capsys.readouterr().err
 
 
-def day_event(day: int, count: int) -> dict:
-    return {"event": "DayRecorded", "day": day, "entryCount": count, "merkleRoot": "00" * 32}
-
-
-def test_each_day_takes_its_root_from_the_contract_whose_segment_covers_it():
-    segments = [Segment(OLD), Segment(NEW, DAY_3)]
-    assert [segment_of(segments, d) for d in (DAY_1, DAY_2, DAY_3, DAY_4)] == [0, 0, 1, 1]
-    old = [day_event(20261107, 3), day_event(20261108, 4), day_event(20261109, 6)]
-    new = [day_event(20261109, 5), day_event(20261110, 7)]
-    chosen = roots_by_segment(segments, [old, new])
-    assert {day: e["entryCount"] for day, e in chosen.items()} == {
-        DAY_1: 3,
-        DAY_2: 4,
-        DAY_3: 5,
-        DAY_4: 7,
-    }
-    assert superseded_roots(segments, [old, new]) == [
-        f"{DAY_3}: the root on {OLD} was superseded by the restore"
-    ]
-    assert superseded_roots([Segment(OLD)], [old]) == []
-
-
-def score_event(at: int, entry_hash: str) -> dict:
-    return {"event": "ScoreRecorded", "at": at, "entryHash": entry_hash}
-
-
-def test_an_old_contracts_event_after_the_new_ones_first_day_and_in_no_entry_is_reported():
-    segments = [Segment(OLD), Segment(NEW, DAY_3)]
-    history = {"entries": [{"entry_hash": "aa" * 32}, {"entry_hash": None}]}
-    # 00:30 in Kuala Lumpur on day 3, and one hour before it, on day 2.
-    early_day_3 = int(datetime(2026, 11, 8, 16, 30, tzinfo=UTC).timestamp())
-    late_day_2 = early_day_3 - 3600
-    old = [
-        score_event(late_day_2, "bb" * 32),  # before the new contract: no note
-        score_event(early_day_3, "aa" * 32),  # in the history: no note
-        score_event(early_day_3, "cc" * 32),  # lost
-    ]
-    new = [score_event(early_day_3, "dd" * 32)]  # on the last contract: never a note
-    notes = lost_after_restore(segments, [old, new], history)
-    assert notes == [
-        f"{DAY_3}: the entry {'cc' * 32} on {OLD} was recorded before the restore; "
-        "no longer in the history"
-    ]
-    assert lost_after_restore([Segment(OLD)], [old], history) == []
-
-
-def test_an_entry_on_neither_contract_or_a_day_from_the_wrong_one_fails():
-    """Step 2 fails for an entry marked on_chain whose event neither contract holds; step 4
-    fails when the new contract's first day is given too late, so a day is checked against the
-    old contract's superseded root."""
-    client, node, clock, store, _, posts = drill(in_flight_at_backup=False)
-    go_on(client, node, clock, posts)
-    late_start = verify(client, node, posts["buses"], [OLD, f"{NEW}@{DAY_4}"])
-    assert late_start[0] == 1 and failed_steps(late_start[1]) == {4}, late_start[1]
-    assert f"step 4 FAIL {DAY_3}: the chain's root differs" in late_start[1]
-
-    last = store.entries_of(posts["buses"])[-1]
-    node.events = [e for e in node.events if e.get("entryHash") != last.entry_hash]
-    code, output = verify(client, node, posts["buses"], [OLD, f"{NEW}@{DAY_3}"])
-    assert code == 1 and failed_steps(output) == {2}, output
-    assert f"step 2 FAIL seq {last.seq}: no ScoreRecorded event on the chain" in output
+def test_the_contract_is_taken_in_any_case_and_compared_in_lowercase():
+    """A checksummed address, as explorers show it, names the same contract as its lowercase
+    form, the form the node gives for where a transaction went."""
+    mixed = "0x" + "0A" * 20
+    assert script.a_contract(mixed) == OLD
+    with pytest.raises(SystemExit, match="no history"):
+        script.main(["x:1", "--contract", mixed], fetch=lambda path: None, reader=Node())

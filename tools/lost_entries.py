@@ -2,7 +2,8 @@
 4.14 R16 and the runbook's restore): the entries the restore lost, read back from the contract the
 service recorded on before it.
 
-    CHAIN_RPC_URL=https://... python tools/lost_entries.py --env config/prod.env \\
+    read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL
+    python tools/lost_entries.py --env config/prod.env \\
         --contract 0xOld --from-block 7000000 --since 2026-12-01
 
 `--contract` is the contract the service used before the restore; `--from-block` the block it was
@@ -22,11 +23,11 @@ be: an event carries no account (NFR-PR-6), so who voted is lost with the entry.
 
 Then the days from `--since` on for which the contract holds a DayRecorded root that the restored
 anchor of the day does not equal (count or root), or for which the database has no anchor: the
-new contract will hold those days' roots instead. Last, the first day of the new segment: the day
-after the last day whose anchor in the database equals the root the old contract holds for it.
-It is the day that docs/chain/README.md's table of contracts gives the new contract, and that
-tools/verify_audit.py takes as `--contract 0xNew@DAY`. Every answer is the same whether the
-jobs have run again since the restore or not.
+new contract will hold those days' roots instead. Each day has a tree of its own (system design
+figure 4.13), so each day's root is compared on its own and no day is read for another. The
+verification does not join the two contracts (system design 4.2.5.4): tools/verify_audit.py
+checks the old contract for the days it holds and the new one from its first day, one contract a
+run.
 
 It writes nothing and sends nothing. The store comes from production's settings under the
 administrator's own credentials (tools/admin.py); the chain is read with no key, through the RPC
@@ -45,7 +46,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from backend.adapters.chain import ChainError  # noqa: E402
 from backend.pipeline.audit import CAUSES  # noqa: E402
-from backend.pipeline.chain_recorder import next_day  # noqa: E402
 from backend.pipeline.verify import day_label, malaysian_day  # noqa: E402
 from backend.times import iso  # noqa: E402
 from tools import admin  # noqa: E402
@@ -99,8 +99,9 @@ def same_root(anchor, event: dict) -> bool:
 
 
 def superseded_days(store, day_events: list[dict], since: str) -> list[str]:
-    """The days from `since` on whose root on the contract the store's anchor does not equal,
-    or that the store has no anchor for, one line each in date order."""
+    """The days from `since` on whose root on the contract the store's anchor of the same day
+    does not equal, or that the store has no anchor for, one line each in date order. A day's
+    root is its own tree's (figure 4.13), so each day is compared with that day's anchor alone."""
     lines = []
     for event in sorted(day_events, key=lambda e: int(e["day"])):
         label = day_label(event["day"])
@@ -115,27 +116,9 @@ def superseded_days(store, day_events: list[dict], since: str) -> list[str]:
     return lines
 
 
-def first_new_day(store, day_events: list[dict]) -> str | None:
-    """The first day whose root the new contract holds: the day after the last day whose anchor
-    in the database equals the root the old contract holds for it.
-
-    The old contract's roots were sent in date order, and each counts every leaf before it, so
-    the days on which the two agree are a run that ends where the restored database and the old
-    contract part. Every anchor after it is the new contract's: the ones the backup held with
-    their root not sent yet, and the ones made since. So the answer does not depend on
-    whether the jobs have run again. None when they agree on no day: the new contract then
-    stands where the old one did."""
-    agreed = [
-        day_label(event["day"])
-        for event in day_events
-        if (anchor := store.get_anchor(day_label(event["day"]))) and same_root(anchor, event)
-    ]
-    return next_day(max(agreed)) if agreed else None
-
-
 def report(store, reader, since: str) -> None:
-    """Prints the lost entries, the superseded days and the new segment's first day. The
-    contract is read first, whole: a node that does not answer leaves nothing half printed."""
+    """Prints the lost entries and the superseded days. The contract is read first, whole: a node
+    that does not answer leaves nothing half printed."""
     score_events, day_events = reader.all_score_events(), reader.day_events()
     lost = lost_entries(store, score_events, since)
     print(f"Entries on the old contract from {since} on that the database does not hold:")
@@ -147,11 +130,6 @@ def report(store, reader, since: str) -> None:
     for line in days:
         print(line)
     print(f"{len(days)} days superseded.")
-    first = first_new_day(store, day_events)
-    if first:
-        print(f"The new contract's first day: {first}")
-    else:
-        print("The new contract takes the old one's place: they agree on no day's root.")
     print("(nothing written)")
 
 

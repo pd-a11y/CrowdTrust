@@ -26,7 +26,8 @@ What is compared:
 - every object schema's required fields, its `additionalProperties`, and what it says of the
   whole object (`oneOf`, `anyOf`, `allOf`, `dependentRequired`, `if` and `then`), as written;
 - the form of every property: its type, format, pattern, bounds and whether it may be null, by
-  the rules of form written above `form`; and its default.
+  the rules of form written above `form`; and its default;
+- which object schemas and properties are marked deprecated.
 
 What is not compared: the texts written for people (descriptions, summaries, titles, examples,
 the tags' descriptions), and the servers list, which names an environment and not the interface.
@@ -502,6 +503,23 @@ def default_differences(name: str) -> list[str]:
     return differences
 
 
+def deprecated_differences(name: str) -> list[str]:
+    """Whether the object and each of its properties are marked deprecated. A property's mark
+    sits on the property itself, beside any reference, in both documents."""
+    wanted, made = schema(SPEC, name), schema(GENERATED, name)
+    nodes = [(name, wanted, made)] + [
+        (f"{name}.{field}", wanted["properties"][field], made["properties"][field])
+        for field in sorted(set(wanted["properties"]) & set(made.get("properties", {})))
+    ]
+    differences = []
+    for label, contract_node, generated_node in nodes:
+        contract = contract_node.get("deprecated", False)
+        generated = generated_node.get("deprecated", False)
+        if contract != generated:
+            differences.append(f"{label} deprecated: contract {contract}, code {generated}")
+    return differences
+
+
 def every_difference() -> list[str]:
     found = document_differences() + tag_differences() + security_scheme_differences()
     found += missing_schema_differences() + extra_schema_differences()
@@ -522,6 +540,7 @@ def every_difference() -> list[str]:
         found += whole_object_differences(name)
         found += form_differences(name)
         found += default_differences(name)
+        found += deprecated_differences(name)
     return found
 
 
@@ -566,6 +585,7 @@ COMPARED: dict[str, set[str]] = {
         "dependentRequired",
         "if",
         "then",
+        "deprecated",
         *FORM_KEYWORDS,
     },
     "security scheme": {"type", "scheme", "bearerFormat", "openIdConnectUrl"},
@@ -750,6 +770,14 @@ def test_each_property_has_the_contracts_form(name):
 def test_each_property_has_the_contracts_default(name):
     """A default where the contract writes one, with its value, and none elsewhere."""
     assert outside_purpose(default_differences(name)) == []
+
+
+@pytest.mark.parametrize("name", sorted(object_schemas(SPEC)))
+def test_each_schema_and_property_is_deprecated_where_the_contract_says_and_nowhere_else(name):
+    """AuditDay.leaves_before, always 0 since each day has a tree of its own (4.1.8.7), stays
+    because a version of the contract only adds fields (4.1.3.8); both documents mark it
+    deprecated, and nothing else."""
+    assert outside_purpose(deprecated_differences(name)) == []
 
 
 @pytest.mark.parametrize("name", sorted(object_schemas(SPEC)))

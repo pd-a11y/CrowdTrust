@@ -1,10 +1,12 @@
-"""ChainRecorder (figure 4.4, the chain recorder of figure 4.1): the post's pseudonym, the closing
-of history entries, and the jobs' work on Sepolia (UC-10, 4.1.8, 4.2.2, 4.2.3).
+"""ChainRecorder (figure 4.4, the chain recorder of figure 4.1): the closing of history entries,
+and the jobs' work on Sepolia (UC-10, 4.1.8, 4.2.2, 4.2.3).
 
-Figure 4.4's four operations are these methods: `post_key(post_id, k_post)` is the HMAC pseudonym
-under the HMAC key of Keys; `entry_hash(entry)` happens in `close`, which computes a closed entry's
-hash; `record_batch(hashes)` is `send_entries`, one recordBatch of closed entries; `record_day(day,
-hashes)` is `anchor_days` (each day's Merkle root) followed by `send_day` (its recordDay).
+Figure 4.4's operations are these methods: `entry_hash(entry)` happens in `close`, which computes a
+closed entry's hash under the pseudonym the entry carries; `record_batch(hashes)` is
+`send_entries`, one recordBatch of closed entries; `record_day(day, hashes)` is `anchor_days` (each
+day's Merkle root, over the day's own leaves: one tree a day, figure 4.13) followed by `send_day`
+(its recordDay). The recorder computes no pseudonym and holds no key for one: a post's pseudonym
+is random, made with the post document and copied into each of its entries (4.1.8.5).
 
 One transaction is in flight at a time, kept in the chain jobs' registration (`InFlight`, table
 4.3, C.3), and it is saved before it is broadcast, so that a run that stops anywhere leaves its
@@ -16,6 +18,7 @@ transaction. Every transaction that writes the registration first checks the run
 """
 
 import math
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -34,7 +37,6 @@ from ..adapters.chain import (
     Underpriced,
     confirmations,
 )
-from ..adapters.keys import Keys
 from ..adapters.store import (
     DayAnchor,
     HistoryEntry,
@@ -48,11 +50,15 @@ from ..metrics import Metrics
 from ..rounding import fraction_half_up
 from ..settings import Settings
 from ..times import day_of, iso, stamp
-from .audit import CAUSES, MerkleLog, audit_fields, entry_hash, leaf_hash, post_key, unix_seconds
+from .audit import CAUSES, audit_fields, entry_hash, leaf_hash, merkle_root, unix_seconds
 
 # The registration both chain jobs run under (4.2.2): one lease, so one transaction is
 # signed at a time and two runs never use the same nonce.
 CHAIN_JOB = "chain"
+
+# A post's pseudonym as its document is given it (4.1.8.5, store.new_post_key): 32 random bytes,
+# 64 lowercase hex digits.
+POST_KEY = re.compile(r"[0-9a-f]{64}")
 
 
 def next_day(day: str) -> str:
@@ -99,7 +105,6 @@ class ChainRecorder:
         self,
         chain: Chain | None,
         store: Store,
-        keys: Keys,
         settings: Settings,
         clock: Callable[[], datetime] | None = None,
         metrics: Metrics | None = None,
@@ -112,25 +117,24 @@ class ChainRecorder:
         self.metrics = metrics or Metrics()
         # The pause between two asks for a receipt; the tests hand in one that mines instead.
         self.sleep = sleep or time.sleep
-        # The key it is given: the composition root decides what an empty one means (main.keys_for).
-        self.hmac_key = keys.hmac_key
 
     # ------------------------------------------------------------------ the audit trail (4.1.8)
 
-    def post_key(self, post_id: str, k_post: str) -> str:
-        """The post's pseudonym under the HMAC key (4.1.8). A recorder given no key (the
-        administrator's, main.admin_service) refuses, so no pseudonym is ever computed from a
-        missing key."""
-        if not self.hmac_key:
-            raise ValueError("this recorder has no HMAC key, so it computes no pseudonym")
-        return post_key(self.hmac_key, post_id, k_post)
+    def close(self, entry: HistoryEntry) -> HistoryEntry:
+        """Closes an entry: its hash is computed under the pseudonym the entry carries, it waits
+        for the chain (`pending`, C.1), and from then on it never changes but for its chain status
+        (I4). The time of closing is kept beside it, for the age of the oldest pending entry
+        (table 4.10); the hash does not cover it.
 
-    def close(self, entry: HistoryEntry, key: str) -> HistoryEntry:
-        """Closes an entry: its hash is computed, it waits for the chain (`pending`, C.1), and from
-        then on it never changes but for its chain status (I4). The time of closing is kept beside
-        it, for the age of the oldest pending entry (table 4.10); the hash does not cover it."""
-        entry.post_key = key
-        entry.entry_hash = entry_hash(audit_fields(asdict(entry), key))
+        Raises ValueError, changing nothing, for an entry whose post_key is not 64 lowercase hex
+        digits: every entry is written with the pseudonym of its post document (4.1.8.5), and
+        there is no other to hash it under."""
+        if not isinstance(entry.post_key, str) or POST_KEY.fullmatch(entry.post_key) is None:
+            raise ValueError(
+                f"{entry.post_id} seq {entry.seq}: the entry's post_key is not 64 lowercase hex "
+                "digits, so it is not closed"
+            )
+        entry.entry_hash = entry_hash(audit_fields(asdict(entry), entry.post_key))
         entry.chain_status = "pending"
         entry.closed_at = iso(self.now())
         return entry
@@ -143,54 +147,41 @@ class ChainRecorder:
         """One anchor per day, in date order, from the day after the newest anchor up to `target`
         (from the first day of the history when there is none): the decision on missed days, one
         anchor and one DayRecorded per day. Each day's open vote entries are closed first; its
-        root is the previous day's log plus its own leaves (figure 4.18). A day with no leaves
-        gets the previous day's root and count. A saved anchor is never computed again, since a
-        finished day's leaves do not change. Every write first checks the run's lease (C.7), so a
-        run that was taken over raises LeaseLost and writes nothing more. Each anchor saved
-        keeps `balance_wei`, the balance the run read (table 4.10). Returns the days' anchors.
+        root is the tree of the day's own leaves alone (one tree a day, figure 4.13), so no day
+        reads another's, and a day with no leaves is anchored with a count of 0 and the empty
+        tree's root (4.1.8.7). A saved anchor is never computed again, since a finished day's
+        leaves do not change. Every write first checks the run's lease (C.7), so a run that was
+        taken over raises LeaseLost and writes nothing more. Each anchor saved keeps
+        `balance_wei`, the balance the run read (table 4.10). Returns the days' anchors.
         """
-        previous = self.store.latest_anchor_before(next_day(target))
-        if previous is not None:
-            log = MerkleLog.from_hex(previous.entry_count, previous.subtree_hashes)
-        else:
-            log = MerkleLog()
-        return [
-            self._anchor_day(run_id, day, log, balance_wei)
-            for day in self._days_after(previous, target)
-        ]
+        return [self._anchor_day(run_id, day, balance_wei) for day in self.days_to_anchor(target)]
 
     def days_to_anchor(self, target: str) -> list[str]:
-        """The days `anchor_days(…, target)` would anchor now, in date order, writing nothing: the
-        daily job reports each of them before it anchors them (4.1.7)."""
-        return self._days_after(self.store.latest_anchor_before(next_day(target)), target)
-
-    def _days_after(self, previous: DayAnchor | None, target: str) -> list[str]:
-        """The days from the one after `previous` (from the first day of the history when there
-        is no anchor) up to `target`."""
-        day = next_day(previous.day) if previous is not None else self.store.first_history_day()
+        """The days `anchor_days(…, target)` would anchor now, in date order, writing nothing: from
+        the day after the newest anchor up to `target`, or from the first day of the history when
+        there is no anchor. The newest anchor is read for its day only. The daily job reports each
+        of these days before it anchors them (4.1.7)."""
+        newest = self.store.latest_anchor_before(next_day(target))
+        day = next_day(newest.day) if newest is not None else self.store.first_history_day()
         days = []
         while day is not None and day <= target:
             days.append(day)
             day = next_day(day)
         return days
 
-    def _anchor_day(
-        self, run_id: str, day: str, log: MerkleLog, balance_wei: str | None = None
-    ) -> DayAnchor:
-        """Closes the day's vote entries, appends its leaves to `log` in (post_key, seq) order and
-        saves the day's anchor, in one transaction that checks the run's lease first and writes
-        only when the day has no anchor yet. A saved anchor is never written again, so the
-        transaction hash and the block time of its root cannot be lost."""
+    def _anchor_day(self, run_id: str, day: str, balance_wei: str | None = None) -> DayAnchor:
+        """Closes the day's vote entries, then builds the tree of the day's leaves, the closed
+        entries and tombstones whose `day` is that day in (post_key, seq) order (C.7: a root
+        computed late equals one computed on time), and saves the day's anchor with their number
+        and root, in one transaction that checks the run's lease first and writes only when the
+        day has no anchor yet. A saved anchor is never written again, so the transaction hash and
+        the block time of its root cannot be lost."""
         self._close_votes_of(run_id, day)
-        leaves_before = log.count
-        for entry in self.store.history_closed_on(day):
-            log.append(leaf_hash(entry.entry_hash))
+        leaves = [leaf_hash(entry.entry_hash) for entry in self.store.history_closed_on(day)]
         anchor = DayAnchor(
             day=day,
-            leaves_before=leaves_before,
-            entry_count=log.count,
-            merkle_root=log.root().hex(),
-            subtree_hashes=log.to_hex(),
+            entry_count=len(leaves),
+            merkle_root=merkle_root(leaves).hex(),
             balance_wei=balance_wei,
         )
 
@@ -205,8 +196,10 @@ class ChainRecorder:
 
     def _close_votes_of(self, run_id: str, day: str) -> int:
         """Closes the open vote entries of `day`, each in its own transaction, which checks the
-        run's lease first (C.7); a vote still merging into one is retried by the store's conflict
-        detection and lands on a new entry.
+        run's lease first (C.7), under the pseudonym the entry itself carries: the post is never
+        read for it (table 4.8 counts three reads per vote entry, the lease's among them, and one
+        write). A vote still merging into one is retried by the store's conflict detection and
+        lands on a new entry.
         """
         closed = 0
         for entry in self.store.history_on_day(day, "votes"):
@@ -218,13 +211,7 @@ class ChainRecorder:
                 current = tx.get_entry(post_id, seq)
                 if current is None or current.entry_hash is not None:
                     return False
-                # An entry carries its post's pseudonym; the post is read only for one that
-                # does not (table 4.8 counts one read and one write per entry closed).
-                key = current.post_key
-                if key is None:
-                    record = tx.get_post(post_id)
-                    key = self.post_key(record.post["post_id"], record.k_post)
-                tx.put_entry(self.close(current, key))
+                tx.put_entry(self.close(current))
                 return True
 
             closed += int(self.store.transaction(close))

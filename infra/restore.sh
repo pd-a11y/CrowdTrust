@@ -153,25 +153,48 @@ What remains, in order, each a decision (docs/runbook.md, "Restoring the databas
     CD's smoke test refuses a revision in maintenance, and the merge in step 6 is what reopens.
  2. The new database's point-in-time recovery and daily backups, with that file:
       infra/01-project.sh
- 3. A new contract, since the restored database is older than the chain (4.2.5):
-      CHAIN_RPC_URL=<the RPC URL> CHAIN_PRIVATE_KEY=<the signing key> python chain/deploy.py
-    and its address as CHAIN_CONTRACT_ADDRESS in the same config/prod.env.
+ 3. A new contract, since the restored database is older than the chain (4.2.5). The RPC URL and
+    the signing key are pasted, neither shown nor kept in the shell's history:
+      read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL
+      read -rs CHAIN_PRIVATE_KEY && export CHAIN_PRIVATE_KEY
+      python chain/deploy.py
+      unset CHAIN_PRIVATE_KEY CHAIN_RPC_URL
+    In the same config/prod.env, its address as CHAIN_CONTRACT_ADDRESS and the deployment block
+    it prints as CHAIN_FIRST_BLOCK.
+    Its source is then verified on the explorer; docs/chain/README.md, "Deploying a contract",
+    says how (step 4) and what to do if the script ends with an error (step 2).
  4. The lost entries, with that file (the contract in use until now: ${CHAIN_CONTRACT_ADDRESS:-<its address>};
     --since is the Malaysian day of the backup, or of the minute, restored to; --from-block
     is that contract's deployment block, which docs/chain/README.md records):
-      CHAIN_RPC_URL=<the RPC URL> python tools/lost_entries.py --env config/prod.env \\
+      read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL
+      python tools/lost_entries.py --env config/prod.env \\
         --contract ${CHAIN_CONTRACT_ADDRESS:-<its address>} --from-block <its deployment block> \\
         --since <YYYY-MM-DD>
- 5. The contracts' table in docs/chain/README.md: the new contract, with its deployment block
-    and the first day step 4 printed.
- 6. The pull request with the three files. Its merge deploys the rules, the indexes and the TTL
-    policies to $1 (CD's step 4) and revisions that use it and the new contract: the routes reopen.
+    A first list: until the daily job has closed the entries the backup holds open and anchored
+    the days since the backup, it can hold more than the restore lost. Step 8 runs it again.
+ 5. The contracts' table in docs/chain/README.md: a row for the new contract, with its deployment
+    block and "in use" as its last day, and the old row "replaced on" today; its first day, and
+    the old row's last day, come with step 9. The root README.md's link to the contract and its
+    check command name the new contract and its block.
+ 6. The pull request with the changes of steps 1, 3 and 5, in config/prod.env, docs/chain/README.md
+    and README.md (tests/deploy/test_contract_in_use.py fails until the three agree). Its merge
+    deploys the rules, the indexes and the TTL policies to $1
+    (CD's step 4) and revisions that use it and the new contract: the routes reopen.
  7. The three jobs resumed: infra/maintenance.sh off
- 8. Once the next batch has run, one post's record checked across both contracts:
+ 8. Once the daily job has recorded a day's root on the new contract, the command of step 4
+    again: its list is now the final one, of what the restore lost and the days it superseded.
+    Then one post's record checked on each contract, a run each (4.2.5.4): the new one for
+    yesterday, the old one for a day before the backup, whose root the restored database holds
+    as the old contract does:
       python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> \\
-        --contract <the old contract> --contract <the new contract>@<first day> \\
-        --from-block <the old contract's deployment block> <post>
- 9. The incident record: docs/incidents/YYYY-MM-DD-<slug>.md (docs/runbook.md, section 5).
+        --contract <the new contract> --from-block <its deployment block> <post>
+      python tools/verify_audit.py --api https://<api> --rpc https://<sepolia node> \\
+        --contract <the old contract> --from-block <the old contract's deployment block> \\
+        <post> --day <YYYY-MM-DD>
+ 9. The incident record: docs/incidents/YYYY-MM-DD-<slug>.md (docs/runbook.md, section 5), with
+    the final list of step 8. Its pull request gives the table the new contract's first day, the
+    day of its first DayRecorded event, and the old contract's last day, the day before it, in
+    place of "replaced on".
 EOF
 }
 

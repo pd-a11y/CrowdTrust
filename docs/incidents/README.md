@@ -22,7 +22,7 @@ One file per incident: `YYYY-MM-DD-<a few words>.md`, the Malaysian day it began
 | A personal-data breach | section 7 | what leaked, from where and since when; which keys were rotated; when the Commissioner was told, and when the people concerned were, or why they were not |
 | A voiding of suspicious accounts | section 8 | the alert's lines, what the decision rested on (what was checked and why it convinced you), the accounts by id, the script's output |
 | A removal of an author's record or a pasted text | section 9 | the report and the day it was received (the removal is due within 21 days), what was checked (the proof post's two conditions, for an author), how many posts were erased, and the script's output with the handle and the text taken out |
-| A database restore | section 10 | the backup or the minute restored to, the new database's id, the old and the new contract, the lost entries, the check across both contracts, the times of maintenance on and of the merge that reopened the routes, and anything erased since the restore moment that had to be done again or is still open |
+| A database restore | section 10 | the backup or the minute restored to, the new database's id, the old and the new contract, the lost entries and the superseded days, the check of each contract on its own, the times of maintenance on and of the merge that reopened the routes, and anything erased since the restore moment that had to be done again or is still open |
 | A repair from point-in-time recovery | section 11 | the error, the minute, the documents, the preview's output |
 | A drill | `docs/drills.md` | the dependency or the procedure, what was expected and what was seen, with times |
 

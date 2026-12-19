@@ -1,6 +1,6 @@
 name: CD
 
-# Figure 4.15 of the system design: a merge to main becomes a revision of each of the two Cloud Run
+# Figure 4.10 of the system design: a merge to main becomes a revision of each of the two Cloud Run
 # services (the public crowdtrust-api and the internal crowdtrust-jobs, figure 4.2), the website on
 # Firebase Hosting and an extension package, in the seven steps of 4.1.9. GitHub Actions gets its
 # short-lived Google credentials through workload identity federation (infra/03-github.sh): no key
@@ -139,10 +139,10 @@ jobs:
             fi
             echo "TTL on $group.expires_at in $database: $state"
           done
-      - name: The secrets each service gets, each one that has a version (the HMAC key must, for both)
+      - name: The secrets each service gets, each one that has a version
         run: |
-          # 4.1.7: the public service is bound the HMAC key and the fact-check key, the internal one
-          # all four (infra/config.py).
+          # 4.1.7: the public service is bound the fact-check key, the internal one all three
+          # (infra/config.py). Each service starts without any of them.
           bound() { # VARIABLE=secret:latest,..., service -> BOUND, the pairs whose secret has a version
             local bindings="" pair name
             for pair in ${1//,/ }; do
@@ -154,10 +154,6 @@ jobs:
                 echo "::warning::the secret $name has no version yet; $2 starts without ${pair%%=*}"
               fi
             done
-            case "$bindings" in
-              *AUDIT_HMAC_KEY=*) ;;
-              *) echo "::error::audit-hmac-key has no version: add it first (infra/02-secrets.sh)"; exit 1 ;;
-            esac
             BOUND=$bindings
           }
           bound "$SECRET_BINDINGS" "$CLOUD_RUN_SERVICE"
@@ -185,6 +181,15 @@ jobs:
               --remove-tags "$SMOKE_TAG" --quiet >/dev/null 2>&1 || true
             traffic=(--no-traffic --tag "$SMOKE_TAG")
           fi
+          # --set-secrets replaces the service's whole list, so a secret it was given before and
+          # is not given now goes; with no secret to give, --clear-secrets empties the list.
+          secrets=(--clear-secrets)
+          if [ -n "$SECRET_BINDINGS" ]; then
+            secrets=(--set-secrets "$SECRET_BINDINGS")
+          fi
+          # The revisions' names carry the run's attempt too: a re-run of this job builds the
+          # image again, and Cloud Run refuses a revision name that exists with another
+          # configuration.
           gcloud run deploy "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --image "$IMAGE:$GITHUB_SHA" \
             --service-account "$RUN_SERVICE_ACCOUNT" \
             --cpu 1 --memory 2Gi --concurrency "$CLOUD_RUN_CONCURRENCY" --timeout "$CLOUD_RUN_TIMEOUT" \
@@ -193,9 +198,9 @@ jobs:
             --ingress all --allow-unauthenticated \
             --startup-probe "httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,periodSeconds=5,failureThreshold=24,timeoutSeconds=5" \
             --env-vars-file "$RUNNER_TEMP/env-public.yaml" \
-            --set-secrets "$SECRET_BINDINGS" \
+            "${secrets[@]}" \
             --labels "commit=$SHORT_SHA" \
-            --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER" \
+            --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" \
             "${traffic[@]}" --quiet
       - name: Step 5a, the internal service, a revision that takes no traffic; its test is the startup probe on /health, which must pass or the deploy fails
         run: |
@@ -209,6 +214,11 @@ jobs:
           if [ "$JOBS_EXISTS" = true ]; then
             traffic=(--no-traffic)
           fi
+          # As for the public service: the whole list, or none.
+          secrets=(--clear-secrets)
+          if [ -n "$JOBS_SECRET_BINDINGS" ]; then
+            secrets=(--set-secrets "$JOBS_SECRET_BINDINGS")
+          fi
           gcloud run deploy "$CLOUD_RUN_JOBS_SERVICE" --region "$GCP_REGION" --image "$IMAGE:$GITHUB_SHA" \
             --service-account "$JOBS_SERVICE_ACCOUNT" \
             --cpu 1 --memory 2Gi --concurrency "$CLOUD_RUN_JOBS_CONCURRENCY" --timeout "$CLOUD_RUN_JOBS_TIMEOUT" \
@@ -217,9 +227,9 @@ jobs:
             --ingress internal --no-allow-unauthenticated \
             --startup-probe "httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=0,periodSeconds=5,failureThreshold=24,timeoutSeconds=5" \
             --env-vars-file "$RUNNER_TEMP/env-internal.yaml" \
-            --set-secrets "$JOBS_SECRET_BINDINGS" \
+            "${secrets[@]}" \
             --labels "commit=$SHORT_SHA" \
-            --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER" \
+            --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" \
             "${traffic[@]}" --quiet
       - name: Step 5b, the smoke test of the public service, at the tagged address
         run: |

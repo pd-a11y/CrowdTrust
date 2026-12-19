@@ -1,8 +1,9 @@
 """UC-10 and system design 4.1.8 through the API, with the fake chain: entries close and chain
 their hashes, one transaction a run goes out and comes back as on_chain after two confirmations, a
-failure leaves entries pending, a stuck transaction is replaced, the daily task anchors the log,
-and the outsider's four steps pass on complete data and fail on tampered data (4.3, item six and
-UC-13). The fake chain mines a block on `mine()`; a test that wants confirmations mines twice."""
+failure leaves entries pending, a stuck transaction is replaced, the daily task anchors each day's
+own tree, and the outsider's four steps pass on complete data and fail on tampered data (4.3, item
+six and UC-13). The fake chain mines a block on `mine()`; a test that wants confirmations mines
+twice."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -13,16 +14,15 @@ from backend.adapters.chain import FakeChain
 from backend.adapters.memory_store import MemoryStore
 from backend.main import create_app
 from backend.pipeline.audit import (
+    EMPTY_ROOT,
     ZERO,
     audit_fields,
-    consistency_proof,
     entry_hash,
     leaf_hash,
     merkle_root,
-    verify_consistency,
 )
 from backend.pipeline.pipeline import Pipeline
-from backend.pipeline.verify import Finding, check_days, check_history, collect_days, late, passed
+from backend.pipeline.verify import Finding, check_day, check_history, late, passed
 from backend.settings import Settings
 
 from .conftest import (
@@ -301,7 +301,7 @@ def two_days(chain, clock, store=None):
     return client, buses, pasted, summary
 
 
-def test_the_daily_task_closes_the_days_votes_anchors_the_log_and_records_the_root():
+def test_the_daily_task_closes_the_days_votes_anchors_its_own_tree_and_records_the_root():
     chain, clock = FakeChain(), Clock()
     client, buses, pasted, day_1 = two_days(chain, clock)
     audit_1 = client.get(f"/audit/{DAY_1}").json()
@@ -324,8 +324,9 @@ def test_the_daily_task_closes_the_days_votes_anchors_the_log_and_records_the_ro
     assert audit_1["chain_status"] == "on_chain" and audit_1["recorded_at"] is not None
     assert len(day_1["tx_hashes"]) == 1  # the day's root; its votes entry goes with a batch run
 
-    # Day 2 extends the log by the second post's votes entry; day 1's entries did not change.
-    assert (audit_2["leaves_before"], audit_2["entry_count"]) == (3, 4)
+    # Day 2's tree holds its own leaf alone, the second post's votes entry: one tree a day
+    # (figure 4.13), and leaves_before, kept in the contract, is always 0.
+    assert (audit_2["leaves_before"], audit_2["entry_count"]) == (0, 1)
     assert audit_2["leaves"] == [
         {
             "post_key": body_p["post_key"],
@@ -334,18 +335,14 @@ def test_the_daily_task_closes_the_days_votes_anchors_the_log_and_records_the_ro
             "erased": False,
         }
     ]
-    leaves_2 = leaves_1 + [leaf_hash(leaf["entry_hash"]) for leaf in audit_2["leaves"]]
-    assert audit_2["merkle_root"] == merkle_root(leaves_2).hex()
-    proof = consistency_proof(3, leaves_2)
-    root_1, root_2 = bytes.fromhex(audit_1["merkle_root"]), bytes.fromhex(audit_2["merkle_root"])
-    assert verify_consistency(3, 4, root_1, root_2, proof)
+    assert audit_2["merkle_root"] == leaf_hash(entries_p[1]["entry_hash"]).hex()
     assert entries_b[1]["chain_status"] == "on_chain" and entries_b[1]["cause"] == "votes"
 
     # The chain holds one DayRecorded per day and one ScoreRecorded per closed entry, no more.
     days = [e for e in chain.events if e["event"] == "DayRecorded"]
     assert [(d["day"], d["entryCount"], d["merkleRoot"]) for d in days] == [
         (20261107, 3, audit_1["merkle_root"]),
-        (20261108, 4, audit_2["merkle_root"]),
+        (20261108, 1, audit_2["merkle_root"]),
     ]
     scores = [e for e in chain.events if e["event"] == "ScoreRecorded"]
     assert sorted(e["entryHash"] for e in scores) == sorted(
@@ -356,8 +353,18 @@ def test_the_daily_task_closes_the_days_votes_anchors_the_log_and_records_the_ro
 
 
 def by_day(day_events):
-    """DayRecorded events by their day as YYYY-MM-DD."""
-    return {f"{str(e['day'])[:4]}-{str(e['day'])[4:6]}-{str(e['day'])[6:]}": e for e in day_events}
+    """DayRecorded events by their day as YYYY-MM-DD, each day's in the contract's order."""
+    days: dict[str, list[dict]] = {}
+    for e in day_events:
+        text = str(e["day"])
+        days.setdefault(f"{text[:4]}-{text[4:6]}-{text[6:]}", []).append(e)
+    return days
+
+
+def step_four(audits, day_events) -> list[Finding]:
+    """Step 4 on each GET /audit/{day} body, each day on its own with its DayRecorded event of
+    `day_events` (by day), if any."""
+    return [f for audit in audits for f in check_day(audit, day_events.get(audit["day"], []))]
 
 
 def four_steps_pass_and_fail_on_tampering(client, store, buses, pasted, scores, day_events):
@@ -368,7 +375,7 @@ def four_steps_pass_and_fail_on_tampering(client, store, buses, pasted, scores, 
         findings = check_history(client.get(f"/posts/{post_id}/history").json(), scores)
         assert passed(findings), findings
         assert {f.step for f in findings} == {2, 3}
-    assert passed(check_days(audits, day_events))
+    assert passed(step_four(audits, day_events))
 
     # A changed entry: the hash no longer recomputes (step 3) and the event differs (step 2).
     key = f"{buses}__1"
@@ -378,15 +385,42 @@ def four_steps_pass_and_fail_on_tampering(client, store, buses, pasted, scores, 
     assert {f.step for f in findings if not f.ok} == {2, 3}
     store.history[key]["after"] = original
 
-    # A deleted entry: the day's root no longer rebuilds (step 4).
-    removed = store.history.pop(f"{pasted}__1")
-    tampered = [client.get(f"/audit/{day}").json() for day in (DAY_1, DAY_2)]
-    assert not passed(check_days(tampered, day_events))
-    store.history[f"{pasted}__1"] = removed
-    assert passed(check_days(audits, day_events))
+    # An entry left out of the history: every other entry still matches its event and recomputes,
+    # but the next one's prev_hash no longer continues the chain (step 3, 4.1.8.2).
+    body = client.get(f"/posts/{buses}/history").json()
+    assert {1, 2} <= {e["seq"] for e in body["entries"]}
+    findings = check_history(
+        {**body, "entries": [e for e in body["entries"] if e["seq"] != 1]}, scores
+    )
+    assert [(f.step, f.detail) for f in findings if not f.ok] == [
+        (3, "seq 2: prev_hash does not continue the chain")
+    ]
 
-    # A missing day: the days no longer follow one another (step 4).
-    assert not passed(check_days(audits[1:], day_events))
+    # A deleted entry: its day's root rebuilds neither the anchor's nor the chain's (step 4); the
+    # other day still passes.
+    removed = store.history.pop(f"{pasted}__1")
+    tampered = client.get(f"/audit/{DAY_1}").json()
+    assert [f.detail for f in check_day(tampered, day_events[DAY_1]) if not f.ok] == [
+        f"{DAY_1}: the root does not rebuild",
+        f"{DAY_1}: the chain's root differs",
+    ]
+    assert passed(step_four([client.get(f"/audit/{DAY_2}").json()], day_events))
+
+    # The deleted entry with its day's anchor rewritten to match: the day rebuilds, but the root
+    # on the chain, which cannot be rewritten, differs (step 4, figure 4.13).
+    saved = dict(store.day_anchors[DAY_1])
+    rest = [leaf_hash(entry.entry_hash) for entry in store.history_closed_on(DAY_1)]
+    store.day_anchors[DAY_1].update(entry_count=len(rest), merkle_root=merkle_root(rest).hex())
+    rewritten = client.get(f"/audit/{DAY_1}").json()
+    assert [f.detail for f in check_day(rewritten, day_events[DAY_1]) if not f.ok] == [
+        f"{DAY_1}: the chain's root differs"
+    ]
+    store.day_anchors[DAY_1] = saved
+    store.history[f"{pasted}__1"] = removed
+    assert passed(step_four([client.get(f"/audit/{DAY_1}").json()], day_events))
+
+    # A day on the chain whose event this contract does not hold (step 4).
+    assert not passed(step_four(audits, {}))
 
     # A changed event: the entry and the chain disagree (step 2).
     event = scores[0]
@@ -456,15 +490,75 @@ def test_an_entry_mined_under_two_confirmations_is_matched_and_still_reported_as
     assert [f.detail for f in late(findings)] == ["seq 1: pending for 10800 s, late"]
 
 
-def test_the_walk_back_stops_at_a_day_without_an_anchor():
-    """Every day has its anchor: a gap ends the walk, and the day after it, which does not start
-    the log, fails step 4."""
-    bodies = {
-        "2026-11-07": {"day": "2026-11-07", "leaves_before": 0},
-        "2026-11-09": {"day": "2026-11-09", "leaves_before": 3},
-        "2026-11-10": {"day": "2026-11-10", "leaves_before": 4},
+def test_step_four_checks_one_day_from_its_own_leaves_on_one_contract():
+    """4.1.8.7 and 4.2.5.4: a day without entries is 0 and the empty tree's root; a day not on
+    the chain yet is reported, not failed; a day on the chain without its event on this contract
+    fails, unless its transaction went to another contract, which is reported with its address.
+    4.1.8.2: the day's root and count both commit to its entries, so the anchor's root and count,
+    and the event's, are each compared with the tree the leaves rebuild."""
+    empty = {
+        "day": "2026-11-09",
+        "leaves_before": 0,
+        "entry_count": 0,
+        "leaves": [],
+        "merkle_root": EMPTY_ROOT.hex(),
+        "chain_status": "pending",
+        "recorded_at": None,
+        "tx_hash": None,
     }
-    days = collect_days(bodies.get, "2026-11-10")
-    assert [d["day"] for d in days] == ["2026-11-09", "2026-11-10"]
-    assert collect_days(bodies.get, "2026-11-08") == []
-    assert [d["day"] for d in collect_days(bodies.get, "2026-11-07")] == ["2026-11-07"]
+    assert [f.detail for f in check_day(empty, [])] == [
+        "2026-11-09: 0 entries erased",
+        "2026-11-09: the root rebuilds",
+        "2026-11-09: pending, not on the chain yet",
+    ]
+    assert passed(check_day(empty, []))
+    event = {"day": 20261109, "entryCount": 0, "merkleRoot": "0x" + EMPTY_ROOT.hex()}
+    assert passed(check_day(empty, [event]))
+    assert not passed(check_day({**empty, "entry_count": 1}, [event]))
+    # The anchor's root differing with the same count, then the event's count with the same root.
+    other_root = {**empty, "merkle_root": "ab" * 32}
+    assert [f.detail for f in check_day(other_root, [event]) if not f.ok] == [
+        "2026-11-09: the root does not rebuild"
+    ]
+    other_count = {**event, "entryCount": 1}
+    assert [f.detail for f in check_day(empty, [other_count]) if not f.ok] == [
+        "2026-11-09: the chain's root differs"
+    ]
+
+    on_chain = {**empty, "chain_status": "on_chain", "tx_hash": "0x" + "cd" * 32}
+    [last] = check_day(on_chain, [])[-1:]
+    assert last == Finding(4, False, "2026-11-09: no DayRecorded event on this contract")
+    elsewhere = {"0x" + "cd" * 32: "0x" + "bb" * 20}
+    [last] = check_day(on_chain, [], elsewhere)[-1:]
+    assert last == Finding(4, True, f"2026-11-09: recorded on another contract, 0x{'bb' * 20}")
+    # The event this contract holds is compared, wherever the database says the day went.
+    assert passed(check_day(on_chain, [event], elsewhere))
+
+
+def test_step_four_fails_a_contract_holding_more_than_one_root_for_the_day():
+    """The service records a day's root once on a contract, so a second DayRecorded for the day
+    fails step 4, whichever of the two is the day's: each is compared and reported, and the
+    contract's two roots fail even when both are the day's own."""
+    day = {
+        "day": "2026-11-09",
+        "leaves_before": 0,
+        "entry_count": 0,
+        "leaves": [],
+        "merkle_root": EMPTY_ROOT.hex(),
+        "chain_status": "on_chain",
+        "recorded_at": "2026-11-10T00:10:30Z",
+        "tx_hash": "0x" + "cd" * 32,
+    }
+    own = {"day": 20261109, "entryCount": 0, "merkleRoot": "0x" + EMPTY_ROOT.hex()}
+    other = {**own, "entryCount": 1, "merkleRoot": "0x" + "ee" * 32}
+    for events in ([own, other], [other, own]):
+        findings = check_day(day, events)
+        assert [f.detail for f in findings if not f.ok] == [
+            "2026-11-09: this contract holds 2 roots for the day, and the service records one",
+            "2026-11-09: the chain's root differs",
+        ]
+        assert [f.detail for f in findings if f.ok][-1] == "2026-11-09: the chain's root matches"
+    assert [f.detail for f in check_day(day, [own, own]) if not f.ok] == [
+        "2026-11-09: this contract holds 2 roots for the day, and the service records one"
+    ]
+    assert passed(check_day(day, [own]))

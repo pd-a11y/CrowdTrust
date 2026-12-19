@@ -1,6 +1,6 @@
 # 0002 — Platform, inputs and audit trail
 
-- Status: accepted
+- Status: partly superseded by 0004 (the pseudonym and the daily root)
 - Date: 2026-10-24
 - Decided by: all leads
 
@@ -100,6 +100,8 @@ The supervisor set the chain and what goes on it: the scores and vote counts the
 - First scores and fact-check changes: about every 15 minutes. Vote changes: once a day, one record per post. A Merkle root of the whole history: once a day.
 - Each record holds the HMAC-SHA256 of the post ID, the Trust Index, the machine score, the Real and Fake vote counts, the reason, the time and the hash of the history entry.
 - The HMAC key stays in Secret Manager and is deleted when the project ends. No voter or author identity goes on chain.
+
+Decision 0004 replaces the keyed pseudonym and the root of the whole history with a random pseudonym kept with the post and a Merkle root of each day's own entries.
 
 **Consequences.**
 - Checks and votes never wait for the chain (NFR-PF-6). Entries from a failed transaction stay pending for the next batch.

@@ -10,9 +10,9 @@ import pytest
 
 from backend.adapters.chain import ChainError, FakeChain, Receipt
 from backend.adapters.store import DayAnchor, HistoryEntry
-from backend.pipeline.audit import leaf_hash, merkle_root
+from backend.pipeline.audit import EMPTY_ROOT, leaf_hash, merkle_root
 from backend.pipeline.chain_recorder import ready_at
-from backend.pipeline.verify import check_days, passed
+from backend.pipeline.verify import check_day, passed
 from backend.times import iso
 
 from .conftest import auth
@@ -477,9 +477,10 @@ def test_a_daily_run_whose_lease_was_taken_over_anchors_nothing_and_closes_no_en
 
 
 def test_missed_days_are_anchored_one_by_one_and_recorded_in_date_order():
-    """Decision on missed days: one run anchors each day the job missed, each from the one before,
-    and records each day's root, waiting for each before the next, so DayRecorded follows the
-    dates. A day with no entry has the day before's root and count."""
+    """Decision on missed days: one run anchors each day the job missed, each from its own leaves
+    alone (one tree a day, figure 4.13), and records each day's root, waiting for each before the
+    next, so DayRecorded follows the dates. A day with no entry is recorded too, with a count of 0
+    and the empty tree's root (4.1.8.7)."""
     chain, clock = FakeChain(), Clock()
     client = make(chain, clock, sleep=lambda seconds: chain.mine(AT), chain_receipt_wait_s=180)
     checked(client)  # 2026-11-07
@@ -490,29 +491,27 @@ def test_missed_days_are_anchored_one_by_one_and_recorded_in_date_order():
     assert (summary["processed"], summary["failed"], len(summary["tx_hashes"])) == (3, 0, 3)
     days = ("2026-11-07", "2026-11-08", "2026-11-09")
     audits = [client.get(f"/audit/{day}").json() for day in days]
-    leaves, before = [], 0
     for audit in audits:
-        assert audit["leaves_before"] == before and audit["chain_status"] == "on_chain"
-        leaves += [leaf_hash(leaf["entry_hash"]) for leaf in audit["leaves"]]
+        assert audit["leaves_before"] == 0 and audit["chain_status"] == "on_chain"
+        leaves = [leaf_hash(leaf["entry_hash"]) for leaf in audit["leaves"]]
         assert (audit["entry_count"], audit["merkle_root"]) == (
             len(leaves),
             merkle_root(leaves).hex(),
         )
-        before = audit["entry_count"]
-    assert audits[1]["leaves"] == [] and audits[1]["merkle_root"] == audits[0]["merkle_root"]
+    assert audits[1]["leaves"] == [] and audits[1]["merkle_root"] == EMPTY_ROOT.hex()
     recorded = events(chain, "DayRecorded")
     assert [(d["day"], d["entryCount"], d["merkleRoot"]) for d in recorded] == [
         (20261107, 1, audits[0]["merkle_root"]),
-        (20261108, 1, audits[0]["merkle_root"]),
-        (20261109, 2, audits[2]["merkle_root"]),
+        (20261108, 0, EMPTY_ROOT.hex()),
+        (20261109, 1, audits[2]["merkle_root"]),
     ]
     assert summary["merkle_root"] == audits[2]["merkle_root"]
-    # The outsider's step 4 takes every day. Without the empty day the count still continues, so
-    # only the dates show that a day is missing.
-    day_events = {day: event for day, event in zip(days, recorded, strict=True)}
-    assert passed(check_days(audits, day_events))
-    gap = check_days([audits[0], audits[2]], day_events)
-    assert [f.detail for f in gap if not f.ok] == ["2026-11-09: the day before it has no anchor"]
+    # The outsider's step 4 takes one day at a time, each against its own DayRecorded.
+    day_events = {day: [event] for day, event in zip(days, recorded, strict=True)}
+    for audit in audits:
+        assert passed(check_day(audit, day_events[audit["day"]]))
+    # Each day's root is its own: no day's event matches another day's tree.
+    assert not passed(check_day(audits[2], day_events["2026-11-07"]))
 
 
 def test_a_day_that_has_its_anchor_keeps_it_when_a_run_computes_the_day_again(monkeypatch):
@@ -695,10 +694,8 @@ def anchored(store, day, balance_wei):
     store.put_anchor(
         DayAnchor(
             day=day,
-            leaves_before=0,
             entry_count=0,
             merkle_root="00" * 32,
-            subtree_hashes=[],
             tx_hash="0x" + "ab" * 32,
             recorded_at="2026-11-01T00:00:00Z",
             balance_wei=None if balance_wei is None else str(balance_wei),

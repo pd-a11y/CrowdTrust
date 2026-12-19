@@ -15,7 +15,7 @@ For the Machine Score Lead (F5, F9): what the service expects of `ml/`, what a m
 | The run-time packages | lines in `backend/requirements.txt`, each pinned to one version |
 | The numbers | the served run's evaluation in `ml/eval/results/<version>/`, and the six figures of 4.1.9 measured with it |
 
-Two pull requests keep the risk apart. The first has the scorer, its tests, the export step and the packages, and no manifest: the service keeps the stand-in (`stub-0`) and production does not change. The second is the release: the manifest, the golden samples and the evaluation, once the files are in the bucket. Every merge to `main` deploys, so the second is the one users see.
+Two pull requests kept the risk apart, and both are merged. The first had the scorer, its tests, the export step and the packages, and no manifest: the service kept the stand-in (`stub-0`) and production did not change. The second was the release, `qtrust-2026.12.1`: the manifest, the golden samples and the evaluation, once the files were in the bucket. Every merge to `main` deploys, so a later release, a new version, is again a pull request of its own, and its merge is what users see.
 
 ## 2. The class
 
@@ -73,7 +73,7 @@ Word details are beyond the requirements (4.1.5): until you offer them, raise `N
 
 - **The bucket**: `BUCKET`, private (4.1.4), in `us-central1`, a US region within Cloud Storage's free tier (C.1). A release is a folder named after its version (C.1), and its files are never replaced: a new model is a new version. Your roles on the bucket add and read files, not delete or overwrite them (Access to the bucket, below).
 - **The version**: letters, digits, `.`, `_` and `-`, at most 63 characters, for example `qtrust-2026.12`. Every score's `model_version` and `GET /health` show it (UC-11).
-- **Data, never code**: the weights as Keras weights (`model.save_weights("quantum_4i4o.weights.h5")`, the class building the same architecture in code and calling `load_weights`), the tokenizer as JSON (`tokenizer.to_json()`), and the other parameters (calibration, the combining function, sequence length, vocabulary size) as JSON. No pickle, joblib or whole saved model: a file that runs code when it is loaded is not a model file. The design counts on `quantum_*.h5` files and `tokenizer.json`, about 50 MB (C.4).
+- **Data, never code**: the weights as Keras weights (`model.save_weights("quantum_4i4o.weights.h5")`, the class building the same architecture in code and calling `load_weights`), the tokenizer as JSON (`tokenizer.to_json()`), and the other parameters (calibration, the combining function, sequence length, vocabulary size) as JSON. No pickle, joblib or whole saved model: a file that runs code when it is loaded is not a model file. The design counts on `config.json`, one `quantum_4i4o.weights.h5` and `tokenizer.json`, about 23 MB (4.1.4.10, C.4).
 - **The manifest**, `ml/MODEL_MANIFEST.json`, read by CD (`.github/scripts/fetch_models.py`, which refuses one that breaks these rules):
 
 ```json
@@ -92,20 +92,20 @@ Word details are beyond the requirements (4.1.5): until you offer them, raise `N
 
 ## 4. Which weights to serve
 
-The ablation script (`ml/scripts/retrain_claim_grouped.py`) saves the test predictions and the metrics, not the weights or the fitted tokenizer, so the served model is a new run with an export step.
+The ablation script (`ml/scripts/retrain_claim_grouped.py`) saves each run's test predictions and metrics and, for each run of the hybrid model, its weights, its fitted tokenizer and its parameters (`model.weights.h5`, `tokenizer.json` and `config.json` in `candidate_models/hybrid-seed-<seed>/` of its output folder). The export step, `ml/scripts/export_qtrust_release.py`, takes the hybrid run with the lowest validation loss and writes the release's files from it, with that run's evaluation.
 
-- **Labels**: FR-MS-4 asks for the content model to be retrained "with stance-aware labels". The script's label is `target`, the claim's truth, the same for every tweet of a claim (`BinaryNumTarget` holds the same value on every row). In QTrust's file (`Truth_Seeker_DS_With_TimeStamps.csv`, the rows with a timestamp), 5,726 of the 134,194 tweets (4.3%) are `Disagree` in `3_label_majority_answer`; for them the stance-aware label is the opposite of the claim's truth. One rule: real when the claim is true and the tweet agrees, or the claim is false and the tweet disagrees. The rule is yours to fix; write it down with the release.
+- **Labels**: FR-MS-4 asks for the content model to be retrained "with stance-aware labels". The script starts from `target`, the claim's truth, the same for every tweet of a claim (`BinaryNumTarget` holds the same value on every row), and takes the opposite for a tweet that is `Disagree` in `3_label_majority_answer`: in QTrust's file (`Truth_Seeker_DS_With_TimeStamps.csv`, the rows with a timestamp), 5,726 of the 134,194 tweets (4.3%). The rule, which each run writes into its `config.json` (`label_rule`): label 1 means the tweet agrees with a true claim or disagrees with a false claim.
 - **Split and tokenizer**: as in the ablation: the claim-grouped split, the validation set 10% of the training claims, the tokenizer fitted on the training tweets only.
 - **The run**: train the hybrid model with the seeds 0, 1 and 2, and serve the run with the lowest loss on the validation set. Never choose by the test results. In the release's folder of `ml/eval/results/`, keep that run's seed, its epochs, its validation loss and its test metrics, which are the served weights' own.
 - **Calibration** (FR-MS-3): fitted on the validation set, its parameters exported with the weights; the Brier score, the expected calibration error and the reliability diagram of the calibrated M on the test set.
-- In the ablation, all nine runs had their lowest validation loss after the first epoch, so early stopping kept the first epoch's weights. Worth a look before the final run.
+- In the ablation, all nine runs had their lowest validation loss after the first epoch, so early stopping kept the first epoch's weights. So did the run served as `qtrust-2026.12.1`: the hybrid model with seed 2, its validation loss 0.634 after epoch 1, its temperature 1.842 fitted on the validation set; on the claim-grouped test set (26,839 tweets of 212 claims), accuracy 0.804, F1 0.802, AUC 0.874, Brier score 0.152 and expected calibration error 0.092, with the reliability diagram, in `ml/eval/results/qtrust-2026.12.1/`.
 
 ## 5. Packages and limits
 
 - The image is `python:3.12-slim` on Linux, and installs `backend/requirements.txt` only. Add what inference needs there, each package pinned: `tensorflow-cpu` rather than a build with CUDA, PennyLane, and no more. QTrust's `quantum_circuit_4_inputs.py` imports `torch` and `matplotlib`, and its `preprocess.py` downloads NLTK data when it is imported: copy what inference needs into `ml/` instead. The image has no `baseline/`.
 - CI's `dependencies` job runs `pip-audit` on that file: a package with a known vulnerability fails the pull request.
-- After the merge, CD scans the image and stops the deployment on a HIGH or CRITICAL finding (appendix D.3). In a Python package only an update clears one: `.github/image-scan-accepted.toml` accepts findings in the base image's own packages alone. The first pull request makes the first image with TensorFlow in it, so its CD run is where the scan answers.
-- The instance has 1 vCPU and 2 GiB, and the startup probe gives it two minutes (C.4). The design's figures are those of the baseline: an 8.5 s cold start, 621 MB of peak memory, 0.4 s a prediction (C.4). With the served model, measure them again with one thread, together with the image size (4.1.9's six figures).
+- After the merge, CD scans the image and stops the deployment on a HIGH or CRITICAL finding (appendix D.3). In a Python package only an update clears one: `.github/image-scan-accepted.toml` accepts findings in the base image's own packages alone. Every image has TensorFlow in it since the first of the two pull requests, so every CD run's scan covers it.
+- The instance has 1 vCPU and 2 GiB, and the startup probe gives it two minutes (C.4). The design's figures (C.4): a cold start of 20 to 45 s on Cloud Run, about 400 MB of memory, 0.4 s a prediction. With the served model, measure them again with one thread, together with the image size (4.1.9's six figures).
 
 ## 6. Tests
 

@@ -320,8 +320,8 @@ class MemoryStore:
             return sorted(found, key=lambda e: (e.post_id, e.seq))
 
     def history_closed_on(self, day: str) -> list[HistoryEntry | ErasedEntry]:
-        """The leaves a day adds to the Merkle log: its closed entries and the tombstones of erased
-        ones, in (post_key, seq) order (4.1.8, 4.2.4, C.3)."""
+        """The leaves of a day's Merkle tree: the closed entries whose `day` is that day and the
+        tombstones of erased ones, in (post_key, seq) order (4.1.8, C.3, C.7)."""
         with self._lock:
             found = [
                 history_from(copy.deepcopy(e))

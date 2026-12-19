@@ -339,20 +339,41 @@ def test_the_steps_that_remain_are_printed_in_order(tmp_path):
     steps = [
         "FIRESTORE_DATABASE=restored-1",
         "infra/01-project.sh",
-        "python chain/deploy.py",
+        "read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL\n"
+        "      read -rs CHAIN_PRIVATE_KEY && export CHAIN_PRIVATE_KEY\n"
+        "      python chain/deploy.py\n"
+        "      unset CHAIN_PRIVATE_KEY CHAIN_RPC_URL",
+        "In the same config/prod.env, its address as CHAIN_CONTRACT_ADDRESS"
+        " and the deployment block\n"
+        "    it prints as CHAIN_FIRST_BLOCK.",
+        "Its source is then verified on the explorer;"
+        ' docs/chain/README.md, "Deploying a contract",\n'
+        "    says how (step 4) and what to do if the script ends with an error (step 2).",
+        "read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL\n      python tools/lost_entries.py",
         "python tools/lost_entries.py --env config/prod.env",
         "--contract 0xOld --from-block <its deployment block>",
         "--since <YYYY-MM-DD>",
         "The contracts' table in docs/chain/README.md",
+        '"in use" as its last day, and the old row "replaced on" today',
+        "The root README.md's link to the contract",
         "The pull request",
+        "and README.md (tests/deploy/test_contract_in_use.py fails until the three agree)",
         "infra/maintenance.sh off",
-        "python tools/verify_audit.py",
-        "--from-block <the old contract's deployment block>",
+        "--contract <the new contract> --from-block <its deployment block> <post>",
+        "--contract <the old contract> --from-block <the old contract's deployment block>",
+        "<post> --day <YYYY-MM-DD>",
         "docs/incidents/",
     ]
     places = [out.index(step) for step in steps]
     assert places == sorted(places)
     assert "both services still use (default)" in out
+    # The keys are pasted with read -rs, never typed on a line the shell keeps in its history.
+    assert not re.search(r"\bCHAIN_(?:PRIVATE_KEY|RPC_URL)=", out)
+    # One contract a run (4.2.5.4), each read from its own deployment block.
+    checks = out.split("python tools/verify_audit.py")[1:]
+    assert len(checks) == 2
+    assert [check.split(" 9. ")[0].count("--contract ") for check in checks] == [1, 1]
+    assert "@<" not in out
 
 
 @needs_bash

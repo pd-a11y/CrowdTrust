@@ -7,14 +7,22 @@ test_store_timeout and, for the transaction that writes, on the emulator."""
 import copy
 import os
 import uuid
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 import pytest
+from fastapi.testclient import TestClient
 
 from backend.adapters.firestore_store import FirestoreStore, _Access
 from backend.adapters.store import HistoryEntry, StoreUnavailable, author_tombstone
+from backend.main import create_app
+from backend.pipeline.pipeline import Pipeline
+from backend.settings import Settings
 from tools import repair_from_pitr
 
+from .conftest import FakeScheduler, FakeVerifier, ReadingStub, make_store
+from .test_chain import BUSES, Clock
+from .test_check_life import BUSES_ID
 from .test_store_timeout import Ref, Transaction, bounded, store
 
 NOW = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
@@ -237,7 +245,6 @@ def test_each_refusal_stops_the_whole_call_before_any_write(capsys, documents, a
 
 
 CHAIN_JOBS_WRITE = [
-    ("history", "post_key"),
     ("history", "entry_hash"),
     ("history", "chain_status"),
     ("history", "closed_at"),
@@ -251,10 +258,9 @@ CHAIN_JOBS_WRITE = [
 
 @pytest.mark.parametrize("collection, name", CHAIN_JOBS_WRITE)
 def test_a_change_of_any_field_the_chain_jobs_write_refuses_the_document(capsys, collection, name):
-    """C.1 and FR-HS-7: closing an entry writes its pseudonym, its hash, its status and the time;
-    recording it writes the batch, the transaction and the block's time; a day's root gets its
-    transaction and the block's time. One of them changed since the minute, and no entry is
-    later than it."""
+    """C.1 and FR-HS-7: closing an entry writes its hash, its status and the time; recording it
+    writes the batch, the transaction and the block's time; a day's root gets its transaction and
+    the block's time. One of them changed since the minute, and no entry is later than it."""
     key = "x:1__1" if collection == "history" else "2026-11-30"
     then = {(collection, key): {"after": 40}}
     now = {(collection, key): {"after": 41, name: "written since"}}
@@ -352,6 +358,64 @@ def test_a_store_that_does_not_answer_the_write_is_reported_and_nothing_is_writt
     out = capsys.readouterr().out
     assert "nothing written: the store did not answer (the transaction was aborted 5 times)" in out
     assert "written back" not in out
+
+
+class XStopsAnswering(ReadingStub):
+    """X answers the first read of a post and none after it (table 4.9: unavailable)."""
+
+    def __init__(self):
+        self.reads = 0
+
+    def read(self, url):
+        self.reads += 1
+        if self.reads > 1:
+            raise RuntimeError("X answered 503")
+        return super().read(url)
+
+
+@pytest.mark.parametrize("scored_again", [False, True], ids=["no result", "scored again"])
+def test_a_post_erased_and_checked_again_never_gets_its_old_pseudonym_back(capsys, scored_again):
+    """4.1.8.5, UC-12: once a post is erased, nothing in the database links it to its records on
+    the chain. The post is checked before the minute, then erased and checked again after it:
+    that check makes a new document with a new pseudonym, even when it ends without a result and
+    writes no entry, which no other refusal would catch. Written back, the post's document or its
+    first entry as they were at the minute would give the post its old pseudonym again, and its
+    next entries would be recorded under it. The reason is the erasure, not the later entry."""
+    clock = Clock(datetime(2026, 12, 1, 3, 0, tzinfo=UTC))
+    client = TestClient(
+        create_app(
+            Settings(firebase_project_id="test"),
+            FakeVerifier(),
+            store=make_store(),
+            pipeline=Pipeline(reader=ReadingStub() if scored_again else XStopsAnswering()),
+            scheduler=FakeScheduler(),
+            clock=clock,
+        )
+    )
+    service = client.app.state.service
+    held = service.store
+    assert client.post("/checks", json={"url": BUSES}).status_code == 200
+    post, first = ("posts", BUSES_ID), ("history", f"{BUSES_ID}__1")
+    then = {post: asdict(held.get_post(BUSES_ID)), first: asdict(held.get_entry(BUSES_ID, 1))}
+    clock.advance(hours=6)
+    service.erase_post(BUSES_ID)
+    again = client.post("/checks", json={"url": BUSES})
+    assert again.status_code == (200 if scored_again else 422), again.text
+    now = {post: asdict(held.get_post(BUSES_ID))}
+    if scored_again:
+        now[first] = asdict(held.get_entry(BUSES_ID, 1))
+    old = then[post]["post_key"]
+    assert now[post]["post_key"] != old
+    s = TwoVersions(then, now, held.entries_of(BUSES_ID))
+    s.unwritable = AssertionError("an erased post's documents are never written back")
+    documents = [f"posts/{BUSES_ID}"] + ([f"history/{BUSES_ID}__1"] if scored_again else [])
+    assert repair(s, *documents, "--yes") == 1
+    out = capsys.readouterr().out
+    assert out.startswith("refused:")
+    for document in documents:
+        assert f"{document}: the post was erased after that minute and checked again" in out
+    assert "history entries written after" not in out
+    assert old not in out and s.written == []
 
 
 def test_the_script_refuses_an_env_that_is_not_productions(tmp_path, monkeypatch):

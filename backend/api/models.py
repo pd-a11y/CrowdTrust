@@ -1,4 +1,4 @@
-"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.14)."""
+"""Request and response bodies, one class per schema in docs/api/openapi.yaml (API v1.15)."""
 
 from typing import Annotated, Literal, Self
 
@@ -12,9 +12,9 @@ Vote = Literal["real", "fake"]
 # service/settlement.py's.
 Settlement = Literal["waiting", "matched", "missed", "not_counted", "no_fact_check"]
 
-# The contract's named strings: a post ID (service/post_id.py makes only these) and a SHA-256 in
-# hex, as the audit trail writes every hash and pseudonym (4.1.8). The post ID's pattern is also
-# the one of the path parameter post_id (api/routes.py).
+# The contract's named strings: a post ID (service/post_id.py makes only these) and 32 bytes in
+# hex, as the audit trail writes every hash and the post's random pseudonym (4.1.8.5). The post
+# ID's pattern is also the one of the path parameter post_id (api/routes.py).
 POST_ID_PATTERN = r"^(x:[0-9]+|text:[0-9a-f]{64})$"
 PostId = Annotated[str, Field(pattern=POST_ID_PATTERN)]
 Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -283,6 +283,8 @@ class HistoryEntry(Model):
     recorded_at: DateTime | None
     tx_hash: str | None
     explorer_url: Uri | None
+    # 4.1.4.7: kept beside the canonical form, not in it; None only for an entry stored without one.
+    params_version: str | None
 
 
 class History(Model):
@@ -301,7 +303,9 @@ class AuditLeaf(Model):
 
 class AuditDay(Model):
     day: Date
-    leaves_before: int = Field(ge=0)
+    # Always 0: each day has a tree of its own (4.1.8.7, figure 4.13). The field stays, deprecated,
+    # because the contract's v1 only adds fields (4.1.3.8).
+    leaves_before: int = Field(ge=0, deprecated=True)
     entry_count: int = Field(ge=0)
     leaves: list[AuditLeaf]
     merkle_root: Hex64

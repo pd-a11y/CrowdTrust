@@ -142,7 +142,7 @@ def test_keyword_overrides_still_win(clean):
 
 
 def test_t_the_step_times_and_the_database_have_the_designs_defaults(clean):
-    """4.2.1: T = 15 s; 4.1.3: the typical step times of figure 4.16; C.4: the default database."""
+    """4.2.1: T = 15 s; 4.1.3: the typical step times of figure 4.11; C.4: the default database."""
     s = Settings()
     assert s.public_timeout_s == 15.0
     assert (s.stage_reading_s, s.stage_checking_claim_s, s.stage_finding_fact_checks_s) == (

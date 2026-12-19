@@ -332,7 +332,7 @@ def test_a_poll_shows_the_stage_the_clock_gives_then_failed_past_the_lease_then_
         running = client.post("/checks", json={"url": BUSES}).json()
         url = f"/checks/{running['check_id']}"
         stages = []
-        # The boundaries: 0.74, 1.04, 1.44 (figure 4.16's typical times, Settings).
+        # The boundaries: 0.74, 1.04, 1.44 (figure 4.11's typical times, Settings).
         for at in (0.0, 0.5, 0.8, 1.2, 1.5, 30.0):
             clock.moment = datetime(2026, 11, 7, 10, 0, 0, tzinfo=UTC) + timedelta(seconds=at)
             polled = client.get(url).json()

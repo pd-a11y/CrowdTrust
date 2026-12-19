@@ -261,6 +261,10 @@ def an_entry_under_another_pseudonym(store, buses, pasted):
     store.history[f"{buses}__1"]["post_key"] = "f" * 64
 
 
+def a_post_given_another_pseudonym(store, buses, pasted):
+    store.posts[pasted]["post_key"] = "f" * 64
+
+
 @pytest.mark.parametrize(
     "change, words",
     [
@@ -272,7 +276,8 @@ def an_entry_under_another_pseudonym(store, buses, pasted):
         (an_entry_missing, "the entries are numbered [1, 3], not 1 to 2 (I6)"),
         (an_open_entry_before_a_closed_one, "an open entry is not the last one"),
         (an_open_entry_of_a_verdict, "seq 2 is open but is a fact_check entry (I6)"),
-        (an_entry_under_another_pseudonym, "its entries carry 2 pseudonyms (I6)"),
+        (an_entry_under_another_pseudonym, "seq 1 carries another pseudonym than its post (I6)"),
+        (a_post_given_another_pseudonym, "seq 2 carries another pseudonym than its post (I6)"),
     ],
     ids=lambda part: getattr(part, "__name__", ""),
 )

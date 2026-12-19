@@ -12,8 +12,8 @@ its key is taken, so no entry is ever overwritten by a later one with the same n
 changes an existing entry, for the three changes the design allows (the day's votes accumulating
 on the open entry, closing it, and its chain status). The one exception is a removed post
 (UC-12): `erase_post` rewrites each of its entries as a tombstone, `ErasedEntry`, which keeps the
-entry's leaf in the Merkle log (4.1.8, C.3). The entry queries never return a tombstone; only
-`history_closed_on`, the day's leaves, does.
+entry's leaf in its day's Merkle tree (4.1.8, C.3). The entry queries never return a tombstone;
+only `history_closed_on`, the day's leaves, does.
 
 A store that cannot answer raises StoreUnavailable: table 4.9's one dependency that never
 degrades, which the API turns into 503 with a Retry-After for the client.
@@ -91,9 +91,12 @@ class PostRecord:
     # Whether the post has votes: a recheck that cannot take every due post takes these first
     # (FR-FC-5, C.1, table 4.3).
     has_votes: bool = False
-    # The per-post key behind the chain's pseudonym (4.1.8); 32 random bytes, never returned by the
-    # API.
-    k_post: str = ""
+    # The post's pseudonym on the chain (4.1.8.5, table 4.3): 32 random bytes as 64 lowercase hex
+    # digits, made by `new_post_key` when the document is first created (Checks._register) and
+    # never changed while the document lives. Every history entry of the post takes it from here,
+    # and GET /posts/{post_id}/history returns it. There is no default made on reading: a
+    # document stored without it reads "", and the recorder refuses to close an entry under that.
+    post_key: str = ""
     # 4.2.2, C.6: checks/{running_check_id} is the check registered on the post; None when none
     # runs. The closing transaction writes only while it still names its own check.
     running_check_id: str | None = None
@@ -228,12 +231,20 @@ class HistoryEntry:
 
     `machine`, `real_votes` and `fake_votes` are the audit fields of table 4.7 beside `before` and
     `after`; `v`, `post_key` and `prev_hash` complete the canonical form whose hash is
-    `entry_hash`. Its `day` orders it in the Merkle log (4.1.8, 4.2.4). `chain_status` is `open`
-    while the day's votes still accumulate on it, `pending` once it is closed and waits for the
-    chain, `on_chain` once the transaction that carries it has two confirmations (C.1, C.3);
-    `batch_id`, `tx_hash` and `recorded_at` are written then, once. `closed_at` is when the entry
-    was closed and began to wait for the chain: the age of the oldest pending entry counts from it
-    (table 4.10). It is kept in the store only, and is no part of the canonical form or the hash."""
+    `entry_hash`. `post_key` is the post's pseudonym, read from the post document when the entry
+    is written (4.1.8.5, C.8), so every entry of a post carries the same one. Once closed, it is a
+    leaf of the Merkle tree of its `day` (4.1.8.7, C.7). `chain_status` is `open` while the day's
+    votes still accumulate on it, `pending` once it is closed and waits for the chain, `on_chain`
+    once the transaction that carries it has two confirmations (C.1, C.3); `batch_id`, `tx_hash`
+    and `recorded_at` are written then, once. `closed_at` is when the entry was closed and began
+    to wait for the chain: the age of the oldest pending entry counts from it (table 4.10). It is
+    kept in the store only, and is no part of the canonical form or the hash.
+
+    `params_version` is the version of the scoring parameters behind the score after the change
+    (4.1.4.7): the version in force when the entry was written, and for the day's votes entry the
+    version at the day's last vote, the one its `after` was blended with. It is no part of the
+    canonical form either: `v` stays 1 and the hash does not cover it. None on an entry stored
+    before it was kept."""
 
     post_id: str
     seq: int
@@ -254,17 +265,20 @@ class HistoryEntry:
     tx_hash: str | None = None
     recorded_at: str | None = None
     closed_at: str | None = None
+    params_version: str | None = None
 
 
 @dataclass
 class ErasedEntry:
     """A history entry of a removed post, rewritten as a tombstone (C.3, table 4.4, UC-12).
 
-    It keeps only what the Merkle log needs: the day and the pseudonym and number that place the
-    leaf among the day's leaves, the entry's hash, which is the leaf, and the mark (4.1.8: a lawful
-    erasure leaves a tombstone, so every day's root can still be rebuilt). It is stored under a
-    random key (`erased_key`), with no post id in the key or the document, so nothing leads from
-    the post to it. These five fields are the whole document."""
+    It keeps only what its day's Merkle tree needs: the day and the pseudonym and number that
+    place the leaf among the day's leaves, the entry's hash, which is the leaf, and the mark
+    (4.1.8.5: a lawful erasure leaves a tombstone, so every day's root can still be rebuilt). The
+    pseudonym is kept in the database only to order the day's leaves: GET /audit/{day} gives an
+    erased leaf with post_key null (C.3). It is stored under a random key (`erased_key`), with no
+    post id in the key or the document, so nothing leads from the post to it. These five fields
+    are the whole document."""
 
     day: str
     post_key: str
@@ -290,8 +304,8 @@ def history_from(data: dict) -> "HistoryEntry | ErasedEntry":
 
 def tombstone_of(entry: HistoryEntry, close: Callable[[HistoryEntry], HistoryEntry]) -> ErasedEntry:
     """The tombstone of one entry of a post being erased. An entry still open (the day's votes)
-    has no hash yet, so it is closed first with `close`, the chain recorder's: its leaf then joins
-    the log at the end of its day like any other (4.1.8). The store itself computes no hash."""
+    has no hash yet, so it is closed first with `close`, the chain recorder's: its leaf is then
+    one of its day's leaves like any other (4.1.8). The store itself computes no hash."""
     if entry.entry_hash is None:
         entry = close(entry)
     return ErasedEntry(entry.day, entry.post_key, entry.seq, entry.entry_hash)
@@ -333,10 +347,13 @@ def author_tombstone(handle: str) -> dict:
 
 @dataclass
 class DayAnchor:
-    """day_anchors/{day}: the Merkle log of every closed entry up to the end of a Malaysian day
-    (table 4.3, 4.2.4). The day's leaves are the closed entries whose `day` is that day, appended
-    after the `leaves_before` leaves of the days before; `subtree_hashes` are the roots of the
-    log's perfect subtrees, from which the next day's root is computed (figure 4.18).
+    """day_anchors/{day}: the root of one Malaysian day's Merkle tree and the number of its leaves
+    (table 4.3; one tree a day, 4.2.4 and figure 4.13). The leaves are the day's own: the closed
+    entries and tombstones whose `day` is that day, in (post_key, seq) order
+    (`Store.history_closed_on`, C.7). `entry_count` is how many there are and `merkle_root` the
+    RFC 6962 root of their tree, the entryCount and merkleRoot of the day's DayRecorded; a day
+    without entries has 0 and the empty tree's root, SHA-256 of the empty string (4.1.8.7). No
+    day's anchor depends on another day's.
 
     `tx_hash` is the transaction that records the root (FR-HS-7): None until it is signed, saved
     before it is broadcast, replaced by a fee bump's hash, None again if it reverted. `recorded_at`
@@ -347,10 +364,8 @@ class DayAnchor:
     know the last seven days' spending (table 4.10). It is no part of the root or of any hash."""
 
     day: str
-    leaves_before: int
     entry_count: int
     merkle_root: str
-    subtree_hashes: list[str]
     tx_hash: str | None = None
     recorded_at: str | None = None
     balance_wei: str | None = None
@@ -634,6 +649,9 @@ def record_from[R](cls: type[R], data: dict) -> R:
 
 
 def new_post_key() -> str:
+    """A post's pseudonym (4.1.8.5): 32 random bytes as 64 lowercase hex digits. Made once, when
+    the post document is first created, so it is not derived from the post ID and a post checked
+    again after its erasure gets a new one (C.2)."""
     return secrets.token_hex(32)
 
 
@@ -708,14 +726,27 @@ class Store(Transaction, Protocol):
     def count_pending(self) -> int: ...
     def history_on_day(self, day: str, cause: str) -> list[HistoryEntry]: ...
     def history_closed_on(self, day: str) -> list[HistoryEntry | ErasedEntry]:
-        """The leaves a day adds to the Merkle log: its closed entries and the tombstones of
-        erased ones, in (post_key, seq) order, so a day's leaves are the same before and after an
-        erasure (4.1.8, C.3)."""
+        """The leaves of a day's Merkle tree: the closed entries whose `day` is that day and the
+        tombstones of erased ones, in (post_key, seq) order (C.7). The date of the entry decides,
+        not the moment of closing, so a root computed late equals one computed on time, and a
+        day's leaves are the same before and after an erasure (4.1.8, C.3)."""
         ...
 
-    def unrecorded_anchors(self) -> list[DayAnchor]: ...
-    def latest_anchor_before(self, day: str) -> DayAnchor | None: ...
-    def first_history_day(self) -> str | None: ...
+    def unrecorded_anchors(self) -> list[DayAnchor]:
+        """The anchors whose root has no transaction yet, oldest day first: the roots the chain
+        jobs still have to send."""
+        ...
+
+    def latest_anchor_before(self, day: str) -> DayAnchor | None:
+        """The anchor of the latest day before `day`, or None. The daily job anchors the days
+        after it, and a chain run counts the week's spending back from its day (table 4.10)."""
+        ...
+
+    def first_history_day(self) -> str | None:
+        """The earliest `day` in `history`, tombstones included, or None: the first day the daily
+        job anchors when there is no anchor yet."""
+        ...
+
     def all_reports(self) -> list[ReportRecord]:
         """Every stored report of a problem, in no particular order (UC-14): the person on call
         reads them all, and a report is kept 30 days (table 4.4), so the collection stays small.
@@ -731,7 +762,10 @@ class Store(Transaction, Protocol):
         """Erases a post in one transaction (table 4.4, C.3, UC-12): reads the post, its history
         entries and its votes (anonymised ones included) before the first write; writes each
         entry again as an ErasedEntry under a random key (an open one closed first by `close`) and
-        deletes the original; deletes the votes; deletes the post, and its k_post with it.
+        deletes the original; deletes the votes; deletes the post. The tombstones keep the
+        pseudonym only to order their days' leaves, under random keys and without the post id, so
+        the post's document and entries were the last link in the database between the post and
+        its pseudonym; a backup keeps that link until it is deleted or expires (4.1.8.5, C.3).
         Returns the number of entries erased; None, writing nothing, when there is no post.
         Raises TooManyWrites, writing nothing, when it would not fit in one transaction."""
         ...

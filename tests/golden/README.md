@@ -32,10 +32,10 @@ The samples and their expected values are the Machine Score Lead's (`ml/`), and 
 
 The texts are invented, like every text of the tests (4.3.5): no real user's or author's post. A text that the relevance gate refuses has no score, and fails.
 
-## None yet
+## The samples of the model in use
 
-The file holds an empty list. The service runs the stand-in scorer (`stub-0`), which gives every text the same score, so no band can be expected of it. With no samples the script passes while the model is the stand-in and fails as soon as the image carries a real model: a real model does not ship without its samples, and fewer than twenty fail too.
+The file holds twenty samples, `s01` to `s20`, written for `qtrust-2026.12.1`. `qtrust-2026.12.2`, the version `ml/MODEL_MANIFEST.json` names now, has the same weights and tokenizer and passes the same samples. With no samples the script passes only while the model is the stand-in scorer (`stub-0`), which gives every text the same score, so no band can be expected of it: a real model does not ship without its twenty samples, and fewer than twenty fail.
 
 ## Not in the smoke test
 
-4.3.2 asks for the samples to run again in the smoke test, on the tagged revision. They do not, for two reasons. A check of a text the database already holds returns the stored result without running the model, so a second run after the first deployment would test nothing. And the smoke test runs against production's database: the samples' texts would be written there as posts, each rechecked for thirty days and recorded on the chain. The run inside the image uses the same weights and the same code as the revision; what it does not see is Cloud Run's CPU, which the smoke test's timings and the performance measurement cover.
+The samples run inside the image after CD has built it and before it is deployed (4.3.2.4), and not again in the smoke test, on the tagged revision, for two reasons. A check of a text the database already holds returns the stored result without running the model, so a second run after the first deployment would test nothing. And the smoke test runs against production's database: the samples' texts would be written there as posts, each rechecked for thirty days and recorded on the chain. The run inside the image uses the same weights and the same code as the revision; what it does not see is Cloud Run's CPU, which the smoke test's timings and the performance measurement cover.

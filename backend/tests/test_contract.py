@@ -55,6 +55,8 @@ def test_every_response_matches_its_schema(client):
     assert schema_errors("Explanation", explanation.json()) == []
     score = client.get(f"/posts/{post_id}").json()["score"]
     assert score["blended_band"] == "uncertain" and score["params_version"] == "params-0"
+    entries = responses["History"].json()["entries"]
+    assert [(e["cause"], e["params_version"]) for e in entries] == [("first_check", "params-0")]
     # Only a day that has ended is anchored (4.2.2): a closed entry of yesterday's, so that the
     # daily run has a day to anchor.
     yesterday = day_of(datetime.now(UTC) - timedelta(days=1))
@@ -99,7 +101,7 @@ def test_a_method_a_path_does_not_have_is_400_invalid_request_with_the_error_sch
 
 
 def test_the_contract_version_is_the_apps():
-    assert create_app(verifier=FakeVerifier()).version == SPEC["info"]["version"] == "1.14.0"
+    assert create_app(verifier=FakeVerifier()).version == SPEC["info"]["version"] == "1.15.0"
 
 
 def test_a_preflight_asking_for_x_client_version_is_allowed():

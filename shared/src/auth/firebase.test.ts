@@ -163,3 +163,89 @@ describe('a full-page sign-in with Google', () => {
     expect(back().redirected).toBeUndefined();
   });
 });
+
+/**
+ * A stand-in for the SDK's listeners as Firebase calls them (notifyAuthListeners): onIdTokenChanged's with every new
+ * state of the user, a reload and new tokens included, and onAuthStateChanged's only when the account changes; each is
+ * called once when it is added. `verify` stands for the link in the email opened elsewhere: the server's account is
+ * verified, and this page knows it at its next reload or sign-in.
+ */
+function listening() {
+  type User = { uid: string; email: string; emailVerified: boolean; providerData: { providerId: string }[]; getIdToken(): Promise<string> };
+  const account = { verified: false };
+  const auth = { currentUser: null as User | null, authStateReady: async () => {} };
+  const onToken = new Set<(u: User | null) => void>();
+  const onAccount = new Set<(u: User | null) => void>();
+  let lastUid: string | null = null;
+  const notify = () => {
+    onToken.forEach((next) => next(auth.currentUser));
+    const uid = auth.currentUser?.uid ?? null;
+    if (uid === lastUid) return;
+    lastUid = uid;
+    onAccount.forEach((next) => next(auth.currentUser));
+  };
+  const add = (listeners: Set<(u: User | null) => void>) => (_: unknown, next: (u: User | null) => void) => {
+    listeners.add(next);
+    next(auth.currentUser);
+    return () => void listeners.delete(next);
+  };
+  const signIn = async () => {
+    auth.currentUser = {
+      uid: 'sample-email',
+      email: 'sample.reader@example.com',
+      emailVerified: account.verified,
+      providerData: [{ providerId: 'password' }],
+      getIdToken: async () => 'id-token-sample-email',
+    };
+    notify();
+    return { user: auth.currentUser };
+  };
+  const fb = {
+    onIdTokenChanged: add(onToken),
+    onAuthStateChanged: add(onAccount),
+    createUserWithEmailAndPassword: signIn,
+    signInWithEmailAndPassword: signIn,
+    sendEmailVerification: async () => {},
+    reload: async (user: User) => {
+      user.emailVerified = account.verified;
+      notify();
+    },
+    signOut: async () => {
+      auth.currentUser = null;
+      notify();
+    },
+  } as unknown as FirebaseAuthModule;
+  const port = firebaseAuthPort(fb, auth, async () => Promise.reject(new Error('unused')));
+  // What the header is drawn for, each time it is told: null signed out, else whether the email is verified.
+  const told: (boolean | null)[] = [];
+  port.onChange((user) => told.push(user ? user.emailVerified : null));
+  return { port, told, verify: () => void (account.verified = true), newTokens: notify };
+}
+
+describe('the reader as the website’s header follows them', () => {
+  test('the email verified, which a reload brings with the account the same, is told: the header shows the reader signed in (14d)', async () => {
+    const { port, told, verify } = listening();
+    await port.signUpWithEmail('sample.reader@example.com', 'sample-password');
+    verify();
+    await port.reload();
+    expect(told).toEqual([null, false, true]);
+  });
+
+  test('a sign-in again as the same account, verified since, is told', async () => {
+    const { port, told, verify } = listening();
+    await port.signUpWithEmail('sample.reader@example.com', 'sample-password');
+    verify();
+    await port.signInWithEmail('sample.reader@example.com', 'sample-password');
+    expect(told).toEqual([null, false, true]);
+  });
+
+  test('new tokens with nothing else changed tell nothing; a sign-out is told', async () => {
+    const { port, told, verify, newTokens } = listening();
+    verify();
+    await port.signInWithEmail('sample.reader@example.com', 'sample-password');
+    newTokens();
+    await port.signInWithEmail('sample.reader@example.com', 'sample-password');
+    await port.signOut();
+    expect(told).toEqual([null, true, null]);
+  });
+});

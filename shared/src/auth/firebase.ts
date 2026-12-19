@@ -17,7 +17,11 @@ interface FbAuth {
 
 /** The Firebase Auth functions used; method syntax keeps the SDK's own types assignable. */
 export interface FirebaseAuthModule {
-  onAuthStateChanged(auth: FbAuth, next: (user: FbUser | null) => void): () => void;
+  /**
+   * Called with every new state of the signed-in user: a sign-in, even as the same account, a sign-out, a reload and
+   * new tokens. onAuthStateChanged, by contrast, is called only when the account changes.
+   */
+  onIdTokenChanged(auth: FbAuth, next: (user: FbUser | null) => void): () => void;
   createUserWithEmailAndPassword(auth: FbAuth, email: string, password: string): Promise<{ user: FbUser }>;
   signInWithEmailAndPassword(auth: FbAuth, email: string, password: string): Promise<{ user: FbUser }>;
   sendEmailVerification(user: FbUser): Promise<void>;
@@ -87,7 +91,20 @@ export function firebaseAuthPort(
   return {
     ready,
     current: () => (auth.currentUser ? toUser(auth.currentUser) : null),
-    onChange: (listener) => fb.onAuthStateChanged(auth, (u) => listener(u ? toUser(u) : null)),
+    // The email's verification (14d) leaves the account the same, so Firebase's onAuthStateChanged never tells of it,
+    // and a header drawn for an unverified reader stayed so until the page was loaded again. Every new state comes
+    // here, and the listener is told only when the reader, or what is known of them, has changed: an hourly token
+    // alone tells nothing.
+    onChange: (listener) => {
+      let told: string | undefined;
+      return fb.onIdTokenChanged(auth, (u) => {
+        const user = u ? toUser(u) : null;
+        const now = JSON.stringify(user);
+        if (now === told) return;
+        told = now;
+        listener(user);
+      });
+    },
     token: async (force) => (auth.currentUser ? auth.currentUser.getIdToken(force) : null),
     signInWithGoogle: (beforeLeave = () => {}) => guard(async () => toUser(await google(beforeLeave))),
     ...(redirected && {

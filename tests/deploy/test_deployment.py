@@ -10,7 +10,6 @@ import json
 import os
 import pathlib
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -427,27 +426,6 @@ def test_a_service_that_does_not_exist_is_created_with_the_traffic():
     assert "gcloud run services describe" in step and "JOBS_EXISTS=" in step
     assert '[ "$PUBLIC_EXISTS" = true ]' in deploy_of("CLOUD_RUN_SERVICE")
     assert '[ "$JOBS_EXISTS" = true ]' in deploy_of("CLOUD_RUN_JOBS_SERVICE")
-
-
-def deploy_words(service_variable: str) -> list[str]:
-    """The words of the step's `gcloud run deploy` for that service, as the shell splits them
-    before it expands the variables: comment lines left out, continued lines joined."""
-    lines = deploy_of(service_variable).splitlines()
-    text = "\n".join(line for line in lines if not line.strip().startswith("#"))
-    start = f'gcloud run deploy "${service_variable}"'
-    joined = text.replace("\\\n", " ").splitlines()
-    return shlex.split(next(line for line in joined if line.strip().startswith(start)))
-
-
-def test_a_rerun_of_the_job_names_new_revisions():
-    """A re-run of the job builds the image again, and Cloud Run refuses a revision name that
-    exists with another configuration: each revision's name carries the run's attempt as well
-    as its number, so re-running the failed job of a run deploys again."""
-    for service in ("CLOUD_RUN_SERVICE", "CLOUD_RUN_JOBS_SERVICE"):
-        words = deploy_words(service)
-        given = [words[i + 1] for i, word in enumerate(words[:-1]) if word == "--revision-suffix"]
-        given += [word.split("=", 1)[1] for word in words if word.startswith("--revision-suffix=")]
-        assert given == ["$SHORT_SHA-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"], service
 
 
 def test_the_cd_workflow_runs_the_seven_steps_from_the_configuration():
@@ -1208,6 +1186,25 @@ def test_each_service_is_bound_its_secrets_that_have_a_version_and_needs_none(
 BOUND = "CHAIN_RPC_URL=chain-rpc-url:latest,FACTCHECK_API_KEY=factcheck-api-key:latest"
 
 
+def deploy_arguments(tmp_path, service: str, env: dict[str, str]) -> list[str]:
+    """Runs the step that deploys the service named by that variable as GitHub runs it, with both
+    services existing, a stand-in gcloud and `env`; returns the arguments that `gcloud run
+    deploy` was given, one a line, as bash passed them."""
+    arguments = tmp_path / "deploy.txt"
+    keep = (
+        'if [ "$1 $2" = "run deploy" ]; then\n'
+        f'  printf \'%s\\n\' "$@" > "{arguments.as_posix()}"\n'
+        "fi\n"
+    )
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    env = {"RUNNER_TEMP": runner.as_posix(), "PUBLIC_EXISTS": "true", "JOBS_EXISTS": "true", **env}
+    step, files = {"run": deploy_of(service)}, {"config/prod.env": bare_env()}
+    done, _, _ = run_step(tmp_path, step, files, env, ("gcloud",), {"gcloud": keep})
+    assert done.returncode == 0, done.stdout + done.stderr
+    return arguments.read_text(encoding="utf-8").splitlines()
+
+
 @needs_bash
 @pytest.mark.parametrize(
     ("service", "bindings"),
@@ -1222,23 +1219,27 @@ def test_a_revision_is_given_its_whole_list_of_secrets_or_none(
     """--set-secrets replaces a service's whole list, so a secret the service was given before and
     is not given now (one no service reads any more) goes with the next revision; it takes no
     empty list, so with no secret that has a version the step clears the list instead."""
-    arguments = tmp_path / "deploy.txt"
-    keep = (
-        'if [ "$1 $2" = "run deploy" ]; then\n'
-        f'  printf \'%s\\n\' "$@" > "{arguments.as_posix()}"\n'
-        "fi\n"
-    )
-    runner = tmp_path / "runner"
-    runner.mkdir()
-    env = {bindings: bound, "RUNNER_TEMP": runner.as_posix(), "PUBLIC_EXISTS": "true"}
-    env["JOBS_EXISTS"] = "true"
-    step, files = {"run": deploy_of(service)}, {"config/prod.env": bare_env()}
-    done, _, _ = run_step(tmp_path, step, files, env, ("gcloud",), {"gcloud": keep})
-    assert done.returncode == 0, done.stdout + done.stderr
-    words = arguments.read_text(encoding="utf-8").splitlines()
+    words = deploy_arguments(tmp_path, service, {bindings: bound})
     flags = [at for at, word in enumerate(words) if word.endswith("-secrets")]
     assert len(flags) == 1
     assert words[flags[0] : flags[0] + len(given)] == given
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("service", "bindings"),
+    [("CLOUD_RUN_SERVICE", "SECRET_BINDINGS"), ("CLOUD_RUN_JOBS_SERVICE", "JOBS_SECRET_BINDINGS")],
+)
+def test_a_rerun_of_the_job_names_new_revisions(tmp_path, service, bindings):
+    """A re-run of the job builds the image again, and Cloud Run refuses a revision name that
+    exists with another configuration: each revision's name carries the run's attempt as well
+    as its number, so re-running the failed job of a run deploys again. The suffix is read from
+    what the step gives gcloud when bash runs it, whatever comments or lines surround it."""
+    run = {"SHORT_SHA": "abcdef0", "GITHUB_RUN_NUMBER": "41", "GITHUB_RUN_ATTEMPT": "2"}
+    words = deploy_arguments(tmp_path, service, {bindings: "", **run})
+    given = [words[i + 1] for i, word in enumerate(words[:-1]) if word == "--revision-suffix"]
+    given += [word.split("=", 1)[1] for word in words if word.startswith("--revision-suffix=")]
+    assert given == ["abcdef0-41-2"]
 
 
 def build_step(job: str) -> dict:

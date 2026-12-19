@@ -3,12 +3,13 @@
 was given, the block it prints is the one its transaction is in, and what it prints next names
 every place of the contract's address and block, by the steps of docs/chain/README.md,
 "Deploying a contract", that say so. The RPC URL and the key come from the environment, as its
-usage shows (NFR-SC-2), and neither is printed."""
+usage shows (NFR-SC-2), and neither is printed, an error on the way included."""
 
 import importlib.util
 import json
 import pathlib
 import re
+import urllib.parse
 
 import pytest
 
@@ -17,6 +18,7 @@ pytest.importorskip("eth_tester")
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEPLOYER_KEY = "0x" + "33" * 32
 RPC_URL = "https://rpc.invalid/v2/not-a-real-provider-key"
+QUERY_URL = "https://user:not-a-real-password@rpc.invalid/?apikey=not-a-real-query-key"
 
 
 def load():
@@ -155,3 +157,75 @@ def test_without_the_url_or_the_key_in_the_environment_it_stops_before_connectin
     monkeypatch.delenv("CHAIN_RPC_URL")
     with pytest.raises(SystemExit):
         load().main([])
+
+
+def failing_with(error):
+    def deploy(*args):
+        raise error
+
+    return deploy
+
+
+def status_error(url: str):
+    """The HTTP library's error on a provider's 401, which quotes the URL whole."""
+    import requests
+
+    response = requests.Response()
+    response.status_code, response.reason, response.url = 401, "Unauthorized", url
+    with pytest.raises(requests.HTTPError) as raised:
+        response.raise_for_status()
+    return raised.value
+
+
+def failed_connection_error(url: str):
+    """The HTTP library's error when the provider cannot be reached, which quotes the host and the
+    request's path and query apart."""
+    import requests
+    import urllib3
+
+    parts = urllib.parse.urlsplit(url)
+    pool = urllib3.HTTPSConnectionPool(parts.hostname, 443)
+    target = parts.path + (f"?{parts.query}" if parts.query else "")
+    reason = OSError("[Errno 11001] getaddrinfo failed")
+    return requests.exceptions.ConnectionError(
+        urllib3.exceptions.MaxRetryError(pool, target, reason)
+    )
+
+
+@pytest.mark.parametrize(
+    ("url", "error"),
+    [
+        (RPC_URL, status_error),
+        (RPC_URL, failed_connection_error),
+        (QUERY_URL, status_error),
+        (QUERY_URL, failed_connection_error),
+    ],
+    ids=["status-path-key", "connection-path-key", "status-user-and-query", "connection-query"],
+)
+def test_an_error_on_the_way_ends_it_in_one_line_without_the_url(
+    tester, monkeypatch, capsys, url, error
+):
+    w3, _, _ = tester
+    monkeypatch.setenv("CHAIN_RPC_URL", url)
+    script = load()
+    raised = error(url)
+    assert "rpc.invalid" in str(raised)
+    monkeypatch.setattr(script, "deploy", failing_with(raised))
+    with pytest.raises(SystemExit) as stopped:
+        script.main(["--chain-id", str(w3.eth.chain_id)])
+    said, printed = stopped.value.code, capsys.readouterr()
+    assert said.startswith(f"the deployment stopped: {type(raised).__name__}: "), said
+    assert "<CHAIN_RPC_URL>" in said and "\n" not in said, said
+    shown = said + printed.out + printed.err
+    for secret in ("not-a-real-provider-key", "not-a-real-password", "not-a-real-query-key"):
+        assert secret not in shown, secret
+    assert "rpc.invalid" not in shown
+
+
+def test_a_deployment_that_reverted_still_says_so(tester, monkeypatch):
+    w3, _, _ = tester
+    script = load()
+    monkeypatch.setattr(script, "deploy", failing_with(SystemExit("the deployment reverted")))
+    with pytest.raises(SystemExit) as stopped:
+        script.main(["--chain-id", str(w3.eth.chain_id)])
+    assert stopped.value.code == "the deployment reverted"

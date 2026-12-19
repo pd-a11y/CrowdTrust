@@ -170,12 +170,22 @@ def default_fact_checks(
     deployment without it is a revision whose secret binding was dropped, and its posts would read
     "no fact-check found", so the start says so in the log.
 
-    The key goes in a request header, which carries printable ASCII only (an API key is that). A
-    byte order mark that an editor on Windows put before it is dropped; a key with another
-    character a header cannot carry would fail every lookup, so it is the stub, and the start
-    says so, without the key.
+    A byte order mark that an editor on Windows put before the key is dropped, with the white
+    space around it (usable_key). A key that is then not printable ASCII cannot be the API key:
+    every lookup fails, as when the API does not answer, so the posts are not searched and the
+    failures are counted (table 4.9), and the start says so, without the key.
     """
-    key = keys.fact_check_api_key.removeprefix("\ufeff")
+    from factcheck.fact_check import GoogleFactChecks, UnusableKey, usable_key
+
+    try:
+        key = usable_key(keys.fact_check_api_key)
+    except ValueError as error:
+        logging.getLogger(logs.LOGGER).warning(
+            "FACTCHECK_API_KEY %s: every fact-check search fails until a revision is given a "
+            "corrected version of the secret factcheck-api-key",
+            error,
+        )
+        return UnusableKey(), None
     if not key:
         if settings.store == "firestore":
             logging.getLogger(logs.LOGGER).warning(
@@ -183,13 +193,6 @@ def default_fact_checks(
                 "the secret factcheck-api-key"
             )
         return StubFactChecks(), None
-    if not (key.isascii() and key.isprintable()):
-        logging.getLogger(logs.LOGGER).warning(
-            "FACTCHECK_API_KEY has a character a request header cannot carry: no fact-check is "
-            "searched until the secret factcheck-api-key has a version without it"
-        )
-        return StubFactChecks(), None
-    from factcheck.fact_check import GoogleFactChecks
 
     timeout_s = FACT_CHECK_SHARE * settings.external_timeout_s
     return (

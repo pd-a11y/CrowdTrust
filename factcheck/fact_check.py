@@ -393,9 +393,11 @@ def keep_for(headers: Mapping[str, str]) -> timedelta:
 # of theirs as it is (backend/logs.py).
 LIBRARY_LOGGERS = ("urllib3.connection", "urllib3.connectionpool")
 # A search's query in an address as the HTTP library writes it, encoded: the post's text. It runs
-# to the end of the address. A marker such as <...> that another filter on the same loggers put
-# in for a word it hides does not end it, since the HTTP library writes < and > encoded.
-QUERY = re.compile(re.escape(urllib.parse.urlsplit(API_URL).path) + r"\?[^\s'\"()]*")
+# to the end of the address: to white space, a quote, a parenthesis or a backslash, each of which
+# the library writes encoded in an address. The backslash is a line end in an error that quotes
+# the answer's lines as a repr. A marker such as <...> that another filter on the same loggers put
+# in for a word it hides does not end it.
+QUERY = re.compile(re.escape(urllib.parse.urlsplit(API_URL).path) + r"\?[^\s'\"()\\]*")
 
 
 class WithoutQueries(logging.Filter):
@@ -430,6 +432,26 @@ def leave_queries_out_of_logs() -> None:
         logger = logging.getLogger(name)
         if LEFT_OUT not in logger.filters:
             logger.addFilter(LEFT_OUT)
+
+
+def usable_key(value: str) -> str:
+    """The API key in `value`, without a byte order mark before it, as an editor on Windows
+    writes one, and without white space at either end; "" when there is none. ValueError, whose
+    message quotes none of it, when what is left is not printable ASCII: the API key is, so this
+    cannot be it."""
+    key = value.strip().removeprefix("\ufeff").strip()
+    if not (key.isascii() and key.isprintable()):
+        raise ValueError("is not printable ASCII, so it cannot be the API key")
+    return key
+
+
+class UnusableKey:
+    """The lookup (FactChecks, B.10) of a service given a key that cannot be the API key
+    (`usable_key`): each search fails, as when the API does not answer, so the post is not
+    searched, is searched again the next day, and the failure is counted (table 4.9)."""
+
+    def lookup(self, post: ReadPost) -> FactCheckResult | None:
+        raise FactCheckUnavailable("the key given cannot be the Fact Check Tools API's key")
 
 
 class GoogleFactChecks:
@@ -559,7 +581,11 @@ def main(
     )
     parser.add_argument("text", help="the post's text")
     args = parser.parse_args(argv)
-    key = environ.get("FACTCHECK_API_KEY", "").strip()
+    try:
+        key = usable_key(environ.get("FACTCHECK_API_KEY", ""))
+    except ValueError as error:
+        print(f"FACTCHECK_API_KEY {error}", file=sys.stderr)
+        return 2
     if not key:
         print("FACTCHECK_API_KEY is empty: set it to the Fact Check Tools API key", file=sys.stderr)
         return 2

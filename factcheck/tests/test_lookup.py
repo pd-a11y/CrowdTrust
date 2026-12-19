@@ -200,7 +200,10 @@ ASKED = "/v1alpha1/claims:search?query=Zqxv+ferries+are+free+from+Monday&languag
         # The error the record carries quotes the header lines from the one that does not parse,
         # and an answer can name the address asked in one of them.
         f"Content-Location: {ASKED}\r\n",
+        # As a repr, so a line end is \r\n there, and the line after it is no part of the address.
+        f"Content-Location: {ASKED}\r\nX-Request-Id: r-42\r\n",
     ],
+    ids=["no_other_line", "the_address", "the_address_then_another_line"],
 )
 def test_the_http_librarys_warning_leaves_out_the_query_which_is_the_posts_text(
     monkeypatch, caplog, after
@@ -272,8 +275,11 @@ def test_the_http_librarys_warning_leaves_out_the_query_which_is_the_posts_text(
     warned = [record.getMessage() for record in records]
     assert len(warned) == 1 and warned[0].startswith("Failed to parse headers (url="), warned
     assert "factchecktools.googleapis.com:443/v1alpha1/claims:search?<query>)" in warned[0]
-    # The error's text stays, without the query, in the message.
-    assert "HeaderParsingError" in warned[0] and "X-Broken header line" in warned[0]
+    # The error's text stays, without the query, in the message, the line after the address too.
+    stays = ["HeaderParsingError", "X-Broken header line"]
+    if "X-Request-Id" in after:
+        stays.append(r"\r\nX-Request-Id: r-42")
+    assert [part for part in stays if part not in warned[0]] == [], warned[0]
     logged = json.dumps(JsonLines().payload(records[0]))
     assert [part for part in ("Zqxv", "ferries", KEY) if part in caplog.text + logged] == []
 
@@ -751,6 +757,25 @@ def test_main_prints_the_best_match_and_never_the_key(capsys):
 def test_main_without_a_key_asks_for_one(capsys):
     assert main([CLAIM], {}, over(Transport())) == 2
     assert "FACTCHECK_API_KEY" in capsys.readouterr().err
+
+
+def test_main_takes_the_key_as_the_service_does(capsys):
+    """A byte order mark and white space around the key, as `export FACTCHECK_API_KEY=$(cat f)`
+    gives from a file an editor on Windows wrote, are dropped."""
+    transport = Transport(body=json.dumps({"claims": [claim()]}).encode())
+    environ = {"FACTCHECK_API_KEY": f"\ufeff {KEY}\r\n"}
+    assert main([CLAIM], environ, over(transport)) == 0
+    [(request, _)] = transport.sent
+    assert request.headers["X-Goog-Api-Key"] == KEY
+
+
+def test_main_refuses_a_key_that_cannot_be_the_api_key(capsys):
+    transport = Transport()
+    environ = {"FACTCHECK_API_KEY": KEY[:4] + "\u200b" + KEY[4:]}
+    assert main([CLAIM], environ, over(transport)) == 2
+    shown = capsys.readouterr()
+    assert "FACTCHECK_API_KEY is not printable ASCII" in shown.err
+    assert KEY[4:] not in shown.out + shown.err and transport.sent == []
 
 
 def test_main_says_when_the_api_did_not_answer(capsys):

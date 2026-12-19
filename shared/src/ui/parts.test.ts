@@ -2,7 +2,7 @@
 // allows (both may be null): what is missing is left out, and no "null" or empty quotation marks are drawn.
 import * as f from '../../mock/fixtures.ts';
 import type { FactCheck, Result } from '../api/types';
-import { ledger, relatedFactCheck, verdict } from './parts';
+import { ledger, relatedFactCheck, verdict, why } from './parts';
 
 const related = (fc: Partial<FactCheck> = {}): FactCheck => ({ ...f.b13Related().fact_check!, ...fc });
 const applied = (fc: Partial<FactCheck>): Result => {
@@ -38,5 +38,12 @@ describe('07, a fact-check that applies, without a publisher', () => {
     const rows = ledger(applied({ publisher: null }), null).textContent ?? '';
     expect(rows).toContain('Rated “False” on ');
     expect(rows).not.toContain('null');
+  });
+
+  test('the Why group names it only when the API does, and keeps no empty place for one', () => {
+    const nav = { details: () => {}, history: () => {} };
+    const named = (fc: Partial<FactCheck>) => [...why(applied(fc), nav).querySelectorAll('.ct-factcheck__meta > *')].map((el) => el.tagName);
+    expect(named({})).toEqual(['SPAN', 'TIME']);
+    expect(named({ publisher: null })).toEqual(['TIME']);
   });
 });

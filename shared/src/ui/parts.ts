@@ -385,7 +385,12 @@ export function why(result: Result, nav: Nav, helpful: HelpfulOptions | null = n
   return h(
     'section',
     { class: 'ct-group ct-why', 'aria-label': 'Why' },
-    h('div', { class: 'ct-factcheck' }, h('p', { class: 'ct-factcheck__meta' }, h('span', null, fc.publisher), fc.review_date && time(fc.review_date)), h('p', { class: 'ct-factcheck__claim' }, fc.claim_text)),
+    h(
+      'div',
+      { class: 'ct-factcheck' },
+      h('p', { class: 'ct-factcheck__meta' }, fc.publisher && h('span', null, fc.publisher), fc.review_date && time(fc.review_date)),
+      h('p', { class: 'ct-factcheck__claim' }, fc.claim_text),
+    ),
     h('p', { class: 'ct-without' }, 'Without the fact-check, it would be ', h('span', { class: 'ct-nowrap' }, withoutFactCheck(result.score!))),
     navLinks(nav),
     helpful && helpfulGroup(helpful),

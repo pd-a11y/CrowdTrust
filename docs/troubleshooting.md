@@ -13,7 +13,7 @@ One page for the whole team. First find **where** it goes wrong, then look at th
 | A red cross on GitHub | the tests, or the deployment | part 6 |
 | History stays "Pending", or a score is never checked again | a scheduled job | part 5 |
 
-Not errors today, as long as the modules are stand-ins (`README.md`, "What is a stand-in today"): every post scores 50, a fact-check that is found is shown as related and doesn't change the score, a link to X cannot be read, and history stays "Pending".
+Not errors today, as long as the modules are stand-ins (`README.md`, "What is a stand-in today"): every post scores 50, a fact-check that is found is shown as related and doesn't change the score, and a link to X cannot be read.
 
 ## 2. The page
 

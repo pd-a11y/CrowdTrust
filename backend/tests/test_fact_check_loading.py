@@ -14,7 +14,7 @@ from backend.pipeline.interfaces import ReadPost
 from backend.pipeline.pipeline import Pipeline
 from backend.pipeline.stubs import StubFactChecks
 from backend.settings import Settings
-from factcheck.fact_check import GoogleFactChecks
+from factcheck.fact_check import GoogleFactChecks, UnusableKey
 
 from .conftest import FakeScheduler, FakeVerifier
 
@@ -56,22 +56,38 @@ def test_a_deployment_without_the_key_says_so_at_the_start(caplog):
     assert "FACTCHECK_API_KEY is empty" in caplog.text
 
 
-def test_a_byte_order_mark_before_the_key_is_dropped():
-    first, recheck = default_fact_checks(
-        settings(), Keys(fact_check_api_key="\ufeff" + KEY), MemoryStore()
-    )
+@pytest.mark.parametrize(
+    "given",
+    ["\ufeff" + KEY, "\ufeff " + KEY + "\r\n", " " + KEY + "\n"],
+    ids=["mark", "mark_then_white_space", "white_space"],
+)
+def test_a_byte_order_mark_and_white_space_around_the_key_are_dropped(given):
+    first, recheck = default_fact_checks(settings(), Keys(fact_check_api_key=given), MemoryStore())
     assert first._api_key == KEY and recheck._api_key == KEY
 
 
 @pytest.mark.parametrize("unseen", ["\u200b", "\u00a0", "\x00", "é"])
-def test_a_key_a_header_cannot_carry_is_the_stub_and_the_start_says_so(caplog, unseen):
+def test_a_key_that_cannot_be_the_api_key_fails_every_search_and_the_start_says_so(caplog, unseen):
+    """A key that is not printable ASCII is not the API key. Each search then fails, as when the
+    API does not answer, so a post is not searched and the failure is counted (table 4.9): not a
+    search that found nothing."""
     caplog.set_level(logging.WARNING)
     first, recheck = default_fact_checks(
         settings(), Keys(fact_check_api_key=KEY[:4] + unseen + KEY[4:]), MemoryStore()
     )
-    assert isinstance(first, StubFactChecks) and recheck is None
-    assert "FACTCHECK_API_KEY has a character a request header cannot carry" in caplog.text
+    assert "FACTCHECK_API_KEY is not printable ASCII" in caplog.text
     assert KEY[4:] not in caplog.text
+    # Checked before any search: the module's own lookup would ask the API, key and all.
+    assert isinstance(first, UnusableKey) and recheck is None
+    pipeline = Pipeline(
+        fact_checks=first,
+        rechecks=recheck,
+        settings=settings(external_timeout_s=1.0),
+        metrics=Metrics(),
+    )
+    for found in (pipeline.run(POST, None, False).fact_check, pipeline.lookup(POST)):
+        assert (found.searched, found.last_searched_at) == (False, None)
+    assert pipeline.metrics.snapshot()["external_failure:error"] == 2
 
 
 def test_the_app_builds_its_pipeline_with_the_lookups(monkeypatch):

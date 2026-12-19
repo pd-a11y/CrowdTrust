@@ -428,6 +428,15 @@ def test_a_service_that_does_not_exist_is_created_with_the_traffic():
     assert '[ "$JOBS_EXISTS" = true ]' in deploy_of("CLOUD_RUN_JOBS_SERVICE")
 
 
+def test_a_rerun_of_the_job_names_new_revisions():
+    """A re-run of the job builds the image again, and Cloud Run refuses a revision name that
+    exists with another configuration: each revision's name carries the run's attempt as well
+    as its number, so re-running the failed job of a run deploys again."""
+    suffix = '--revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"'
+    for service in ("CLOUD_RUN_SERVICE", "CLOUD_RUN_JOBS_SERVICE"):
+        assert suffix in deploy_of(service), service
+
+
 def test_the_cd_workflow_runs_the_seven_steps_from_the_configuration():
     text = (ROOT / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
     workflow = yaml.safe_load(text)

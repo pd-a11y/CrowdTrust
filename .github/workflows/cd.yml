@@ -187,6 +187,9 @@ jobs:
           if [ -n "$SECRET_BINDINGS" ]; then
             secrets=(--set-secrets "$SECRET_BINDINGS")
           fi
+          # The revisions' names carry the run's attempt too: a re-run of this job builds the
+          # image again, and Cloud Run refuses a revision name that exists with another
+          # configuration.
           gcloud run deploy "$CLOUD_RUN_SERVICE" --region "$GCP_REGION" --image "$IMAGE:$GITHUB_SHA" \
             --service-account "$RUN_SERVICE_ACCOUNT" \
             --cpu 1 --memory 2Gi --concurrency "$CLOUD_RUN_CONCURRENCY" --timeout "$CLOUD_RUN_TIMEOUT" \
@@ -197,7 +200,7 @@ jobs:
             --env-vars-file "$RUNNER_TEMP/env-public.yaml" \
             "${secrets[@]}" \
             --labels "commit=$SHORT_SHA" \
-            --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER" \
+            --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" \
             "${traffic[@]}" --quiet
       - name: Step 5a, the internal service, a revision that takes no traffic; its test is the startup probe on /health, which must pass or the deploy fails
         run: |
@@ -226,7 +229,7 @@ jobs:
             --env-vars-file "$RUNNER_TEMP/env-internal.yaml" \
             "${secrets[@]}" \
             --labels "commit=$SHORT_SHA" \
-            --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER" \
+            --revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT" \
             "${traffic[@]}" --quiet
       - name: Step 5b, the smoke test of the public service, at the tagged address
         run: |

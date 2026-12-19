@@ -339,9 +339,16 @@ def test_the_steps_that_remain_are_printed_in_order(tmp_path):
     steps = [
         "FIRESTORE_DATABASE=restored-1",
         "infra/01-project.sh",
-        "read -rs CHAIN_PRIVATE_KEY && export CHAIN_PRIVATE_KEY",
-        "python chain/deploy.py",
-        "as CHAIN_FIRST_BLOCK",
+        "read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL\n"
+        "      read -rs CHAIN_PRIVATE_KEY && export CHAIN_PRIVATE_KEY\n"
+        "      python chain/deploy.py\n"
+        "      unset CHAIN_PRIVATE_KEY CHAIN_RPC_URL",
+        "In the same config/prod.env, its address as CHAIN_CONTRACT_ADDRESS"
+        " and its deployment block\n"
+        "    (the block of the transaction it prints, on the explorer) as CHAIN_FIRST_BLOCK.",
+        "Its source is then verified on the explorer;"
+        ' docs/chain/README.md, "Deploying a contract",\n'
+        "    says how (step 4) and what to do if the script ends with an error (step 2).",
         "read -rs CHAIN_RPC_URL && export CHAIN_RPC_URL\n      python tools/lost_entries.py",
         "python tools/lost_entries.py --env config/prod.env",
         "--contract 0xOld --from-block <its deployment block>",
@@ -361,7 +368,7 @@ def test_the_steps_that_remain_are_printed_in_order(tmp_path):
     assert places == sorted(places)
     assert "both services still use (default)" in out
     # The keys are pasted with read -rs, never typed on a line the shell keeps in its history.
-    assert "CHAIN_PRIVATE_KEY=<" not in out and "CHAIN_RPC_URL=<" not in out
+    assert not re.search(r"\bCHAIN_(?:PRIVATE_KEY|RPC_URL)=", out)
     # One contract a run (4.2.5.4), each read from its own deployment block.
     checks = out.split("python tools/verify_audit.py")[1:]
     assert len(checks) == 2

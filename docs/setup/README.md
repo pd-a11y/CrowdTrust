@@ -34,7 +34,7 @@ A secret goes into Secret Manager or into GitHub's secrets, never into a file of
 | The wallet's private key | step 18 | Secret Manager: `chain-private-key` |
 | RPC URL; it holds the provider's key | step 18 | Secret Manager: `chain-rpc-url` |
 | Another provider's RPC URL, for the nightly check | step 18 | the Actions secret `SEPOLIA_RPC_URL` |
-| The contract's address and first block | `chain/deploy.py` (step 18) | `config/prod.env`: `CHAIN_CONTRACT_ADDRESS`, `CHAIN_FIRST_BLOCK` |
+| The contract's address and first block | `chain/deploy.py` (step 18) | `config/prod.env`: `CHAIN_CONTRACT_ADDRESS`, `CHAIN_FIRST_BLOCK`; the same in `docs/chain/README.md`'s table and the root `README.md` (`docs/chain/README.md`, "Deploying a contract", step 5) |
 
 ## The order
 

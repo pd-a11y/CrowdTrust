@@ -40,7 +40,8 @@ It reads the public API and a public Sepolia node, and checks the home page's ex
 | Part | Today |
 |---|---|
 | Machine score (`ml/`) | every post gets 50; the content model is not connected yet |
-| Relevance gate and fact-checks (`factcheck/`) | every post goes on, and no fact-check is found |
+| Relevance gate (`factcheck/`) | every post goes on |
+| Fact-checks (`factcheck/`) | searched with the Google Fact Check Tools API; the best match is shown as a related fact-check that doesn't change the score, and no verdict applies until the module's evaluation sample sets its threshold (system design 4.2.3.6) |
 | Reading a link to X (`factcheck/`) | not connected: on the website, paste the post's text; the extension sends the text it sees on the page |
 | Votes and the score they move, reputation, accounts, history, the record on Ethereum | work |
 

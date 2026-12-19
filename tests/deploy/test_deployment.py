@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -428,13 +429,25 @@ def test_a_service_that_does_not_exist_is_created_with_the_traffic():
     assert '[ "$JOBS_EXISTS" = true ]' in deploy_of("CLOUD_RUN_JOBS_SERVICE")
 
 
+def deploy_words(service_variable: str) -> list[str]:
+    """The words of the step's `gcloud run deploy` for that service, as the shell splits them
+    before it expands the variables: comment lines left out, continued lines joined."""
+    lines = deploy_of(service_variable).splitlines()
+    text = "\n".join(line for line in lines if not line.strip().startswith("#"))
+    start = f'gcloud run deploy "${service_variable}"'
+    joined = text.replace("\\\n", " ").splitlines()
+    return shlex.split(next(line for line in joined if line.strip().startswith(start)))
+
+
 def test_a_rerun_of_the_job_names_new_revisions():
     """A re-run of the job builds the image again, and Cloud Run refuses a revision name that
     exists with another configuration: each revision's name carries the run's attempt as well
     as its number, so re-running the failed job of a run deploys again."""
-    suffix = '--revision-suffix "$SHORT_SHA-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"'
     for service in ("CLOUD_RUN_SERVICE", "CLOUD_RUN_JOBS_SERVICE"):
-        assert suffix in deploy_of(service), service
+        words = deploy_words(service)
+        given = [words[i + 1] for i, word in enumerate(words[:-1]) if word == "--revision-suffix"]
+        given += [word.split("=", 1)[1] for word in words if word.startswith("--revision-suffix=")]
+        assert given == ["$SHORT_SHA-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"], service
 
 
 def test_the_cd_workflow_runs_the_seven_steps_from_the_configuration():

@@ -184,6 +184,9 @@ class Pipeline:
     reader: Reader = field(default_factory=StubReader)
     gate: Gate = field(default_factory=StubGate)
     fact_checks: FactChecks = field(default_factory=StubFactChecks)
+    # UC-09, table 4.9: a recheck's lookup, which asks the API without reading the module's cache;
+    # None when a recheck searches as a first check does.
+    rechecks: FactChecks | None = None
     machine: MachineScorer = field(default_factory=StubMachine)
     crowd: Crowd = field(default_factory=CrowdModule)
     settings: Settings = field(default_factory=Settings)
@@ -285,12 +288,16 @@ class Pipeline:
         return Outcome(gate, machine, fact_check)
 
     def lookup(self, post: ReadPost, now: datetime | None = None) -> FactCheckResult:
-        """A recheck's search (UC-09) under its budget: always a record, with `searched` False
-        when the lookup failed, ran over its limit or broke the record's rules (each counted)."""
+        """A recheck's search (UC-09) under its budget, through `rechecks` when there is one:
+        always a record, with `searched` False when the lookup failed, ran over its limit or broke
+        the record's rules (each counted)."""
         started = time.monotonic()
+        lookups = self.fact_checks if self.rechecks is None else self.rechecks
         try:
             found = self.budgets.run(
-                "fact_checks", lambda: self._fact_check(post), self.settings.external_timeout_s
+                "fact_checks",
+                lambda: self._fact_check(post, lookups),
+                self.settings.external_timeout_s,
             )
         except (StepTimeout, StepFailed) as error:
             record_call("fact_check_tools", started, failure_kind(error))
@@ -299,10 +306,12 @@ class Pipeline:
         record_call("fact_check_tools", started)
         return self._searched(found, now)
 
-    def _fact_check(self, post: ReadPost) -> FactCheckResult | None:
+    def _fact_check(
+        self, post: ReadPost, lookups: FactChecks | None = None
+    ) -> FactCheckResult | None:
         """Step 5a: the module's lookup, held to the record's rules (check_fact_check) inside the
         worker, so that a broken result fails as an error of the lookup does."""
-        found = self.fact_checks.lookup(post)
+        found = (self.fact_checks if lookups is None else lookups).lookup(post)
         if found is not None:
             check_fact_check(found)
         return found

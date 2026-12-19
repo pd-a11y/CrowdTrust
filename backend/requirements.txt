@@ -4,6 +4,9 @@ uvicorn==0.56.0
 firebase-admin==7.8.0
 # UC-10: the Ethereum client of the audit trail (system design 4.1.8).
 web3==8.0.0
+# F4: the HTTP client of the fact-check lookup (factcheck/fact_check.py), which reaches the Fact
+# Check Tools API from inside the backend's image.
+requests==2.34.2
 # Machine scorer: CPU TensorFlow with the TensorFlow-compatible PennyLane interface.
 tensorflow-cpu==2.22.0
 pennylane==0.45.1

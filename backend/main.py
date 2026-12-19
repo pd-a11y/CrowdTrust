@@ -3,6 +3,7 @@ pipeline, the chain recorder, the service and the API (figure 4.1). Run:
 uvicorn backend.main:app --reload"""
 
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -21,13 +22,15 @@ from .metrics import Metrics
 from .pipeline.chain_recorder import ChainRecorder
 from .pipeline.interfaces import (
     AuthorRecord,
+    FactCheckCache,
+    FactChecks,
     MachineResult,
     MachineScorer,
     ReadPost,
     WordExplanation,
 )
 from .pipeline.pipeline import Pipeline
-from .pipeline.stubs import StubMachine
+from .pipeline.stubs import StubFactChecks, StubMachine
 from .service.service import Service
 from .settings import Settings
 
@@ -148,6 +151,39 @@ def default_machine(
     return QTrustScorer(artifacts / version, model_version=version, reference_content_score=c0)
 
 
+# 4.2.3: the share of the time limit N that the fact-check request itself may take. The rest is for
+# the cache's read and write, and the pipeline's budget stays the backstop.
+FACT_CHECK_SHARE = 0.75
+
+
+def default_fact_checks(
+    settings: Settings, keys: Keys, cache: FactCheckCache
+) -> tuple[FactChecks, FactChecks | None]:
+    """The one place the fact-check lookup is built (F4, B.10): a first check's and a recheck's.
+
+    With the key the service is given (both services read factcheck-api-key, 4.1.7), it is the
+    fact-check module's GoogleFactChecks (factcheck/fact_check.py), with the store as its cache
+    (figure 4.3, factcheck_cache), and a recheck's asks the API without reading the cache (UC-09,
+    table 4.9). Without the key it is the stub, which finds nothing: a laptop and the tests. A
+    deployment without it is a revision whose secret binding was dropped, and its posts would read
+    "no fact-check found", so the start says so in the log.
+    """
+    if not keys.fact_check_api_key:
+        if settings.store == "firestore":
+            logging.getLogger(logs.LOGGER).warning(
+                "FACTCHECK_API_KEY is empty: no fact-check is searched until a revision is given "
+                "the secret factcheck-api-key"
+            )
+        return StubFactChecks(), None
+    from factcheck.fact_check import GoogleFactChecks
+
+    timeout_s = FACT_CHECK_SHARE * settings.external_timeout_s
+    return (
+        GoogleFactChecks(keys.fact_check_api_key, cache, timeout_s=timeout_s),
+        GoogleFactChecks(keys.fact_check_api_key, cache, read_cache=False, timeout_s=timeout_s),
+    )
+
+
 def admin_service(settings: Settings) -> Service:
     """The service an administrator's script runs (4.2.5, C.2: administrative operations run
     with a personal account): the store from the environment, which with CROWDTRUST_STORE=firestore
@@ -189,11 +225,15 @@ def create_app(
         scheduler = GoogleOidcVerifier(
             settings.scheduler_audience, settings.scheduler_service_account
         )
-    # The stubs need no store. The fact-check module, once it replaces its stub here, is given the
-    # store as its FactCheckCache (pipeline/interfaces.py, figure 4.3's factcheck_cache).
+    # The fact-check lookup is given the store as its FactCheckCache (pipeline/interfaces.py,
+    # figure 4.3's factcheck_cache); the other stubs need no store.
     # Figure 4.2, 4.1.9: the internal service needs only the fact-check side of the pipeline (the
     # stance model), so only the public service loads the content model (default_machine).
-    pipeline = pipeline or Pipeline(machine=default_machine(settings))
+    if pipeline is None:
+        fact_checks, rechecks = default_fact_checks(settings, keys, store)
+        pipeline = Pipeline(
+            fact_checks=fact_checks, rechecks=rechecks, machine=default_machine(settings)
+        )
     # The pipeline keeps its time limits and counts its degradations with the service's own.
     pipeline.settings = settings
     pipeline.metrics = metrics

@@ -76,8 +76,9 @@ class FactCheckResult:
     - `found`: a fact-check of the post's claim was found; `applies`: it is about this claim, so
       its rating becomes the Trust Index (FR-FC-3).
     - `stance`: supports, refutes or unclear, how the post stands to the claim reviewed.
-    - `claim_hash`: the module's hash of the claim's text, the key of its cache `factcheck_cache`
-      (figure 4.3). The service keeps it on the post to mark a verdict it has settled (I7), so a
+    - `claim_hash`: the module's hash of the claim reviewed (`claim_text`); the same hash of the
+      text searched keys its cache `factcheck_cache` (figure 4.3). The service keeps it on the
+      post to mark a verdict it has settled (I7) and a match corrected as wrong (4.2.5), so a
       found result must carry it.
     - `claim_text`, `rating_text`, `publisher`, `review_url`: the claim reviewed, the rating as
       the publisher wrote it, who published it and where.

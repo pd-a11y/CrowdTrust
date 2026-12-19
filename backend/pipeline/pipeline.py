@@ -22,6 +22,7 @@ from .inference import Inference, Ticket
 from .interfaces import (
     FACTORS,
     MAPPED_SCORES,
+    STANCES,
     AuthorRecord,
     CheckRequest,
     Crowd,
@@ -89,8 +90,13 @@ def check_fact_check(result: FactCheckResult) -> None:
     """Raises ValueError when a module's result breaks the record's rules (B.10), so that it
     counts as a failed lookup, as a broken machine result fails the check:
 
-    - a verdict that applies with a mapped score outside the rating table (10, 25, 50, 75, 90,
-      or None for a rating outside it), or one that applies though nothing was found;
+    - a mapped score that is not one of the rating table's integers (10, 25, 50, 75, 90, or
+      None for a rating outside it), or a stance other than supports, refutes or unclear (or
+      None): the API's record has no other, so a post that stored one could not be read, and a
+      score of 10.0 would enter the history's hash, which the 10 the API answers does not match;
+    - a verdict that applies though nothing was found, to a post that does not support the claim
+      (FR-FC-2), or without a rating in the table (FR-FC-3): a debunking post would take the
+      claim's rating, and a verdict that sets no score would read as one that does;
     - a result found without its claim's hash: the hash is what marks a settled verdict on the
       post (I7), so without it a verdict could be settled twice;
     - a review date that is not a YYYY-MM-DD date: the settlement counts the votes cast before
@@ -98,10 +104,18 @@ def check_fact_check(result: FactCheckResult) -> None:
     """
     if not isinstance(result, FactCheckResult):
         raise ValueError(f"a lookup returned {type(result).__name__}, not a FactCheckResult")
+    if result.mapped_score is not None and (
+        type(result.mapped_score) is not int or result.mapped_score not in MAPPED_SCORES
+    ):
+        raise ValueError(f"a mapped score of {result.mapped_score!r} is not in the rating table")
+    if result.stance not in (*STANCES, None):
+        raise ValueError(f"the stance {result.stance!r} is not one of {', '.join(STANCES)}")
     if result.applies and not result.found:
         raise ValueError("a fact-check that applies must have been found")
-    if result.applies and result.mapped_score not in (*MAPPED_SCORES, None):
-        raise ValueError(f"a mapped score of {result.mapped_score} is not in the rating table")
+    if result.applies and result.stance != "supports":
+        raise ValueError("a verdict applies only to a post that supports the claim (FR-FC-2)")
+    if result.applies and result.mapped_score is None:
+        raise ValueError("a verdict applies only with a rating in the table (FR-FC-3)")
     if result.found and not result.claim_hash:
         raise ValueError("a fact-check found without its claim's hash")
     if result.review_date is not None and not _is_day(result.review_date):
@@ -109,14 +123,14 @@ def check_fact_check(result: FactCheckResult) -> None:
 
 
 def _is_day(value: object) -> bool:
-    """Whether `value` is a date written YYYY-MM-DD, and nothing more."""
+    """Whether `value` is a date written YYYY-MM-DD, and nothing more: an ISO week date such as
+    2026-W42-3, which date.fromisoformat also reads, is not."""
     if not isinstance(value, str) or len(value) != len("YYYY-MM-DD"):
         return False
     try:
-        date.fromisoformat(value)
+        return date.fromisoformat(value).isoformat() == value
     except ValueError:
         return False
-    return True
 
 
 def _is_rating(value: object) -> bool:
@@ -184,6 +198,9 @@ class Pipeline:
     reader: Reader = field(default_factory=StubReader)
     gate: Gate = field(default_factory=StubGate)
     fact_checks: FactChecks = field(default_factory=StubFactChecks)
+    # UC-09, table 4.9: a recheck's lookup, which asks the API without reading the module's cache;
+    # None when a recheck searches as a first check does.
+    rechecks: FactChecks | None = None
     machine: MachineScorer = field(default_factory=StubMachine)
     crowd: Crowd = field(default_factory=CrowdModule)
     settings: Settings = field(default_factory=Settings)
@@ -285,12 +302,16 @@ class Pipeline:
         return Outcome(gate, machine, fact_check)
 
     def lookup(self, post: ReadPost, now: datetime | None = None) -> FactCheckResult:
-        """A recheck's search (UC-09) under its budget: always a record, with `searched` False
-        when the lookup failed, ran over its limit or broke the record's rules (each counted)."""
+        """A recheck's search (UC-09) under its budget, through `rechecks` when there is one:
+        always a record, with `searched` False when the lookup failed, ran over its limit or broke
+        the record's rules (each counted)."""
         started = time.monotonic()
+        lookups = self.fact_checks if self.rechecks is None else self.rechecks
         try:
             found = self.budgets.run(
-                "fact_checks", lambda: self._fact_check(post), self.settings.external_timeout_s
+                "fact_checks",
+                lambda: self._fact_check(post, lookups),
+                self.settings.external_timeout_s,
             )
         except (StepTimeout, StepFailed) as error:
             record_call("fact_check_tools", started, failure_kind(error))
@@ -299,10 +320,12 @@ class Pipeline:
         record_call("fact_check_tools", started)
         return self._searched(found, now)
 
-    def _fact_check(self, post: ReadPost) -> FactCheckResult | None:
+    def _fact_check(
+        self, post: ReadPost, lookups: FactChecks | None = None
+    ) -> FactCheckResult | None:
         """Step 5a: the module's lookup, held to the record's rules (check_fact_check) inside the
         worker, so that a broken result fails as an error of the lookup does."""
-        found = self.fact_checks.lookup(post)
+        found = (self.fact_checks if lookups is None else lookups).lookup(post)
         if found is not None:
             check_fact_check(found)
         return found

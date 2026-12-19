@@ -73,11 +73,14 @@ class FactCheckResult:
     """What a fact-check search found for a post (figure 4.4, B.10), with the contract's
     `claim_text` beside the figure's fields.
 
-    - `found`: a fact-check of the post's claim was found; `applies`: it is about this claim, so
-      its rating becomes the Trust Index (FR-FC-3).
+    - `found`: a fact-check of the post's claim was found; `applies`: its verdict sets the Trust
+      Index: the post supports the claim (FR-FC-2) and the rating is in the table (FR-FC-3). A
+      module may hold every verdict back, as the fact-check module does until its evaluation
+      sample sets the threshold (VERDICTS, 4.2.3.6).
     - `stance`: supports, refutes or unclear, how the post stands to the claim reviewed.
-    - `claim_hash`: the module's hash of the claim's text, the key of its cache `factcheck_cache`
-      (figure 4.3). The service keeps it on the post to mark a verdict it has settled (I7), so a
+    - `claim_hash`: the module's hash of the claim reviewed (`claim_text`); the same hash of the
+      text searched keys its cache `factcheck_cache` (figure 4.3). The service keeps it on the
+      post to mark a verdict it has settled (I7) and a match corrected as wrong (4.2.5), so a
       found result must carry it.
     - `claim_text`, `rating_text`, `publisher`, `review_url`: the claim reviewed, the rating as
       the publisher wrote it, who published it and where.
@@ -106,6 +109,9 @@ class FactCheckResult:
 
 # The five scores of the rating table (B.10); a rating outside it maps to None.
 MAPPED_SCORES = (10, 25, 50, 75, 90)
+# How a post can stand to the claim reviewed (B.10); a verdict applies only to one that supports
+# it (FR-FC-2).
+STANCES = ("supports", "refutes", "unclear")
 
 
 @dataclass

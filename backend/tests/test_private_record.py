@@ -126,7 +126,7 @@ def test_a_vote_the_verdict_cannot_settle_is_not_counted(cast_at, changed):
 
 @pytest.mark.parametrize(
     "changed",
-    [{"applies": False, "stance": "unclear"}, {"mapped_score": None}],
+    [{"applies": False, "stance": "unclear"}, {"applies": False, "mapped_score": None}],
     ids=["only_related", "a_rating_outside_the_table"],
 )
 def test_a_fact_check_that_does_not_apply_is_no_verdict(changed):

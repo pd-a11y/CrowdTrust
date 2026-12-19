@@ -108,6 +108,8 @@ Which service reads which key (4.1.7): `crowdtrust-api` reads `audit-hmac-key` a
 
 A "Report a problem" with the option `different_claim` says a fact-check was matched to a post about another claim. The report changes nothing by itself (the panel says so); the team checks it first (4.2.5, UC-14).
 
+This section corrects a verdict that applies. A report about a related fact-check, one that applies no verdict (every fact-check while the lookup's verdicts are off, `factcheck/README.md`), needs no correction: it changes no score, and the script below refuses it ("No fact-check applies to this post"). Each daily recheck searches again and may replace it; once the 30 days of rechecks have ended, it stays.
+
 1. Check the report. `python tools/reports.py --env config/prod.env --option different_claim` lists them (section 1; one document per post and report, kept 30 days). Open the post (`GET /posts/{post_id}`) and the fact-check's `review_url`, and decide whether the fact-check reviewed the post's claim. If it did, nothing is corrected.
 2. Sign in with your own Google account, the one with the project's administrator role (C.2: administrative work is done with a personal account), and set the project:
 

@@ -61,7 +61,7 @@ def test_a_deployment_without_the_key_says_so_at_the_start(caplog):
     ["\ufeff" + KEY, "\ufeff " + KEY + "\r\n", " " + KEY + "\n"],
     ids=["mark", "mark_then_white_space", "white_space"],
 )
-def test_a_byte_order_mark_and_white_space_around_the_key_are_dropped(given):
+def test_a_byte_order_mark_before_the_key_and_white_space_around_it_are_dropped(given):
     first, recheck = default_fact_checks(settings(), Keys(fact_check_api_key=given), MemoryStore())
     assert first._api_key == KEY and recheck._api_key == KEY
 

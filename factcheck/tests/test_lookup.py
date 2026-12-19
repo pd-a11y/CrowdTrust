@@ -760,8 +760,8 @@ def test_main_without_a_key_asks_for_one(capsys):
 
 
 def test_main_takes_the_key_as_the_service_does(capsys):
-    """A byte order mark and white space around the key, as `export FACTCHECK_API_KEY=$(cat f)`
-    gives from a file an editor on Windows wrote, are dropped."""
+    """A byte order mark before the key and white space at either end are dropped, as
+    `export FACTCHECK_API_KEY=$(cat f)` gives them from a file an editor on Windows wrote."""
     transport = Transport(body=json.dumps({"claims": [claim()]}).encode())
     environ = {"FACTCHECK_API_KEY": f"\ufeff {KEY}\r\n"}
     assert main([CLAIM], environ, over(transport)) == 0

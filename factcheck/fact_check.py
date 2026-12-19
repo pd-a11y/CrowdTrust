@@ -447,8 +447,8 @@ def usable_key(value: str) -> str:
 
 class UnusableKey:
     """The lookup (FactChecks, B.10) of a service given a key that cannot be the API key
-    (`usable_key`): each search fails, as when the API does not answer, so the post is not
-    searched, is searched again the next day, and the failure is counted (table 4.9)."""
+    (`usable_key`): each search fails and is counted, as when the API does not answer (table
+    4.9), so no post is stored as searched with nothing found."""
 
     def lookup(self, post: ReadPost) -> FactCheckResult | None:
         raise FactCheckUnavailable("the key given cannot be the Fact Check Tools API's key")

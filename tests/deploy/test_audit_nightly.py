@@ -195,12 +195,16 @@ exec "{python}" "$@"
 
 
 class Runner:
-    """A copy of infra/ and config/ in which the workflow's steps run as the runner runs them
-    (bash -e), with GitHub's files for the environment, the outputs and the summary."""
+    """A copy of infra/, config/ and the backend's module of the node's URL in which the
+    workflow's steps run as the runner runs them (bash -e), with GitHub's files for the
+    environment, the outputs and the summary."""
 
     def __init__(self, tmp: pathlib.Path, prod_env: pathlib.Path):
         self.tmp, self.repo = tmp, tmp / "repo"
         shutil.copytree(ROOT / "infra", self.repo / "infra")
+        for module in ("__init__.py", "adapters/__init__.py", "adapters/rpc_url.py"):
+            (self.repo / "backend" / module).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / "backend" / module, self.repo / "backend" / module)
         (self.repo / "config").mkdir()
         shutil.copy(prod_env, self.repo / "config" / "prod.env")
         tools = tmp / "bin"
@@ -322,6 +326,57 @@ def test_the_summary_never_takes_an_error_that_holds_the_nodes_address(tmp_path)
     assert done.returncode == 1
     summary = runner.read("summary")
     assert rpc not in summary and "stopped before its steps" in summary
+
+
+def unescaped(value: str) -> str:
+    """A workflow command's value as the runner reads it."""
+    return value.replace("%0D", "\r").replace("%0A", "\n").replace("%25", "%")
+
+
+def masked(text: str, masks: list[str]) -> str:
+    """`text` as the log shows it, each mask's every occurrence replaced, the longest first."""
+    for mask in sorted(masks, key=len, reverse=True):
+        text = text.replace(mask, "***")
+    return text
+
+
+@needs_bash
+def test_the_nodes_address_is_masked_by_its_parts_before_the_check_prints(tmp_path, monkeypatch):
+    """GitHub masks the secret only whole, and the HTTP library's error when the node cannot be
+    reached quotes its host, path and query apart: the step masks each part first, and those masks
+    leave no key in that error (here the library's own, its name not resolving). A "%" in the URL
+    reaches the runner escaped."""
+    import socket
+
+    import requests
+
+    keys = ("not-a-real-password", "notarealhostkey", "not-a-real-path-key", "not-a-real-query-key")
+    rpc = (
+        "https://user:not-a-real-password@NotARealHostKey.node.invalid/v3/not-a-real-path-key%25x"
+        "?apikey=not-a-real-query-key"
+    )
+
+    def unresolved(*args, **kwargs):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(socket, "getaddrinfo", unresolved)
+        with pytest.raises(requests.ConnectionError) as failed:
+            requests.post(rpc, json={}, timeout=5)
+    error = f"the chain could not be read: ConnectionError: {failed.value}"
+    assert all(key in error for key in keys[1:])
+    runner = Runner(tmp_path, env_file(tmp_path, **NEEDED))
+    done = runner.check(rpc=rpc, output=error, status=1)
+    assert done.returncode == 1
+    lines = done.stdout.splitlines()
+    masks = [
+        unescaped(line.removeprefix("::add-mask::")) for line in lines if "::add-mask::" in line
+    ]
+    assert masks and all(line.startswith("::add-mask::") for line in lines[: len(masks)])
+    # The log shows every line but the commands, the runner's to read.
+    shown = "\n".join(lines[len(masks) :])
+    assert error in shown
+    assert [key for key in keys if key in masked(shown, masks)] == []
 
 
 @needs_bash

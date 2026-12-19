@@ -594,6 +594,75 @@ def test_the_reads_space_queries_by_default_and_the_tools_turn_off_web3s_own_ret
     assert tools.w3.provider.exception_retry_configuration is None
 
 
+def test_a_refused_querys_pause_is_taken_with_no_error_being_handled(chain):
+    """An interrupt during the pause then carries no refusal into its traceback: the refusal's
+    cause, the HTTP library's error, quotes the node's URL whole."""
+    import sys
+
+    node = RefusingNode(chain.w3, lambda n: n == 1, lambda: refused_with(429))
+    reader = reader_of(chain, log_span=CAP)
+    handling = []
+    reader.clock = lambda: 0.0
+    reader.sleep = lambda seconds: handling.append(sys.exc_info()[1])
+    reader.day_events()
+    assert node.spans()[:2] == [(0, 1), (0, 1)]
+    assert handling == [None]
+
+
+# ---- the node's URL, which holds the provider's key, in the client's errors
+
+PROVIDERS_URL = (
+    "https://user:not-a-real-password@notarealhostkey.rpc.invalid/v2/not-a-real-path-key"
+    "?apikey=not-a-real-query-key"
+)
+PROVIDERS_KEYS = (
+    "not-a-real-password",
+    "notarealhostkey",
+    "not-a-real-path-key",
+    "not-a-real-query-key",
+)
+
+
+@pytest.fixture
+def unresolved(monkeypatch):
+    """The node's name does not resolve: the HTTP library's error quotes its host, its path and
+    its query."""
+    import socket
+
+    def fail(*args, **kwargs):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
+
+
+def check_without_the_url(error: ChainError) -> None:
+    said = str(error)
+    assert said.startswith("ConnectionError: ") and "<CHAIN_RPC_URL>" in said, said
+    assert [key for key in PROVIDERS_KEYS if key in said] == []
+    # The cause is the library's error as it was, for refusal() to read.
+    assert any(key in str(error.__cause__) for key in PROVIDERS_KEYS)
+
+
+def test_a_read_from_a_node_that_cannot_be_reached_fails_without_its_url(unresolved):
+    from backend.adapters.ethereum import EthereumChain
+
+    address = "0x" + "12" * 20
+    reader = EthereumChain(PROVIDERS_URL, 11155111, address, None, web3_retries=False)
+    with pytest.raises(ChainError) as failed:
+        reader.head()
+    check_without_the_url(failed.value)
+
+
+def test_a_transaction_sent_to_a_node_that_cannot_be_reached_fails_without_its_url(unresolved):
+    from backend.adapters.ethereum import EthereumChain
+
+    address = "0x" + "12" * 20
+    writer = EthereumChain(PROVIDERS_URL, 11155111, address, RECORDER_KEY, web3_retries=False)
+    with pytest.raises(ChainError) as failed:
+        writer.broadcast("0x00")
+    check_without_the_url(failed.value)
+
+
 @pytest.mark.parametrize(
     ("value", "seconds"),
     [

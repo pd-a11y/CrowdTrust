@@ -10,7 +10,8 @@ name: Nightly audit check
 # a day's root once on a contract.
 #
 # The node's address holds the provider's key, so it is the GitHub Actions secret SEPOLIA_RPC_URL,
-# never a line of config/prod.env. Nothing is checked while GCP_PROJECT_ID, VITE_API_BASE_URL,
+# never a line of config/prod.env, and its parts are masked in the log as well as the whole of it
+# (the check's step). Nothing is checked while GCP_PROJECT_ID, VITE_API_BASE_URL,
 # CHAIN_CONTRACT_ADDRESS, CHAIN_FIRST_BLOCK or VITE_EXAMPLE_POST_ID is empty. A failing check fails
 # the run, and that is the notification; the script's output goes to the run's summary, and
 # nothing else is kept.
@@ -57,6 +58,16 @@ jobs:
             echo "::error::the secret SEPOLIA_RPC_URL is not set: add a Sepolia node's address to the repository's secrets"
             exit 1
           fi
+          # GitHub masks a secret only whole, and the HTTP library's errors quote the node's host,
+          # path and query apart when a connection fails: each part, as given and as the library
+          # sends it (backend/adapters/rpc_url.py), is masked as well before anything else prints.
+          python - <<'MASKS'
+          import os
+          from backend.adapters.rpc_url import pieces
+          for piece in pieces(os.environ["SEPOLIA_RPC_URL"]):
+              piece = piece.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::add-mask::{piece}")
+          MASKS
           # One contract a run (4.2.5.4): the one in use, whose events are read from its deployment
           # block, CHAIN_FIRST_BLOCK, a span of blocks a query: CHAIN_LOG_SPAN, the most the node in
           # use takes, or the script's default span while that is empty. An entry of the example
@@ -70,8 +81,8 @@ jobs:
             --contract "$CHAIN_CONTRACT_ADDRESS" "${reads[@]}" "$VITE_EXAMPLE_POST_ID" \
             > "$RUNNER_TEMP/audit.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/audit.txt"
-          # The summary takes the script's own lines only: an error's text could hold the node's
-          # address, which the log masks as a secret.
+          # The summary takes the script's own lines only, never an error's text, which could
+          # quote the node's address or its parts.
           {
             echo "## Nightly audit check"
             echo ""

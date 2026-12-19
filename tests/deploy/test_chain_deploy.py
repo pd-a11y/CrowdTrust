@@ -1,15 +1,19 @@
 """chain/deploy.py deploys the artifact (system design 4.1.9), here on an in-process chain
 (eth-tester) behind the script's own HTTP provider: the contract it prints holds the recorder it
-was given, the block it prints is the one its transaction is in, and what it prints next names
-every place of the contract's address and block, by the steps of docs/chain/README.md,
-"Deploying a contract", that say so. The RPC URL and the key come from the environment, as its
-usage shows (NFR-SC-2), and neither is printed, an error on the way included."""
+was given, the block it prints is the one its transaction is in, a deployment that reverted says
+so and prints nothing else, and what it prints next names every place of the contract's address
+and block, by the steps of docs/chain/README.md, "Deploying a contract", that say so. The RPC URL
+and the key come from the environment, as its usage shows (NFR-SC-2), and neither is printed: an
+error on the way, the HTTP library's own with only the network replaced, and an interrupt while
+web3 pauses between its tries each end it in one line without them."""
 
 import importlib.util
 import json
+import os
 import pathlib
 import re
-import urllib.parse
+import subprocess
+import sys
 
 import pytest
 
@@ -19,6 +23,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEPLOYER_KEY = "0x" + "33" * 32
 RPC_URL = "https://rpc.invalid/v2/not-a-real-provider-key"
 QUERY_URL = "https://user:not-a-real-password@rpc.invalid/?apikey=not-a-real-query-key"
+SECRETS = ("not-a-real-provider-key", "not-a-real-password", "not-a-real-query-key", "rpc.invalid")
 
 
 def load():
@@ -66,10 +71,28 @@ def deployed(w3, out: str):
     return address, tx_hash, block, w3.eth.contract(address=address, abi=artifact["abi"])
 
 
-def test_the_contract_it_prints_is_deployed_in_the_block_it_prints(tester, capsys):
+def test_the_contract_it_prints_is_deployed_in_the_block_it_prints(tester, monkeypatch, capsys):
+    """Two blocks are mined before the transaction is sent and two after its receipt, so the block
+    it prints can only be the receipt's: neither the head nor the one after the latest it read."""
     from web3 import Web3
+    from web3.eth import Eth
 
     w3, deployer, asked = tester
+    mine = w3.provider.ethereum_tester.mine_blocks
+    send, wait = Eth.send_raw_transaction, Eth.wait_for_transaction_receipt
+
+    def sent_later(self, *args, **kwargs):
+        mine(2)
+        return send(self, *args, **kwargs)
+
+    def mined_after(self, *args, **kwargs):
+        receipt = wait(self, *args, **kwargs)
+        mine(2)
+        return receipt
+
+    monkeypatch.setattr(Eth, "send_raw_transaction", sent_later)
+    monkeypatch.setattr(Eth, "wait_for_transaction_receipt", mined_after)
+    before = w3.eth.block_number
     recorder = Web3.to_checksum_address("0x" + "ab" * 20)
     assert load().main(["--recorder", recorder, "--chain-id", str(w3.eth.chain_id)]) == 0
     printed = capsys.readouterr()
@@ -77,6 +100,7 @@ def test_the_contract_it_prints_is_deployed_in_the_block_it_prints(tester, capsy
     receipt = w3.eth.get_transaction_receipt(tx_hash)
     assert receipt["status"] == 1 and receipt["from"] == deployer
     assert receipt["contractAddress"] == address and receipt["blockNumber"] == block
+    assert (block, w3.eth.block_number) == (before + 3, before + 5)
     assert w3.eth.get_code(address) and contract.functions.recorder().call() == recorder
     assert asked == [RPC_URL]
     for secret in (DEPLOYER_KEY[2:], RPC_URL, "not-a-real-provider-key"):
@@ -88,6 +112,24 @@ def test_the_recorder_is_the_deployer_unless_another_is_given(tester, capsys):
     assert load().main(["--chain-id", str(w3.eth.chain_id)]) == 0
     *_, contract = deployed(w3, capsys.readouterr().out)
     assert contract.functions.recorder().call() == deployer
+
+
+def test_a_deployment_that_reverted_says_so_and_prints_nothing_else(tester, monkeypatch, capsys):
+    """The receipt's status is 0: no address, block or next steps, for none of them holds."""
+    from web3.datastructures import AttributeDict
+    from web3.eth import Eth
+
+    w3, _, _ = tester
+    wait = Eth.wait_for_transaction_receipt
+
+    def reverted(self, *args, **kwargs):
+        return AttributeDict({**wait(self, *args, **kwargs), "status": 0})
+
+    monkeypatch.setattr(Eth, "wait_for_transaction_receipt", reverted)
+    with pytest.raises(SystemExit) as stopped:
+        load().main(["--chain-id", str(w3.eth.chain_id)])
+    assert stopped.value.code == "the deployment reverted"
+    assert capsys.readouterr().out == ""
 
 
 def deploying_steps() -> dict[int, str]:
@@ -159,73 +201,94 @@ def test_without_the_url_or_the_key_in_the_environment_it_stops_before_connectin
         load().main([])
 
 
-def failing_with(error):
-    def deploy(*args):
-        raise error
+# ---------------------------------------------------------------- the network replaced
 
-    return deploy
+# The network under the HTTP library, in a script run before the deploy script: the node's name
+# does not resolve, or every request is answered with HTTP 401, as a provider answers a wrong key.
+# web3 asks again after a 401, pausing in between inside the handling of the last one; a pause
+# here is "pass", or the interrupt a person presses during it.
+NETWORK = """
+import io, socket, time, urllib3
+
+def unresolved(*args, **kwargs):
+    raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+def answered(self, method, url, *args, **kwargs):
+    body = io.BytesIO(b"")
+    return urllib3.response.HTTPResponse(
+        body=body, status=401, reason="Unauthorized", preload_content=False, headers={}
+    )
+
+def interrupted(seconds):
+    raise KeyboardInterrupt
+
+if HOW == "unresolved":
+    socket.getaddrinfo = unresolved
+else:
+    urllib3.connectionpool.HTTPConnectionPool.urlopen = answered
+time.sleep = interrupted if PAUSE == "interrupt" else (lambda seconds: None)
+"""
 
 
-def status_error(url: str):
-    """The HTTP library's error on a provider's 401, which quotes the URL whole."""
-    import requests
-
-    response = requests.Response()
-    response.status_code, response.reason, response.url = 401, "Unauthorized", url
-    with pytest.raises(requests.HTTPError) as raised:
-        response.raise_for_status()
-    return raised.value
-
-
-def failed_connection_error(url: str):
-    """The HTTP library's error when the provider cannot be reached, which quotes the host and the
-    request's path and query apart."""
-    import requests
-    import urllib3
-
-    parts = urllib.parse.urlsplit(url)
-    pool = urllib3.HTTPSConnectionPool(parts.hostname, 443)
-    target = parts.path + (f"?{parts.query}" if parts.query else "")
-    reason = OSError("[Errno 11001] getaddrinfo failed")
-    return requests.exceptions.ConnectionError(
-        urllib3.exceptions.MaxRetryError(pool, target, reason)
+def run_deploy(url: str, how: str, pause: str = "pass") -> subprocess.CompletedProcess:
+    """chain/deploy.py run as a person runs it, in its own interpreter, with the network replaced
+    as `how` says: what it prints, its status and its exit code, as the terminal shows them."""
+    script = (
+        f"HOW, PAUSE = {how!r}, {pause!r}\n{NETWORK}\n"
+        "import runpy, sys\n"
+        "sys.argv = ['chain/deploy.py']\n"
+        "runpy.run_path('chain/deploy.py', run_name='__main__')\n"
+    )
+    env = {**os.environ, "CHAIN_RPC_URL": url, "CHAIN_PRIVATE_KEY": DEPLOYER_KEY}
+    env.pop("CHAIN_ID", None)
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
 
 
-@pytest.mark.parametrize(
-    ("url", "error"),
-    [
-        (RPC_URL, status_error),
-        (RPC_URL, failed_connection_error),
-        (QUERY_URL, status_error),
-        (QUERY_URL, failed_connection_error),
-    ],
-    ids=["status-path-key", "connection-path-key", "status-user-and-query", "connection-query"],
-)
-def test_an_error_on_the_way_ends_it_in_one_line_without_the_url(
-    tester, monkeypatch, capsys, url, error
-):
-    w3, _, _ = tester
-    monkeypatch.setenv("CHAIN_RPC_URL", url)
-    script = load()
-    raised = error(url)
-    assert "rpc.invalid" in str(raised)
-    monkeypatch.setattr(script, "deploy", failing_with(raised))
-    with pytest.raises(SystemExit) as stopped:
-        script.main(["--chain-id", str(w3.eth.chain_id)])
-    said, printed = stopped.value.code, capsys.readouterr()
-    assert said.startswith(f"the deployment stopped: {type(raised).__name__}: "), said
+@pytest.mark.parametrize("how", ["unresolved", "answered-401"])
+@pytest.mark.parametrize("url", [RPC_URL, QUERY_URL], ids=["path-key", "password-and-query-key"])
+def test_an_error_on_the_way_ends_it_in_one_line_without_the_url(url, how):
+    done = run_deploy(url, how)
+    error = {"unresolved": "ConnectionError", "answered-401": "HTTPError"}[how]
+    assert (done.returncode, done.stdout) == (1, "")
+    said = done.stderr.removesuffix("\n")
+    assert said.startswith(f"the deployment stopped: {error}: "), said
     assert "<CHAIN_RPC_URL>" in said and "\n" not in said, said
-    shown = said + printed.out + printed.err
-    for secret in ("not-a-real-provider-key", "not-a-real-password", "not-a-real-query-key"):
-        assert secret not in shown, secret
-    assert "rpc.invalid" not in shown
+    assert [secret for secret in SECRETS if secret in done.stderr] == []
 
 
-def test_a_deployment_that_reverted_still_says_so(tester, monkeypatch):
-    w3, _, _ = tester
-    script = load()
-    monkeypatch.setattr(script, "deploy", failing_with(SystemExit("the deployment reverted")))
-    with pytest.raises(SystemExit) as stopped:
-        script.main(["--chain-id", str(w3.eth.chain_id)])
-    assert stopped.value.code == "the deployment reverted"
+@pytest.mark.parametrize("url", [RPC_URL, QUERY_URL], ids=["path-key", "password-and-query-key"])
+def test_an_interrupt_while_web3_pauses_between_its_tries_ends_it_in_one_line(url):
+    """The pause comes inside the handling of the last 401, whose text quotes the URL whole: the
+    run ends with the one line, not the traceback that would show both."""
+    done = run_deploy(url, "answered-401", pause="interrupt")
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr == load().INTERRUPTED + "\n"
+    assert "explorer" in done.stderr and [s for s in SECRETS if s in done.stderr] == []
+
+
+def test_without_the_scripts_handling_the_same_failures_show_the_url():
+    """The stand-ins reach the libraries' own error texts: the call the script makes first, made
+    through web3 alone, prints the URL on each failure, an interrupt in web3's pause included, so
+    the tests above do not pass on errors that never held it."""
+    call = (
+        "from web3 import HTTPProvider, Web3\n"
+        f"Web3(HTTPProvider({QUERY_URL!r})).eth.get_block('latest')\n"
+    )
+    for how, pause in (
+        ("unresolved", "pass"),
+        ("answered-401", "pass"),
+        ("answered-401", "interrupt"),
+    ):
+        script = f"HOW, PAUSE = {how!r}, {pause!r}\n{NETWORK}\n{call}"
+        done = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, timeout=120
+        )
+        assert done.returncode != 0 and "not-a-real-query-key" in done.stderr, (how, pause)
+        assert ("KeyboardInterrupt" in done.stderr) == (pause == "interrupt"), (how, pause)

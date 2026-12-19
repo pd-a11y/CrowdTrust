@@ -24,6 +24,7 @@ from typing import Any
 
 from ..metrics import record_call
 from .chain import ChainError, NonceUsed, Receipt, Record, Signed, Underpriced
+from .rpc_url import without_url
 
 ARTIFACT = pathlib.Path(__file__).resolve().parents[2] / "docs" / "chain" / "CrowdTrustAudit.json"
 FEE_BUMP = 1.25
@@ -130,7 +131,8 @@ class EthereumChain:
         the start of one query to the next, and the times one query may be asked (`_read`). With
         `web3_retries` False, web3 does not ask a failed request again itself (five times within
         about two seconds, whatever the node's Retry-After): the tools' readers turn it off, since
-        their reads ask again as `_read` says."""
+        their reads ask again as `_read` says. The errors leave out `rpc_url`, which holds the
+        provider's key (rpc_url.py)."""
         from eth_account import Account
         from web3 import HTTPProvider, Web3
 
@@ -145,6 +147,7 @@ class EthereumChain:
         self.sleep, self.clock = time.sleep, time.monotonic
         self._last_query: float | None = None
         self._events: tuple[list[dict], list[dict]] = ([], [])
+        self._rpc_url = rpc_url
         self._read_to: int | None = None  # the last block read so far
         retries = {} if web3_retries else {"exception_retry_configuration": None}
         self.w3 = w3 or Web3(
@@ -169,9 +172,13 @@ class EthereumChain:
             raise
         except Exception as error:  # web3, requests, the node: table 4.9's one answer
             record_call("chain", started, "error")
-            raise ChainError(f"{type(error).__name__}: {error}") from error
+            raise ChainError(self._said(error)) from error
         record_call("chain", started)
         return result
+
+    def _said(self, error: BaseException) -> str:
+        """An error's type and text, without the node's URL."""
+        return without_url(f"{type(error).__name__}: {error}", self._rpc_url)
 
     def _signer(self):
         if self.account is None:
@@ -248,7 +255,7 @@ class EthereumChain:
                 record_call("chain", started, "nonce_used")
                 raise NonceUsed(str(error)) from error
             record_call("chain", started, "error")
-            raise ChainError(f"{type(error).__name__}: {error}") from error
+            raise ChainError(self._said(error)) from error
         record_call("chain", started)
 
     def receipt(self, tx_hash: str) -> Receipt | None:
@@ -392,7 +399,7 @@ class EthereumChain:
                     message = f"{error} (the node asks for a pause of {asked:g} s)"
                     raise ChainError(message) from error
                 backoff = min(READ_BACKOFF_S * 2 ** (refusals - 1), READ_PAUSE_MAX_S)
-                self.sleep(max(random.uniform(0.5 * backoff, 1.5 * backoff), asked or 0.0))
+                pause = max(random.uniform(0.5 * backoff, 1.5 * backoff), asked or 0.0)
             else:
                 if refusals:
                     log.warning(
@@ -402,6 +409,9 @@ class EthereumChain:
                         refusals,
                     )
                 return answer
+            # Out of the except block: an interrupt during the pause would carry the refusal, whose
+            # cause quotes the node's URL whole, into its traceback.
+            self.sleep(pause)
 
     def _pace(self) -> None:
         """Waits until `read_interval_s` has passed since the start of the read's last query."""
